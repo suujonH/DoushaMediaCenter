@@ -14,6 +14,8 @@ public static class MainDockLayout
     public const string TasksId = "Tasks";
     public const string LogId = "Log";
     public const string MetadataId = "Metadata";
+    public const string TranscodeId = "Transcode";
+    public const string WorkersId = "Workers";
 
     /// <summary>A closable panel; the Layout menu can bring it back.</summary>
     public static IDockable CreatePanel(string id, string title, object content) => new Document

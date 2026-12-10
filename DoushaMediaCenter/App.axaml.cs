@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using DoushaMediaCenter.Catalog;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Dispatch;
 using DoushaMediaCenter.Library;
@@ -39,6 +40,7 @@ public partial class App : Application
         DispatchService = new DispatchService(Transcode.Store, () => Pipeline.Value.Dispatch, new S3DispatchStorage(Pipeline, Transcode));
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
+        Publisher = new CatalogPublisher(Database, Pipeline);
     }
 
     public static new App Current => (App)Application.Current!;
@@ -64,6 +66,8 @@ public partial class App : Application
     public DispatchService DispatchService { get; }
 
     public DispatchServer Dispatch { get; }
+
+    public CatalogPublisher Publisher { get; }
 
     /// <summary>Dispatch server state shown in Settings, e.g. "运行中：http://0.0.0.0:8780".</summary>
     public string DispatchStatus { get; private set; } = "未启动";

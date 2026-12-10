@@ -1,0 +1,41 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="using:DoushaMediaCenter.Views"
+             x:Class="DoushaMediaCenter.Views.WorkersPanel">
+    <DockPanel>
+        <Border DockPanel.Dock="Top" Padding="8,6"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Button x:Name="JoinButton" Content="加入 Worker…" Padding="10,3" FontSize="12"
+                        ToolTip.Tip="打开设置 › 分发 Worker，复制加入命令" />
+                <TextBlock x:Name="Status" VerticalAlignment="Center" FontSize="11"
+                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+            </StackPanel>
+        </Border>
+        <Panel>
+            <TextBlock x:Name="EmptyText" Text="还没有 Worker 加入" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+            <ListBox x:Name="Workers" Background="Transparent">
+                <ListBox.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem x:Name="RemoveItem" Header="移除 Worker（作废其令牌）" />
+                    </ContextMenu>
+                </ListBox.ContextMenu>
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="views:WorkerRow">
+                        <Grid Margin="2,4" ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto">
+                            <Ellipse Width="8" Height="8" Margin="0,0,8,0" VerticalAlignment="Center" Fill="{Binding DotBrush}" />
+                            <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="2" Text="{Binding StatusText}" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                            <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" FontSize="12" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" Text="{Binding Detail}" />
+                            <TextBlock Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" FontSize="12" TextWrapping="Wrap"
+                                       Text="{Binding Jobs}" IsVisible="{Binding Jobs, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Panel>
+    </DockPanel>
+</UserControl>

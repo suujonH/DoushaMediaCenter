@@ -1,0 +1,339 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Transcode;
+
+namespace DoushaMediaCenter.Views;
+
+/// <summary>
+/// The transcode list: jobs with state, progress, worker and error. Files dropped here are added with the chosen
+/// preset in one step; "加入转码…" picks files and lets the preset be changed first.
+/// </summary>
+public partial class TranscodePanel : UserControl
+{
+    private static readonly string[] VideoExtensions =
+        [".mkv", ".mp4", ".m4v", ".mov", ".avi", ".wmv", ".ts", ".m2ts", ".mts", ".webm", ".flv", ".mpg", ".mpeg", ".vob", ".rmvb", ".3gp"];
+
+    private readonly TranscodeService _service;
+    private readonly ObservableCollection<JobRow> _rows = [];
+    private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromMilliseconds(300) };
+
+    public TranscodePanel() : this(App.Current.Transcode)
+    {
+    }
+
+    public TranscodePanel(TranscodeService service)
+    {
+        InitializeComponent();
+        _service = service;
+        Jobs.ItemsSource = _rows;
+
+        _refresh.Tick += (_, _) =>
+        {
+            _refresh.Stop();
+            Reload();
+        };
+        // Store writes happen on any thread; coalesce them into one reload.
+        service.Store.Changed += () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_refresh.IsEnabled)
+                _refresh.Start();
+        });
+        // Also tick now and then: "x 秒前" texts and worker names change without store writes.
+        new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => Reload()).Start();
+
+        LoadPresets();
+        App.Current.PipelineSettingsChanged += () => Dispatcher.UIThread.Post(LoadPresets);
+        PresetPicker.SelectionChanged += (_, _) =>
+        {
+            if (PresetPicker.SelectedItem is TranscodePreset preset && service.Settings.Value.DefaultPreset != preset.Name)
+            {
+                service.Settings.Value.DefaultPreset = preset.Name;
+                service.Settings.Save();
+            }
+        };
+
+        AddButton.Click += async (_, _) => await PickAndAddAsync();
+        ConfirmButton.Click += (_, _) => ForSelected(r => r.State == JobState.Pending, service.Confirm);
+        RetryButton.Click += (_, _) => ForSelected(r => r.State is JobState.Failed or JobState.Canceled, service.Retry);
+        CancelButton.Click += (_, _) => ForSelected(r => !r.Record.IsFinished, service.Cancel);
+        RemoveButton.Click += (_, _) =>
+        {
+            var selected = SelectedRows();
+            foreach (var row in (selected.Count > 0 ? selected : _rows.ToList()).Where(r => r.Record.IsFinished))
+                service.Remove(row.Id);
+        };
+        PublishButton.Click += async (_, _) => await PublishAsync();
+
+        ConfirmItem.Click += (_, _) => ForSelected(r => r.State == JobState.Pending, service.Confirm);
+        RetryItem.Click += (_, _) => ForSelected(r => r.State is JobState.Failed or JobState.Canceled, service.Retry);
+        CancelItem.Click += (_, _) => ForSelected(r => !r.Record.IsFinished, service.Cancel);
+        RemoveItem.Click += (_, _) => ForSelected(r => r.Record.IsFinished, service.Remove);
+        CopyErrorItem.Click += async (_, _) =>
+        {
+            var text = string.Join("\n\n", SelectedRows().Where(r => r.Error != null)
+                .Select(r => $"{r.FileName}: {r.Error}" + (r.Record.ErrorLog is { } log ? "\n" + log : "")));
+            if (text.Length > 0 && TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+                await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, text);
+        };
+        JobMenu.Opening += (_, _) => FillPresetMenu();
+
+        AddHandler(DragDrop.DragOverEvent, (_, e) =>
+            e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None);
+        AddHandler(DragDrop.DropEvent, async (_, e) =>
+        {
+            if (e.DataTransfer.TryGetFiles() is not { } items)
+                return;
+            var paths = items.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
+            await AddAsync(paths, service.Settings.Value.FindPreset(null), service.Settings.Value.ConfirmOnAdd);
+        });
+
+        Reload();
+    }
+
+    private void LoadPresets()
+    {
+        var settings = _service.Settings.Value;
+        PresetPicker.ItemsSource = settings.Presets.ToList();
+        PresetPicker.SelectedItem = settings.FindPreset(null);
+    }
+
+    private async Task PickAndAddAsync()
+    {
+        if (TopLevel.GetTopLevel(this) is not { } top)
+            return;
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择要转码的视频",
+            AllowMultiple = true,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("视频") { Patterns = VideoExtensions.Select(e => "*" + e).ToList() },
+                FilePickerFileTypes.All,
+            ],
+        });
+        var paths = files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
+        if (paths.Count == 0 || top is not Window owner)
+            return;
+        var dialog = new AddTranscodeDialog(paths.Count, _service.Settings.Value);
+        if (await dialog.ShowDialog<bool>(owner))
+            await AddAsync(paths, dialog.Preset, dialog.ConfirmNow);
+    }
+
+    private async Task AddAsync(IReadOnlyList<string> paths, TranscodePreset preset, bool confirm)
+    {
+        // Folders add the videos inside them.
+        var files = paths.SelectMany(p => Directory.Exists(p)
+                ? Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories)
+                    .Where(f => VideoExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
+                : File.Exists(p) ? [p] : [])
+            .ToList();
+        if (files.Count == 0)
+            return;
+        Summary.Text = $"正在读取 {files.Count} 个文件的信息…";
+        var added = await _service.AddFilesAsync(files, preset, confirm);
+        Log.Info("Transcode", $"Added {added} of {files.Count} file(s) with preset {preset.Name}");
+        Reload();
+    }
+
+    private async Task PublishAsync()
+    {
+        PublishButton.IsEnabled = false;
+        try
+        {
+            Summary.Text = "正在发布…";
+            Summary.Text = await App.Current.Publisher.PublishAsync();
+        }
+        catch (Exception e)
+        {
+            Summary.Text = "发布失败：" + e.Message;
+            Log.Error("Publish", e.Message);
+        }
+        finally
+        {
+            PublishButton.IsEnabled = true;
+        }
+    }
+
+    private void FillPresetMenu()
+    {
+        PresetItem.Items.Clear();
+        foreach (var preset in _service.Settings.Value.Presets)
+        {
+            var item = new MenuItem { Header = preset.Name };
+            item.Click += (_, _) => ForSelected(r => r.State is JobState.Pending or JobState.Failed or JobState.Canceled,
+                id => _service.ChangePreset(id, preset));
+            PresetItem.Items.Add(item);
+        }
+        var editable = SelectedRows().Any(r => r.State is JobState.Pending or JobState.Failed or JobState.Canceled);
+        PresetItem.IsEnabled = editable;
+        ConfirmItem.IsEnabled = SelectedRows().Any(r => r.State == JobState.Pending);
+        RetryItem.IsEnabled = SelectedRows().Any(r => r.State is JobState.Failed or JobState.Canceled);
+        CancelItem.IsEnabled = SelectedRows().Any(r => !r.Record.IsFinished);
+        RemoveItem.IsEnabled = SelectedRows().Any(r => r.Record.IsFinished);
+        CopyErrorItem.IsEnabled = SelectedRows().Any(r => r.Error != null);
+    }
+
+    private List<JobRow> SelectedRows() => Jobs.SelectedItems?.OfType<JobRow>().ToList() ?? [];
+
+    /// <summary>Runs an action off the UI thread for each selected job that qualifies.</summary>
+    private void ForSelected(Func<JobRow, bool> applies, Action<string> action)
+    {
+        var ids = SelectedRows().Where(applies).Select(r => r.Id).ToList();
+        _ = Task.Run(() =>
+        {
+            foreach (var id in ids)
+            {
+                try
+                {
+                    action(id);
+                }
+                catch (Exception e)
+                {
+                    Log.Error("Transcode", e.Message);
+                }
+            }
+        });
+    }
+
+    private void Reload()
+    {
+        IReadOnlyList<TranscodeJobRecord> jobs;
+        Dictionary<string, string> workers;
+        try
+        {
+            jobs = _service.Store.List();
+            workers = _service.Store.ListWorkers().ToDictionary(w => w.Id, w => w.Name);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException e)
+        {
+            Summary.Text = "读取转码列表失败：" + e.Message;
+            return;
+        }
+
+        // Update rows in place so selection and scroll position survive.
+        var byId = _rows.ToDictionary(r => r.Id);
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var job = jobs[i];
+            if (byId.Remove(job.Id, out var row))
+            {
+                row.Update(job, workers);
+                var index = _rows.IndexOf(row);
+                if (index != i)
+                    _rows.Move(index, i);
+            }
+            else
+            {
+                _rows.Insert(i, new JobRow(job, workers));
+            }
+        }
+        foreach (var gone in byId.Values)
+            _rows.Remove(gone);
+
+        EmptyText.IsVisible = _rows.Count == 0;
+        if (!Summary.Text?.StartsWith("正在") ?? true)
+            Summary.Text = string.Join(" · ", jobs.GroupBy(j => j.State).OrderBy(g => g.Key)
+                .Select(g => $"{JobRow.StateName(g.Key)} {g.Count()}"));
+    }
+}
+
+/// <summary>One job as shown in the list; updated in place on reload.</summary>
+public sealed class JobRow : INotifyPropertyChanged
+{
+    private static readonly IBrush Muted = new SolidColorBrush(Color.Parse("#8A8A8A"));
+    private static readonly IBrush Busy = new SolidColorBrush(Color.Parse("#3B82F6"));
+    private static readonly IBrush Done = new SolidColorBrush(Color.Parse("#30A46C"));
+    private static readonly IBrush Bad = new SolidColorBrush(Color.Parse("#E5484D"));
+
+    private TranscodeJobRecord _record;
+    private string? _worker;
+
+    public JobRow(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers)
+    {
+        _record = record;
+        _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public TranscodeJobRecord Record => _record;
+    public string Id => _record.Id;
+    public JobState State => _record.State;
+    public string FileName => _record.FileName;
+    public string Preset => _record.Preset;
+    public string StateText => StateName(_record.State);
+    public string? Error => _record.Error;
+    public bool IsBusy => _record.State is JobState.Archiving or JobState.Running;
+    public bool IsIndeterminate => IsBusy && _record.Progress == null;
+    public double Percent => _record.Progress ?? 0;
+
+    public IBrush StateBrush => _record.State switch
+    {
+        JobState.Archiving or JobState.Running => Busy,
+        JobState.Completed => Done,
+        JobState.Failed => Bad,
+        _ => Muted,
+    };
+
+    public string Detail
+    {
+        get
+        {
+            var parts = new List<string> { Library.Size.Format(_record.SourceSize) };
+            if (IsBusy && _record.Phase is { } phase)
+                parts.Add($"{PhaseName(phase)} {_record.Progress ?? 0:0.#}%" + Speed(phase, _record.Speed));
+            if (_worker != null && _record.State == JobState.Running)
+                parts.Add(_worker);
+            if (_record.Attempts > 1)
+                parts.Add($"第 {_record.Attempts} 次");
+            parts.Add(_record.FinishedAt is { } end ? $"结束 {end.ToLocalTime():MM-dd HH:mm}"
+                : _record.ClaimedAt is { } claimed && _record.State == JobState.Running ? $"开始 {claimed.ToLocalTime():HH:mm}"
+                : $"加入 {_record.CreatedAt.ToLocalTime():MM-dd HH:mm}");
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers)
+    {
+        _record = record;
+        _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
+        // Everything derives from the record.
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+    }
+
+    public static string StateName(JobState state) => state switch
+    {
+        JobState.Pending => "待确认",
+        JobState.Archiving => "归档上传中",
+        JobState.Queued => "等待 Worker",
+        JobState.Running => "转码中",
+        JobState.Completed => "已完成",
+        JobState.Failed => "失败",
+        JobState.Canceled => "已取消",
+        _ => state.ToString(),
+    };
+
+    private static string PhaseName(string phase) => phase switch
+    {
+        "Archiving" => "归档",
+        "Uploading" => "上传",
+        "Downloading" => "下载",
+        "Transcoding" => "转码",
+        "Merging" => "合并",
+        _ => phase,
+    };
+
+    /// <summary>ffmpeg speed factor while transcoding, bytes per second while transferring.</summary>
+    private static string Speed(string phase, double? speed) => speed is not { } value ? ""
+        : phase == "Transcoding" ? $" · {value:0.00}×"
+        : $" · {Library.Size.Format((long)value)}/s";
+}

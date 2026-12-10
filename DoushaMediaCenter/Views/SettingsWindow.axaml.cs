@@ -18,4 +18,10 @@ public partial class SettingsWindow : ChromeWindow
         };
         CategoryPicker.SelectedItem = pages.FirstOrDefault();
     }
+
+    public void SelectPage(string title)
+    {
+        if (CategoryPicker.ItemsSource?.OfType<SettingsPage>().FirstOrDefault(p => p.Title == title) is { } page)
+            CategoryPicker.SelectedItem = page;
+    }
 }

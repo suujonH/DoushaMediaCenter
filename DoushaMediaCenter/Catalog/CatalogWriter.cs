@@ -1,0 +1,292 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Transcode;
+using Microsoft.Data.Sqlite;
+
+namespace DoushaMediaCenter.Catalog;
+
+// Manifest as uploaded by the worker (ARCHITECTURE §4); only what the catalog needs.
+public sealed record Manifest(string? JobId, string SourceSha256, long DurationMs, List<ManifestVideo>? Video,
+    List<ManifestAudio>? Audio, List<ManifestSubtitle>? Subtitles, string? BitrateKey);
+
+public sealed record ManifestVideo(string Id, string Codec, int Width, int Height, double FrameRate, long BitRate,
+    long PeakBitRate, string Key, string PlaylistKey, string? Codecs);
+
+public sealed record ManifestAudio(int TrackIndex, string Codec, int Channels, long BitRate, string? Language, string? Title,
+    bool IsDefault, string Key, string PlaylistKey, string? Codecs);
+
+public sealed record ManifestSubtitle(int TrackIndex, string Format, string? Language, string? Title, bool IsDefault,
+    bool IsForced, string Key);
+
+/// <summary>One finished video for the catalog.</summary>
+public sealed record CatalogEntry(string Sha256, string Name, Manifest Manifest, DateTimeOffset Created,
+    IReadOnlyList<(long Start, string? Title)> Chapters);
+
+/// <summary>
+/// Creates catalog.db (ARCHITECTURE §6), the backend's read-only database. Unlike resource.db this file is made by code.
+/// Ids are derived from content hashes so they stay the same across publishes (the backend keys play state on them).
+/// </summary>
+public static class CatalogWriter
+{
+    public const int SchemaVersion = 1;
+
+    public const string DefaultLibraryName = "未分类";
+
+    /// <summary>The §6 schema, statement for statement.</summary>
+    public const string Schema = """
+        CREATE TABLE CatalogInfo (Key TEXT NOT NULL PRIMARY KEY, Value TEXT NOT NULL) WITHOUT ROWID;
+
+        CREATE TABLE Library (
+            Id        TEXT    NOT NULL PRIMARY KEY,
+            Name      TEXT    NOT NULL,
+            Category  TEXT    NOT NULL,
+            SortOrder INTEGER NOT NULL DEFAULT 0
+        ) WITHOUT ROWID;
+
+        CREATE TABLE Item (
+            Id           TEXT    NOT NULL PRIMARY KEY,
+            LibraryId    TEXT    NOT NULL REFERENCES Library (Id) ON DELETE CASCADE,
+            ParentId     TEXT    REFERENCES Item (Id) ON DELETE CASCADE,
+            Kind         TEXT    NOT NULL,
+            Name         TEXT    NOT NULL,
+            SortName     TEXT,
+            SortOrder    INTEGER NOT NULL DEFAULT 0,
+            Overview     TEXT,
+            Year         INTEGER,
+            PremiereDate INTEGER,
+            OfficialRating TEXT,
+            CommunityRating REAL,
+            Genres       TEXT,
+            Studios      TEXT,
+            People       TEXT,
+            ProviderIds  TEXT,
+            DateCreated  INTEGER NOT NULL,
+            DateModified INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE INDEX Item_Parent ON Item (ParentId, SortOrder);
+        CREATE INDEX Item_Library ON Item (LibraryId, SortOrder);
+
+        CREATE TABLE Media (
+            ItemId         TEXT    NOT NULL PRIMARY KEY REFERENCES Item (Id) ON DELETE CASCADE,
+            SourceSha256   TEXT    NOT NULL,
+            Duration       INTEGER NOT NULL,
+            StoragePrefix  TEXT    NOT NULL,
+            BitrateKey     TEXT
+        ) WITHOUT ROWID;
+
+        CREATE TABLE VideoRendition (
+            ItemId      TEXT    NOT NULL REFERENCES Item (Id) ON DELETE CASCADE,
+            RenditionId TEXT    NOT NULL,
+            Codec       TEXT    NOT NULL,
+            Codecs      TEXT    NOT NULL,
+            Width       INTEGER NOT NULL,
+            Height      INTEGER NOT NULL,
+            FrameRate   REAL    NOT NULL,
+            BitRate     INTEGER NOT NULL,
+            PeakBitRate INTEGER NOT NULL,
+            Key         TEXT    NOT NULL,
+            PlaylistKey TEXT    NOT NULL,
+            PRIMARY KEY (ItemId, RenditionId)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE AudioTrack (
+            ItemId      TEXT    NOT NULL REFERENCES Item (Id) ON DELETE CASCADE,
+            TrackIndex  INTEGER NOT NULL,
+            Codec       TEXT    NOT NULL,
+            Codecs      TEXT    NOT NULL,
+            Channels    INTEGER NOT NULL,
+            BitRate     INTEGER NOT NULL,
+            Language    TEXT,
+            Title       TEXT,
+            IsDefault   INTEGER NOT NULL,
+            Key         TEXT    NOT NULL,
+            PlaylistKey TEXT    NOT NULL,
+            PRIMARY KEY (ItemId, TrackIndex)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE SubtitleTrack (
+            ItemId     TEXT    NOT NULL REFERENCES Item (Id) ON DELETE CASCADE,
+            TrackIndex INTEGER NOT NULL,
+            Format     TEXT    NOT NULL,
+            Language   TEXT,
+            Title      TEXT,
+            IsDefault  INTEGER NOT NULL,
+            IsForced   INTEGER NOT NULL,
+            Key        TEXT    NOT NULL,
+            PRIMARY KEY (ItemId, TrackIndex)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE Chapter (
+            ItemId       TEXT    NOT NULL REFERENCES Item (Id) ON DELETE CASCADE,
+            ChapterIndex INTEGER NOT NULL,
+            Start        INTEGER NOT NULL,
+            Name         TEXT,
+            ImageId      TEXT    REFERENCES Image (Id) ON DELETE SET NULL,
+            PRIMARY KEY (ItemId, ChapterIndex)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE Image (
+            Id     TEXT    NOT NULL PRIMARY KEY,
+            Mime   TEXT    NOT NULL,
+            Width  INTEGER NOT NULL,
+            Height INTEGER NOT NULL,
+            Data   BLOB    NOT NULL
+        ) WITHOUT ROWID;
+
+        CREATE TABLE ItemImage (
+            ItemId    TEXT    NOT NULL REFERENCES Item (Id) ON DELETE CASCADE,
+            Type      TEXT    NOT NULL,
+            Ordinal   INTEGER NOT NULL DEFAULT 0,
+            ImageId   TEXT    NOT NULL REFERENCES Image (Id),
+            PRIMARY KEY (ItemId, Type, Ordinal)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE Trickplay (
+            ItemId     TEXT    NOT NULL REFERENCES Item (Id) ON DELETE CASCADE,
+            Width      INTEGER NOT NULL,
+            TileIndex  INTEGER NOT NULL,
+            IntervalMs INTEGER NOT NULL,
+            TileColumns INTEGER NOT NULL,
+            TileRows   INTEGER NOT NULL,
+            ImageId    TEXT    NOT NULL REFERENCES Image (Id),
+            PRIMARY KEY (ItemId, Width, TileIndex)
+        ) WITHOUT ROWID;
+        """;
+
+    /// <summary>Finished outputs as catalog entries; outputs whose manifest cannot be read are skipped.</summary>
+    public static List<CatalogEntry> EntriesFrom(IEnumerable<TranscodeOutputRecord> outputs,
+        Func<string, IReadOnlyList<(long Start, string? Title)>> chapters, Action<string>? warn = null)
+    {
+        var entries = new List<CatalogEntry>();
+        foreach (var output in outputs)
+        {
+            try
+            {
+                var manifest = JsonSerializer.Deserialize<Manifest>(output.Manifest, ProtocolJson.Options)
+                               ?? throw new JsonException("empty manifest");
+                entries.Add(new CatalogEntry(output.Sha256, Path.GetFileNameWithoutExtension(output.FileName),
+                    manifest with { SourceSha256 = output.Sha256 }, output.CompletedAt, chapters(output.Sha256)));
+            }
+            catch (JsonException e)
+            {
+                warn?.Invoke($"Skipped unreadable manifest of {output.FileName}: {e.Message}");
+            }
+        }
+        return entries;
+    }
+
+    /// <summary>Writes a new catalog.db at <paramref name="path"/> (replacing it); written to a temp file first.</summary>
+    public static void Write(string path, IReadOnlyList<CatalogEntry> entries, long version, DateTimeOffset generatedAt, string? mediaBaseUrl)
+    {
+        var temp = path + ".tmp";
+        File.Delete(temp);
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = temp,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            ForeignKeys = true,
+            Pooling = false, // release the file at once: it is uploaded and moved right after
+        }.ToString();
+        using (var connection = new SqliteConnection(connectionString))
+        {
+            connection.Open();
+            Run(connection, Schema);
+            Run(connection, $"PRAGMA user_version = {SchemaVersion}");
+            using (var transaction = connection.BeginTransaction())
+            {
+                Run(connection, "INSERT INTO CatalogInfo (Key, Value) VALUES ('Version', $v), ('GeneratedAt', $g)",
+                    ("$v", version.ToString()), ("$g", generatedAt.ToUnixTimeMilliseconds().ToString()));
+                if (!string.IsNullOrWhiteSpace(mediaBaseUrl))
+                    Run(connection, "INSERT INTO CatalogInfo (Key, Value) VALUES ('MediaBaseUrl', $u)", ("$u", mediaBaseUrl.Trim()));
+
+                var libraryId = StableId("library", DefaultLibraryName);
+                Run(connection, "INSERT INTO Library (Id, Name, Category, SortOrder) VALUES ($id, $name, 'Video', 0)",
+                    ("$id", libraryId), ("$name", DefaultLibraryName));
+
+                var order = 0;
+                foreach (var entry in entries.OrderBy(e => e.Name, StringComparer.CurrentCulture))
+                    WriteItem(connection, libraryId, entry, order++);
+                transaction.Commit();
+            }
+            Run(connection, "VACUUM");
+        }
+        File.Move(temp, path, overwrite: true);
+    }
+
+    private static void WriteItem(SqliteConnection connection, string libraryId, CatalogEntry entry, int order)
+    {
+        var m = entry.Manifest;
+        var itemId = StableId("item", entry.Sha256);
+        var created = entry.Created.ToUnixTimeMilliseconds();
+        Run(connection,
+            "INSERT INTO Item (Id, LibraryId, ParentId, Kind, Name, SortName, SortOrder, DateCreated, DateModified) " +
+            "VALUES ($id, $library, NULL, 'Video', $name, $sort, $order, $created, $created)",
+            ("$id", itemId), ("$library", libraryId), ("$name", entry.Name), ("$sort", entry.Name.ToLowerInvariant()),
+            ("$order", order), ("$created", created));
+        Run(connection, "INSERT INTO Media (ItemId, SourceSha256, Duration, StoragePrefix, BitrateKey) VALUES ($id, $sha, $duration, $prefix, $bitrate)",
+            ("$id", itemId), ("$sha", entry.Sha256), ("$duration", m.DurationMs), ("$prefix", S3Storage.MediaPrefix(entry.Sha256)),
+            ("$bitrate", m.BitrateKey));
+
+        foreach (var v in m.Video ?? [])
+        {
+            Run(connection,
+                "INSERT INTO VideoRendition (ItemId, RenditionId, Codec, Codecs, Width, Height, FrameRate, BitRate, PeakBitRate, Key, PlaylistKey) " +
+                "VALUES ($id, $rendition, $codec, $codecs, $w, $h, $fps, $bitrate, $peak, $key, $playlist)",
+                ("$id", itemId), ("$rendition", v.Id), ("$codec", v.Codec), ("$codecs", v.Codecs ?? DefaultCodecs(v.Codec)),
+                ("$w", v.Width), ("$h", v.Height), ("$fps", v.FrameRate), ("$bitrate", v.BitRate), ("$peak", Math.Max(v.PeakBitRate, v.BitRate)),
+                ("$key", v.Key), ("$playlist", v.PlaylistKey));
+        }
+        foreach (var a in m.Audio ?? [])
+        {
+            Run(connection,
+                "INSERT INTO AudioTrack (ItemId, TrackIndex, Codec, Codecs, Channels, BitRate, Language, Title, IsDefault, Key, PlaylistKey) " +
+                "VALUES ($id, $track, $codec, $codecs, $channels, $bitrate, $lang, $title, $default, $key, $playlist)",
+                ("$id", itemId), ("$track", a.TrackIndex), ("$codec", a.Codec), ("$codecs", a.Codecs ?? DefaultCodecs(a.Codec)),
+                ("$channels", a.Channels), ("$bitrate", a.BitRate), ("$lang", a.Language), ("$title", a.Title),
+                ("$default", a.IsDefault ? 1 : 0), ("$key", a.Key), ("$playlist", a.PlaylistKey));
+        }
+        foreach (var s in m.Subtitles ?? [])
+        {
+            Run(connection,
+                "INSERT INTO SubtitleTrack (ItemId, TrackIndex, Format, Language, Title, IsDefault, IsForced, Key) " +
+                "VALUES ($id, $track, $format, $lang, $title, $default, $forced, $key)",
+                ("$id", itemId), ("$track", s.TrackIndex), ("$format", s.Format), ("$lang", s.Language), ("$title", s.Title),
+                ("$default", s.IsDefault ? 1 : 0), ("$forced", s.IsForced ? 1 : 0), ("$key", s.Key));
+        }
+        var index = 0;
+        foreach (var (start, title) in entry.Chapters)
+        {
+            Run(connection, "INSERT INTO Chapter (ItemId, ChapterIndex, Start, Name, ImageId) VALUES ($id, $index, $start, $name, NULL)",
+                ("$id", itemId), ("$index", index++), ("$start", start), ("$name", title));
+        }
+    }
+
+    /// <summary>A UUID-formatted id derived from a kind and a key, the same on every publish.</summary>
+    public static string StableId(string kind, string key)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"dousha:{kind}:{key}"));
+        var bytes = hash[..16];
+        bytes[6] = (byte)((bytes[6] & 0x0F) | 0x50); // version 5-style marker
+        bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80); // RFC 4122 variant
+        return new Guid(bytes, bigEndian: true).ToString();
+    }
+
+    private static string DefaultCodecs(string codec) => codec switch
+    {
+        "h264" => "avc1.640028",
+        "h265" => "hvc1.2.4.L120.90",
+        "aac" => "mp4a.40.2",
+        _ => codec,
+    };
+
+    private static void Run(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in values)
+            command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        command.ExecuteNonQuery();
+    }
+}

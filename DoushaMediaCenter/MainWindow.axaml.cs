@@ -40,6 +40,8 @@ public partial class MainWindow : ChromeWindow
             MainDockLayout.CreatePanel(MainDockLayout.MetadataId, "元数据", new MetadataPanel(_player)),
             MainDockLayout.CreatePanel(MainDockLayout.TasksId, "任务中心", new TasksPanel(App.Current.Tasks)),
             MainDockLayout.CreatePanel(MainDockLayout.LogId, "Log", new LogPanel()),
+            MainDockLayout.CreatePanel(MainDockLayout.TranscodeId, "转码", new TranscodePanel(App.Current.Transcode)),
+            MainDockLayout.CreatePanel(MainDockLayout.WorkersId, "Worker", new WorkersPanel(App.Current.Transcode)),
         }.ToDictionary(d => d.Id);
 
         var saved = App.Current.Layout.Value;
@@ -56,6 +58,8 @@ public partial class MainWindow : ChromeWindow
         layoutController.Register(panels[MainDockLayout.MetadataId], "Media", "元数据");
         layoutController.Register(panels[MainDockLayout.TasksId], "Tools", "任务中心");
         layoutController.Register(panels[MainDockLayout.LogId], "Tools", "Log");
+        layoutController.Register(panels[MainDockLayout.TranscodeId], "转码", "转码列表");
+        layoutController.Register(panels[MainDockLayout.WorkersId], "转码", "Worker");
         layoutController.Attach();
         layoutController.Populate(LayoutMenu);
         // A hidden player should not keep playing.
@@ -80,14 +84,19 @@ public partial class MainWindow : ChromeWindow
 
     }
 
-    private void ShowSettings()
+    /// <param name="page">Title of the settings page to show, e.g. "分发 Worker".</param>
+    public void ShowSettings(string? page = null)
     {
         if (_settingsWindow != null)
         {
+            if (page != null)
+                _settingsWindow.SelectPage(page);
             _settingsWindow.Activate();
             return;
         }
         _settingsWindow = new SettingsWindow();
+        if (page != null)
+            _settingsWindow.SelectPage(page);
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.Show(this);
     }
