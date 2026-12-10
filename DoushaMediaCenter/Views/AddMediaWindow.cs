@@ -251,7 +251,9 @@ public sealed class AddMediaWindow : ChromeWindow
             }
             _fileList.SelectedItems?.Add(row);
         }
-        _status.Text = done > 0 ? $"已加入 {done} 个文件" : "";
+        // Keep a hint set while files were selected (search started, site not set up).
+        var added = done > 0 ? $"已加入 {done} 个文件" : "";
+        _status.Text = string.IsNullOrEmpty(_status.Text) || _status.Text.StartsWith("已加入") || added.Length == 0 ? added : $"{added}；{_status.Text}";
     }
 
     private List<FileRow> SelectedFiles() => _fileList.SelectedItems?.OfType<FileRow>().ToList() ?? [];
@@ -274,6 +276,14 @@ public sealed class AddMediaWindow : ChromeWindow
                 SelectSite(_service.Settings.LastProvider?.StartsWith("MetaTube:") == true ? _service.Settings.LastProvider : mt.Key);
             if (_auto.IsChecked == true && CanSearch())
                 _ = SearchAsync();
+            else if (_auto.IsChecked == true && string.IsNullOrWhiteSpace(_service.Settings.TmdbApiKey) && string.IsNullOrWhiteSpace(_service.Settings.MetaTubeUrl))
+            {
+                // No site can be searched: start in manual mode instead of an empty result list.
+                _manual.IsChecked = true;
+                _status.Text = "未设置刮削站点（设置 › 刮削），已改为手动填写";
+            }
+            else if (_auto.IsChecked == true)
+                _status.Text = "该站点未设置 API Key（设置 › 刮削）";
         }
         UpdateEpisodes();
     }
