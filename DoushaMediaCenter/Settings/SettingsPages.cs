@@ -8,5 +8,6 @@ public static class SettingsPages
     public static IReadOnlyList<SettingsPage> Create() =>
     [
         new("Global", () => new GlobalSettingsView()),
+        new("Log", () => new LogSettingsView()),
     ];
 }

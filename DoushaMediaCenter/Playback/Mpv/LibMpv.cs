@@ -102,6 +102,13 @@ internal unsafe struct MpvEventProperty
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal struct MpvEventEndFile
+{
+    public int Reason; // 0 eof, 2 stop, 3 quit, 4 error, 5 redirect
+    public int Error;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal unsafe struct MpvRenderParam
 {
     public MpvRenderParamType Type;

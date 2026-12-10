@@ -11,6 +11,7 @@ public static class MainDockLayout
     public const string PlayerId = "Player";
     public const string DocumentsId = "Documents";
     public const string TasksId = "Tasks";
+    public const string LogId = "Log";
 
     public static IRootDock Create(Factory factory, object playerContent)
     {
@@ -40,6 +41,15 @@ public static class MainDockLayout
         root.DefaultDockable = documents;
         return root;
     }
+
+    /// <summary>The log panel; opened from the Layout menu.</summary>
+    public static IDockable CreateLog(object content) => new Document
+    {
+        Id = LogId,
+        Title = "Log",
+        Content = content,
+        CanClose = true,
+    };
 
     /// <summary>The task center panel; not part of the default layout, opened from the Layout menu.</summary>
     public static IDockable CreateTasks(object content) => new Document

@@ -1,0 +1,102 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:logging="using:DoushaMediaCenter.Logging"
+             xmlns:views="using:DoushaMediaCenter.Views"
+             x:Class="DoushaMediaCenter.Views.LogPanel">
+    <UserControl.Styles>
+        <!-- Flat icon buttons for the toolbar; a checked toggle keeps a pressed background. -->
+        <Style Selector="Border#Toolbar :is(Button)">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border#Toolbar ToggleButton:checked /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SystemControlBackgroundBaseLowBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseLowBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="Border#Toolbar ToggleButton:not(:checked) PathIcon">
+            <Setter Property="Opacity" Value="0.35" />
+        </Style>
+        <Style Selector="TextBox#SearchBox Button">
+            <Setter Property="Width" Value="22" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0,0,2,0" />
+            <Setter Property="CornerRadius" Value="3" />
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Border#Toolbar PathIcon">
+            <Setter Property="Width" Value="14" />
+            <Setter Property="Height" Value="14" />
+        </Style>
+    </UserControl.Styles>
+    <DockPanel>
+        <Border x:Name="Toolbar" DockPanel.Dock="Top" Padding="6,3"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <Button x:Name="ClearButton" DockPanel.Dock="Right">
+                    <PathIcon Data="M9,3 H15 V5 H20 V7 H4 V5 H9 Z M6,8 H18 L17,21 H7 Z M9.5,10 V19 H11 V10 Z M13,10 V19 H14.5 V10 Z" />
+                </Button>
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="2">
+                    <ToggleButton x:Name="DebugToggle" IsChecked="True">
+                        <!-- Bug -->
+                        <PathIcon Foreground="Gray"
+                                  Data="M12,5 A4,4 0 0,1 16,9 V15 A4,4 0 0,1 8,15 V9 A4,4 0 0,1 12,5 Z M11,9 V19 H13 V9 Z M3,10 H8 V12 H3 Z M16,10 H21 V12 H16 Z M3,16 H8 V18 H3 Z M16,16 H21 V18 H16 Z M8,2 L10,5 L9,6 L7,3 Z M16,2 L17,3 L15,6 L14,5 Z" />
+                    </ToggleButton>
+                    <ToggleButton x:Name="InfoToggle" IsChecked="True">
+                        <!-- Circle with "i" -->
+                        <PathIcon Foreground="#3B82F6"
+                                  Data="F0 M12,2 A10,10 0 1,1 12,22 A10,10 0 1,1 12,2 Z M11,10 V17 H13 V10 Z M11,6 V8 H13 V6 Z" />
+                    </ToggleButton>
+                    <ToggleButton x:Name="WarningToggle" IsChecked="True">
+                        <!-- Triangle with "!" -->
+                        <PathIcon Foreground="#D29922" Data="F0 M12,2 L23,21 H1 Z M11,9 V15 H13 V9 Z M11,17 V19 H13 V17 Z" />
+                    </ToggleButton>
+                    <ToggleButton x:Name="ErrorToggle" IsChecked="True">
+                        <!-- Circle with "x" -->
+                        <PathIcon Foreground="#E5484D"
+                                  Data="F0 M12,2 A10,10 0 1,1 12,22 A10,10 0 1,1 12,2 Z M8.5,7.1 L7.1,8.5 L10.6,12 L7.1,15.5 L8.5,16.9 L12,13.4 L15.5,16.9 L16.9,15.5 L13.4,12 L16.9,8.5 L15.5,7.1 L12,10.6 Z" />
+                    </ToggleButton>
+                </StackPanel>
+                <TextBox x:Name="SearchBox" Margin="12,0" MinHeight="24" Height="24" Padding="8,2" FontSize="12"
+                         VerticalContentAlignment="Center" PlaceholderText="Search">
+                    <TextBox.InnerRightContent>
+                        <Button x:Name="ClearSearchButton" IsVisible="False">
+                            <PathIcon Width="10" Height="10"
+                                      Data="M1.4,0 L8,6.6 L14.6,0 L16,1.4 L9.4,8 L16,14.6 L14.6,16 L8,9.4 L1.4,16 L0,14.6 L6.6,8 L0,1.4 Z" />
+                        </Button>
+                    </TextBox.InnerRightContent>
+                </TextBox>
+            </DockPanel>
+        </Border>
+        <ScrollViewer x:Name="Scroller" HorizontalScrollBarVisibility="Auto">
+            <ItemsControl x:Name="Lines" Padding="8,4" FontFamily="Cascadia Mono, Consolas, monospace" FontSize="12">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <VirtualizingStackPanel />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="logging:LogEntry">
+                        <!-- Fixed row height: the panel uses it to keep the view still when old lines are trimmed. -->
+                        <StackPanel Orientation="Horizontal" Height="{x:Static views:LogPanel.RowHeight}" Spacing="10"
+                                    TextElement.Foreground="{Binding Level, Converter={x:Static views:LogPanel.LevelBrush}}">
+                            <TextBlock Text="{Binding Time, StringFormat='{}{0:HH:mm:ss.fff}'}" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                            <TextBlock Text="{Binding Level, Converter={x:Static views:LogPanel.LevelText}}" Width="40"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Source}" Width="64" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                            <TextBlock Text="{Binding Message}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </DockPanel>
+</UserControl>

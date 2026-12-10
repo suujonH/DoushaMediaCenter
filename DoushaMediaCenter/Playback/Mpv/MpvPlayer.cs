@@ -47,6 +47,7 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
 
     public void Open(string path)
     {
+        Logging.Log.Info("Player", $"Open {path}");
         // vo=libmpv fails if a file starts before the render context exists, which disables video for that file.
         if (_renderContext == null)
         {
@@ -118,6 +119,9 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
                     Update(_state with { IsLoaded = true });
                     break;
                 case MpvEventId.EndFile:
+                    var end = (MpvEventEndFile*)ev->Data;
+                    Logging.Log.Write(end->Reason == 4 ? Logging.LogLevel.Warning : Logging.LogLevel.Info, "Player",
+                        end->Reason == 4 ? $"Playback ended: {LibMpv.ErrorString(end->Error)}" : $"Playback ended (reason {end->Reason})");
                     Update(_state with { IsLoaded = false, Position = TimeSpan.Zero, Duration = TimeSpan.Zero });
                     break;
                 case MpvEventId.PropertyChange:

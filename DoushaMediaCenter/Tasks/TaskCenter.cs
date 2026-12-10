@@ -1,6 +1,6 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using Avalonia.Threading;
+using DoushaMediaCenter.Logging;
 
 namespace DoushaMediaCenter.Tasks;
 
@@ -48,17 +48,20 @@ public sealed class TaskCenter
         try
         {
             task.MarkRunning();
+            Log.Debug("Tasks", $"{task.Kind} started: {task.Title}");
             await Task.Run(() => task.ExecuteAsync(progress, token), token);
             Dispatcher.UIThread.Post(progress.Flush);
             task.MarkFinished(TaskState.Completed);
+            Log.Info("Tasks", $"{task.Kind} completed: {task.Title}");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             task.MarkFinished(TaskState.Canceled);
+            Log.Info("Tasks", $"{task.Kind} canceled: {task.Title}");
         }
         catch (Exception e)
         {
-            Trace.TraceWarning($"Task '{task.Title}' failed: {e}");
+            Log.Error("Tasks", $"{task.Kind} failed: {task.Title}: {e.Message}");
             task.MarkFinished(TaskState.Failed, e.Message);
         }
         finally

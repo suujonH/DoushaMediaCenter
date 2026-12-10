@@ -1,0 +1,14 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:DoushaMediaCenter.Controls"
+             x:Class="DoushaMediaCenter.Views.Settings.LogSettingsView">
+    <StackPanel Spacing="8">
+        <controls:SettingItem Header="Log level">
+            <ComboBox x:Name="LevelPicker" MinWidth="140" />
+        </controls:SettingItem>
+        <controls:SettingItem Header="Max lines">
+            <NumericUpDown x:Name="MaxLines" Minimum="100" Maximum="100000" Increment="500" FormatString="0"
+                           MinWidth="140" />
+        </controls:SettingItem>
+    </StackPanel>
+</UserControl>

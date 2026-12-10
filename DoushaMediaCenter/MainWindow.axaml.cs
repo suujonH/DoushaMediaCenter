@@ -40,6 +40,7 @@ public partial class MainWindow : ChromeWindow
         var layoutController = new LayoutController(factory, layout, documents);
         layoutController.Register(playerDockable, "Media", "播放器");
         layoutController.Register(MainDockLayout.CreateTasks(new TasksPanel(App.Current.Tasks)), "Tools", "任务中心");
+        layoutController.Register(MainDockLayout.CreateLog(new LogPanel()), "Tools", "Log");
         layoutController.Attach();
         layoutController.Populate(LayoutMenu);
         // A hidden player should not keep playing.

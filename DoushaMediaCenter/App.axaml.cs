@@ -3,6 +3,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Library;
+using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Theming;
@@ -18,7 +19,10 @@ public partial class App : Application
 
     public App()
     {
+        Log.CaptureTrace();
         AppSettings = new JsonSettings<AppSettings>(Settings.AppSettings.FileName);
+        Log.MinimumLevel = AppSettings.Value.LogLevel;
+        Log.MaxEntries = AppSettings.Value.MaxLogLines;
         Database = new ResourceDatabase(Path.Combine(AppContext.BaseDirectory, ResourceDatabase.FileName));
         UiSettings = new JsonSettings<UiSettings>(Settings.UiSettings.FileName);
         Theme = new ThemeManager(UiSettings);
@@ -47,6 +51,7 @@ public partial class App : Application
         {
         }
         Theme.Load();
+        Log.Info("App", $"Started, database {Database.FilePath}");
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

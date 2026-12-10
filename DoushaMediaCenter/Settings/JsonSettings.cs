@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -43,7 +42,7 @@ public sealed class JsonSettings<T> where T : class, new()
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         {
-            Trace.TraceWarning($"Ignoring unreadable settings file {_path}: {e.Message}");
+            Logging.Log.Warning("Settings", $"Ignoring unreadable settings file {_path}: {e.Message}");
         }
         return new T();
     }

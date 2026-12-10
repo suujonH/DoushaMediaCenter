@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Library;
@@ -21,12 +21,14 @@ public sealed class FileRegistry(FileStore files, TaskCenter tasks)
             {
                 var info = new FileInfo(path);
                 var known = await Task.Run(() => files.Exists(info.Length, new DateTimeOffset(info.LastWriteTimeUtc)));
-                if (!known)
+                if (known)
+                    Log.Debug("Files", $"Already recorded, skipped: {path}");
+                else
                     tasks.Enqueue(new HashFileTask(path, files));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             {
-                Trace.TraceWarning($"Could not check {path}: {e.Message}");
+                Log.Warning("Files", $"Could not check {path}: {e.Message}");
             }
         }
     }
