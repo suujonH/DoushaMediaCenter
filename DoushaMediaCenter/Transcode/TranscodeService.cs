@@ -79,10 +79,90 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         Store.SetPlan(id, preset.Name, CreatePlan(job.Sha256, preset));
     }
 
-    /// <summary>确认编码: archive to the NAS and upload to the distribution bucket, then queue for workers.</summary>
+    private readonly Dictionary<string, ConfirmGroup> _confirming = [];
+
+    /// <summary>
+    /// 确认编码: archive to the NAS and upload to the distribution bucket (a task group in the task center), then
+    /// queue for workers. Also used to retry: the archive step is skipped when the NAS copy exists, and the upload
+    /// reads the NAS copy when the local file is gone.
+    /// </summary>
     public void Confirm(string id)
     {
-        // Filled in by the archive/upload step.
-        Store.SetState(id, JobState.Queued);
+        if (Store.Get(id) is not { State: JobState.Pending or JobState.Failed or JobState.Canceled } job)
+            return;
+        ConfirmGroup group;
+        try
+        {
+            if (!settings.Value.Storage.Distribution.IsConfigured)
+                throw new InvalidOperationException("未设置 S3 分发桶（设置 › 存储）");
+            if (string.IsNullOrWhiteSpace(settings.Value.Storage.ArchiveRoot))
+                throw new InvalidOperationException("未设置 NAS 归档目录（设置 › 存储）");
+            group = new ConfirmGroup(job, settings.Value, Store);
+        }
+        catch (InvalidOperationException e)
+        {
+            Store.SetState(id, JobState.Failed, e.Message);
+            return;
+        }
+
+        Store.SetState(id, JobState.Archiving);
+        lock (_confirming)
+            _confirming[id] = group;
+        tasks.Enqueue(group);
+        _ = group.Completion.ContinueWith(t =>
+        {
+            lock (_confirming)
+                _confirming.Remove(id);
+            if (t.Result == TaskState.Completed)
+                return;
+            // Only a job still archiving is changed: a cancel from the list has already set its state.
+            var current = Store.Get(id);
+            if (current is { State: JobState.Archiving })
+                Store.SetState(id, t.Result == TaskState.Failed ? JobState.Failed : JobState.Canceled,
+                    t.Result == TaskState.Failed ? group.Error ?? "确认编码失败" : null);
+            else if (current is { State: JobState.Canceled })
+                _ = DeleteSourceAsync(current.Sha256);  // the upload may have finished before the cancel
+        }, TaskScheduler.Default);
+    }
+
+    /// <summary>Retries a failed or canceled job (or confirms a pending one).</summary>
+    public void Retry(string id) => Confirm(id);
+
+    /// <summary>Stops a job wherever it is; a worker running it is told by a 409 on its next report.</summary>
+    public void Cancel(string id)
+    {
+        if (Store.Get(id) is not { IsFinished: false } job)
+            return;
+        ConfirmGroup? group;
+        lock (_confirming)
+            _confirming.TryGetValue(id, out group);
+        Store.SetState(id, JobState.Canceled);
+        group?.Cancel();
+        if (job.State is JobState.Queued or JobState.Running)
+            _ = DeleteSourceAsync(job.Sha256);
+    }
+
+    /// <summary>Removes finished jobs from the list (outputs stay).</summary>
+    public void Remove(string id)
+    {
+        if (Store.Get(id) is { IsFinished: true })
+            Store.Delete(id);
+    }
+
+    /// <summary>Deletes source/&lt;sha256&gt; from the distribution bucket unless another job still needs it. Never throws.</summary>
+    public async Task DeleteSourceAsync(string sha256)
+    {
+        try
+        {
+            if (Store.FindActive(sha256) is { State: JobState.Archiving or JobState.Queued or JobState.Running })
+                return;
+            using var s3 = new S3Storage(settings.Value.Storage.Distribution);
+            await s3.DeleteAsync(S3Storage.SourceKey(sha256), CancellationToken.None);
+            Log.Info("Transcode", $"Deleted source/{sha256[..12]}… from the distribution bucket");
+        }
+        catch (Exception e)
+        {
+            Log.Warning("Transcode", $"Could not delete source/{sha256} from the distribution bucket: {e.Message}");
+        }
     }
 }

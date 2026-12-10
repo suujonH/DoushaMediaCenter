@@ -15,6 +15,7 @@ public sealed class StorageSettingsView : UserControl
         form.Section("NAS 归档目录");
         form.Folder("归档目录", () => storage.ArchiveRoot, v => storage.ArchiveRoot = v, @"\\nas\MediaArchive");
         form.Note("原始文件永久保存在这里，按 <SHA-256 前两位>/<SHA-256>.<扩展名> 存放。");
+        AddTest(form, "测试归档目录", () => Task.Run(() => TestFolder(storage.ArchiveRoot)));
 
         AddBucket(form, "S3 分发桶", "待转码的源文件（source/<SHA-256>），转码结束后自动删除。", storage.Distribution);
         AddBucket(form, "S3 媒体桶", "转码产物（media/<SHA-256>/），由 Worker 上传，播放端读取。", storage.Media);
@@ -27,6 +28,50 @@ public sealed class StorageSettingsView : UserControl
         Content = form.Panel;
     }
 
+    /// <summary>A button that runs a check and shows "连接正常" or the error next to it.</summary>
+    private static void AddTest(SettingsForm form, string header, Func<Task<string?>> test)
+    {
+        var button = new Button { Content = "测试", Padding = new Avalonia.Thickness(10, 4) };
+        var result = new TextBlock { VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, MaxWidth = 320,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap, FontSize = 12 };
+        button.Click += async (_, _) =>
+        {
+            button.IsEnabled = false;
+            result.Text = "测试中…";
+            string? error;
+            try
+            {
+                error = await test();
+            }
+            catch (Exception e)
+            {
+                error = e.Message;
+            }
+            result.Text = error ?? "连接正常";
+            button.IsEnabled = true;
+        };
+        form.Row(header, SettingsForm.Horizontal(result, button));
+    }
+
+    private static string? TestFolder(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return "未设置";
+        if (!Directory.Exists(path))
+            return "无法访问该目录";
+        try
+        {
+            var probe = Path.Combine(path, $".write-test-{Guid.NewGuid():N}");
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return "不可写入：" + e.Message;
+        }
+    }
+
     private static void AddBucket(SettingsForm form, string title, string note, S3Location bucket)
     {
         form.Section(title);
@@ -35,6 +80,14 @@ public sealed class StorageSettingsView : UserControl
         form.Text("Access Key ID", () => bucket.AccessKeyId, v => bucket.AccessKeyId = v);
         form.Text("Secret Access Key", () => bucket.SecretAccessKey, v => bucket.SecretAccessKey = v, secret: true, width: 228);
         form.Note(note);
+        AddTest(form, $"测试{title}", async () =>
+        {
+            if (!bucket.IsConfigured)
+                return "请先填写桶名、Access Key ID 和 Secret Access Key";
+            using var s3 = new Transcode.S3Storage(bucket);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            return await s3.TestAsync(timeout.Token);
+        });
         var advanced = form.Advanced($"{title} · 高级");
         advanced.Text("区域", () => bucket.Region, v => bucket.Region = v ?? "us-east-1", "us-east-1");
         advanced.Toggle("路径式访问（ForcePathStyle）", () => bucket.ForcePathStyle, v => bucket.ForcePathStyle = v);
