@@ -40,6 +40,7 @@ public sealed class LibraryService
 {
     private static readonly HttpClient Http = CreateHttp();
 
+    private readonly ResourceDatabase _database;
     private readonly JsonSettings<PipelineSettings> _settings;
     private readonly MetaTubeClient _metaTube;
     private readonly IReadOnlyList<IMetadataProvider> _builtIn;
@@ -47,6 +48,7 @@ public sealed class LibraryService
 
     public LibraryService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, HttpClient? http = null)
     {
+        _database = database;
         _settings = settings;
         http ??= Http;
         Store = new LibraryStore(database);
@@ -131,7 +133,8 @@ public sealed class LibraryService
                 rows.Add((ItemRecord.New(libraryId, root.Id, file.Kind, Path.GetFileNameWithoutExtension(file.Name)) with { SortOrder = order++ }, file.Sha256));
         }
         var created = Store.CreateItems(rows);
-        var warnings = await DownloadImagesAsync(created[0].Id, metadata.ImageList, progress, cancellationToken);
+        var warnings = (await DownloadImagesAsync(created[0].Id, metadata.ImageList, progress, cancellationToken)).ToList();
+        await AddFrameImagesAsync(created, progress, cancellationToken);
         return new AddResult(created[0], created, warnings);
     }
 
@@ -187,7 +190,60 @@ public sealed class LibraryService
         foreach (var other in files.Where(f => f.File.Kind != ItemKind.Video))
             created.AddRange(Store.CreateItems([(ItemRecord.New(libraryId, collection.Id, other.File.Kind,
                 Path.GetFileNameWithoutExtension(other.File.Name)) with { SortOrder = -1 }, other.File.Sha256)]));
+        await AddFrameImagesAsync(created, progress, cancellationToken);
         return new AddResult(collection, created, warnings);
+    }
+
+    /// <summary>
+    /// Gives each video without a Primary image a frame from 10 % into the video (at most 5 minutes in), read from the
+    /// local copy or the NAS archive. Best effort: a missing file or ffmpeg error only logs.
+    /// </summary>
+    public async Task AddFrameImagesAsync(IEnumerable<ItemRecord> items, IProgress<string>? progress = null, CancellationToken cancellationToken = default)
+    {
+        foreach (var item in items.Where(i => i.Kind == ItemKind.Video))
+        {
+            if (Store.ListImages(item.Id).Any(i => i.Type == ImageType.Primary) || Store.GetSource(item.Id) is not { } sha)
+                continue;
+            var (path, durationMs) = LocateVideo(sha);
+            if (path == null)
+                continue;
+            var output = Path.Combine(Path.GetTempPath(), $"dmc-frame-{Guid.NewGuid():N}.jpg");
+            try
+            {
+                progress?.Report($"截取画面：{item.Name}");
+                await Library.Ffmpeg.GrabFrameAsync(path, Math.Min(durationMs / 1000.0 * 0.1, 300), output, cancellationToken);
+                var image = Images.Import(await File.ReadAllBytesAsync(output, cancellationToken), imported: false, output);
+                Store.SetImage(item.Id, ImageType.Primary, 0, image);
+            }
+            catch (Exception e) when (e is InvalidOperationException or InvalidDataException or IOException or System.ComponentModel.Win32Exception)
+            {
+                Log.Warning("Library", $"No frame image for {item.Name}: {e.Message}");
+            }
+            finally
+            {
+                File.Delete(output);
+            }
+        }
+    }
+
+    /// <summary>A readable path of the recorded video (seen locally, else the NAS archive) and its duration in ms.</summary>
+    private (string? Path, long DurationMs) LocateVideo(string sha256)
+    {
+        using var connection = _database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT (SELECT Duration FROM MediaInfo WHERE Sha256 = $sha), " +
+                              "(SELECT FileName FROM TranscodeJob WHERE Sha256 = $sha ORDER BY CreatedAt DESC LIMIT 1), " +
+                              "(SELECT SourcePath FROM TranscodeJob WHERE Sha256 = $sha AND SourcePath IS NOT NULL ORDER BY CreatedAt DESC LIMIT 1)";
+        command.Parameters.AddWithValue("$sha", sha256);
+        using var reader = command.ExecuteReader();
+        reader.Read();
+        var duration = reader.IsDBNull(0) ? 0 : reader.GetInt64(0);
+        var fileName = reader.IsDBNull(1) ? null : reader.GetString(1);
+        var source = reader.IsDBNull(2) ? null : reader.GetString(2);
+        var root = _settings.Value.Storage.ArchiveRoot?.Trim();
+        var archived = fileName != null && !string.IsNullOrEmpty(root) ? Transcode.Archive.FullPath(root, sha256, fileName) : null;
+        var path = new[] { Library.LocalPaths.Find(sha256), source, archived }.FirstOrDefault(p => p != null && File.Exists(p));
+        return (path, duration);
     }
 
     /// <summary>Downloads the images and links them to the item (replacing those of the same type and ordinal).</summary>
