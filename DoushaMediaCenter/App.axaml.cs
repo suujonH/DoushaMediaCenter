@@ -30,6 +30,9 @@ public partial class App : Application
         Tasks = new TaskCenter();
         Tasks.Scheduler.SetCapacity(ResourcePools.Transfer, AppSettings.Value.MaxTransfers);
         Files = new FileRegistry(Database, Tasks);
+        Pipeline = new JsonSettings<PipelineSettings>(PipelineSettings.FileName);
+        if (Pipeline.Value.Normalize())
+            Pipeline.Save();
     }
 
     public static new App Current => (App)Application.Current!;
@@ -47,6 +50,24 @@ public partial class App : Application
     public TaskCenter Tasks { get; }
 
     public FileRegistry Files { get; }
+
+    public JsonSettings<PipelineSettings> Pipeline { get; }
+
+    /// <summary>Dispatch server state shown in Settings, e.g. "运行中：http://0.0.0.0:8780".</summary>
+    public string DispatchStatus { get; private set; } = "未启动";
+
+    public event Action? DispatchStatusChanged;
+
+    /// <summary>Raised after pipeline settings that running services depend on were changed and saved.</summary>
+    public event Action? PipelineSettingsChanged;
+
+    public void SettingsChanged() => PipelineSettingsChanged?.Invoke();
+
+    internal void SetDispatchStatus(string status)
+    {
+        DispatchStatus = status;
+        DispatchStatusChanged?.Invoke();
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {
