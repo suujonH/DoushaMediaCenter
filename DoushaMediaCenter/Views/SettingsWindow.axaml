@@ -1,0 +1,22 @@
+<controls:ChromeWindow xmlns="https://github.com/avaloniaui"
+                       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                       xmlns:controls="using:DoushaMediaCenter.Controls"
+                       xmlns:settings="using:DoushaMediaCenter.Settings"
+                       x:Class="DoushaMediaCenter.Views.SettingsWindow"
+                       Title="Settings"
+                       Width="720" Height="480" MinWidth="420" MinHeight="300"
+                       CanMinimize="False"
+                       WindowStartupLocation="CenterOwner">
+    <DockPanel Margin="20,16">
+        <controls:TreeComboBox x:Name="CategoryPicker" DockPanel.Dock="Top" Margin="0,0,0,16">
+            <controls:TreeComboBox.ItemTemplate>
+                <TreeDataTemplate DataType="settings:SettingsPage" ItemsSource="{Binding Children}">
+                    <TextBlock Text="{Binding Title}" />
+                </TreeDataTemplate>
+            </controls:TreeComboBox.ItemTemplate>
+        </controls:TreeComboBox>
+        <ScrollViewer>
+            <ContentControl x:Name="PageHost" />
+        </ScrollViewer>
+    </DockPanel>
+</controls:ChromeWindow>

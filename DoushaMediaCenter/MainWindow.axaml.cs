@@ -14,6 +14,7 @@ public partial class MainWindow : ChromeWindow
     private const string AppTitle = "DoushaMediaCenter";
 
     private readonly MpvPlayer _player = new();
+    private SettingsWindow? _settingsWindow;
 
     public MainWindow() : this(null)
     {
@@ -42,9 +43,24 @@ public partial class MainWindow : ChromeWindow
                 playerDockable.Title = name ?? "播放器";
         };
 
+        SettingsMenuItem.Click += (_, _) => ShowSettings();
+        AboutMenuItem.Click += (_, _) => new AboutWindow().ShowDialog(this);
+
         if (initialPath != null)
             _player.Open(initialPath);
 
+    }
+
+    private void ShowSettings()
+    {
+        if (_settingsWindow != null)
+        {
+            _settingsWindow.Activate();
+            return;
+        }
+        _settingsWindow = new SettingsWindow();
+        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow.Show(this);
     }
 
     protected override void OnClosed(EventArgs e)

@@ -1,0 +1,5 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DoushaMediaCenter.Views.Settings.GlobalSettingsView">
+    <StackPanel x:Name="Sections" Spacing="16" />
+</UserControl>

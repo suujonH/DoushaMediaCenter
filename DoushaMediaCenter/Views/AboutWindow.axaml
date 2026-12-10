@@ -1,0 +1,10 @@
+<controls:ChromeWindow xmlns="https://github.com/avaloniaui"
+                       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                       xmlns:controls="using:DoushaMediaCenter.Controls"
+                       x:Class="DoushaMediaCenter.Views.AboutWindow"
+                       Title="About"
+                       SizeToContent="WidthAndHeight"
+                       CanResize="False" CanMinimize="False" CanMaximize="False"
+                       WindowStartupLocation="CenterOwner">
+    <TextBlock Text="Dousha Media Center" FontSize="22" FontWeight="SemiBold" Margin="48,32,48,40" />
+</controls:ChromeWindow>

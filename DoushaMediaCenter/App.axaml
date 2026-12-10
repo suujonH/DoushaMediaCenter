@@ -6,11 +6,13 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <ResourceInclude Source="avares://DoushaMediaCenter/Themes/ChromeWindow.axaml" />
+                <ResourceInclude Source="avares://DoushaMediaCenter/Themes/TreeComboBox.axaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>
     <Application.Styles>
         <FluentTheme />
         <DockFluentTheme />
+        <StyleInclude Source="avares://DoushaMediaCenter/Themes/TitleBarMenu.axaml" />
     </Application.Styles>
 </Application>

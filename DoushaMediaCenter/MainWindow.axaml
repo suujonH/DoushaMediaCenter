@@ -7,5 +7,15 @@
         x:Class="DoushaMediaCenter.MainWindow"
         Title="DoushaMediaCenter"
         Width="1100" Height="680" MinWidth="480" MinHeight="320">
+    <controls:ChromeWindow.TitleBarContent>
+        <Menu x:Name="MainMenu" Classes="titleBar">
+            <MenuItem Header="File">
+                <MenuItem x:Name="SettingsMenuItem" Header="Settings" />
+            </MenuItem>
+            <MenuItem Header="Help">
+                <MenuItem x:Name="AboutMenuItem" Header="About" />
+            </MenuItem>
+        </Menu>
+    </controls:ChromeWindow.TitleBarContent>
     <DockControl x:Name="Dock" />
 </controls:ChromeWindow>

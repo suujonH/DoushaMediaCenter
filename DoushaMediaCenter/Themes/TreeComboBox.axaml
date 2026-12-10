@@ -1,0 +1,62 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:controls="using:DoushaMediaCenter.Controls">
+
+    <!-- Looks like the Fluent ComboBox; the drop-down hosts a TreeView. -->
+    <ControlTheme x:Key="{x:Type controls:TreeComboBox}" TargetType="controls:TreeComboBox">
+        <Setter Property="MinWidth" Value="200" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Padding" Value="12,5,0,7" />
+        <Setter Property="Background" Value="{DynamicResource ComboBoxBackground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource ComboBoxBorderBrush}" />
+        <Setter Property="BorderThickness" Value="{DynamicResource ComboBoxBorderThemeThickness}" />
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}" />
+        <Setter Property="Foreground" Value="{DynamicResource ComboBoxForeground}" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Panel>
+                    <ToggleButton Name="PART_Toggle"
+                                  IsChecked="{TemplateBinding IsDropDownOpen, Mode=TwoWay}"
+                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                  Background="{TemplateBinding Background}"
+                                  BorderBrush="{TemplateBinding BorderBrush}"
+                                  BorderThickness="{TemplateBinding BorderThickness}"
+                                  CornerRadius="{TemplateBinding CornerRadius}"
+                                  Padding="{TemplateBinding Padding}"
+                                  MinHeight="{TemplateBinding MinHeight}">
+                        <Grid ColumnDefinitions="*,32">
+                            <ContentPresenter Content="{TemplateBinding SelectedItem}"
+                                              ContentTemplate="{TemplateBinding ItemTemplate}"
+                                              VerticalAlignment="Center" />
+                            <PathIcon Grid.Column="1" Width="12" Height="12" Opacity="0.8"
+                                      Data="M1939 486L2029 576L1024 1581L19 576L109 486L1024 1401L1939 486Z" />
+                        </Grid>
+                    </ToggleButton>
+                    <Popup Name="PART_Popup"
+                           IsOpen="{TemplateBinding IsDropDownOpen, Mode=TwoWay}"
+                           PlacementTarget="{Binding #PART_Toggle}"
+                           Placement="BottomEdgeAlignedLeft"
+                           IsLightDismissEnabled="True"
+                           MinWidth="{Binding #PART_Toggle.Bounds.Width}">
+                        <Border Background="{DynamicResource ComboBoxDropDownBackground}"
+                                BorderBrush="{DynamicResource ComboBoxDropDownBorderBrush}"
+                                BorderThickness="{DynamicResource ComboBoxDropdownBorderThickness}"
+                                CornerRadius="{DynamicResource OverlayCornerRadius}"
+                                Padding="4" MaxHeight="400">
+                            <TreeView Name="PART_Tree"
+                                      ItemsSource="{TemplateBinding ItemsSource}"
+                                      ItemTemplate="{TemplateBinding ItemTemplate}">
+                                <TreeView.Styles>
+                                    <Style Selector="TreeViewItem">
+                                        <Setter Property="IsExpanded" Value="True" />
+                                    </Style>
+                                </TreeView.Styles>
+                            </TreeView>
+                        </Border>
+                    </Popup>
+                </Panel>
+            </ControlTemplate>
+        </Setter>
+    </ControlTheme>
+</ResourceDictionary>
