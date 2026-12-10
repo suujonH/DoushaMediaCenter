@@ -9,6 +9,7 @@ namespace DoushaMediaCenter.Docking;
 public static class MainDockLayout
 {
     public const string PlayerId = "Player";
+    public const string DocumentsId = "Documents";
 
     public static IRootDock Create(Factory factory, object playerContent)
     {
@@ -17,12 +18,13 @@ public static class MainDockLayout
             Id = PlayerId,
             Title = "播放器",
             Content = playerContent,
-            CanClose = false,
+            // Closable: the Layout menu can bring it back.
+            CanClose = true,
         };
 
         var documents = new DocumentDock
         {
-            Id = "Documents",
+            Id = DocumentsId,
             IsCollapsable = false,
             CanCreateDocument = false,
             VisibleDockables = factory.CreateList<IDockable>(player),

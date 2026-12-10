@@ -35,12 +35,22 @@ public partial class MainWindow : ChromeWindow
         Dock.Factory = factory;
         Dock.Layout = layout;
 
-        var playerDockable = factory.FindDockable(layout, d => d.Id == MainDockLayout.PlayerId);
+        var playerDockable = factory.FindDockable(layout, d => d.Id == MainDockLayout.PlayerId)!;
+        var documents = (IDock)factory.FindDockable(layout, d => d.Id == MainDockLayout.DocumentsId)!;
+        var layoutController = new LayoutController(factory, layout, documents);
+        layoutController.Register(playerDockable, "Media", "播放器");
+        layoutController.Attach();
+        layoutController.Populate(LayoutMenu);
+        // A hidden player should not keep playing.
+        layoutController.PanelClosed += d =>
+        {
+            if (d == playerDockable)
+                _player.Pause();
+        };
         playerPanel.TitleChanged += name =>
         {
             Title = name ?? AppTitle;
-            if (playerDockable != null)
-                playerDockable.Title = name ?? "播放器";
+            playerDockable.Title = name ?? "播放器";
         };
 
         playerPanel.FilesDropped += paths => _ = App.Current.Files.RegisterAllAsync(paths);

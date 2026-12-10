@@ -12,6 +12,7 @@
             <MenuItem Header="File">
                 <MenuItem x:Name="SettingsMenuItem" Header="Settings" />
             </MenuItem>
+            <MenuItem x:Name="LayoutMenu" Header="Layout" />
             <MenuItem Header="Help">
                 <MenuItem x:Name="AboutMenuItem" Header="About" />
             </MenuItem>
