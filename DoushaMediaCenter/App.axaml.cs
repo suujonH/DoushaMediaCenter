@@ -26,6 +26,7 @@ public partial class App : Application
         Database = new ResourceDatabase(Path.Combine(AppContext.BaseDirectory, ResourceDatabase.FileName));
         UiSettings = new JsonSettings<UiSettings>(Settings.UiSettings.FileName);
         Theme = new ThemeManager(UiSettings);
+        Layout = new JsonSettings<LayoutSettings>(LayoutSettings.FileName);
         Tasks = new TaskCenter();
         Files = new FileRegistry(new FileStore(Database), Tasks);
     }
@@ -39,6 +40,8 @@ public partial class App : Application
     public JsonSettings<UiSettings> UiSettings { get; }
 
     public ThemeManager Theme { get; }
+
+    public JsonSettings<LayoutSettings> Layout { get; }
 
     public TaskCenter Tasks { get; }
 

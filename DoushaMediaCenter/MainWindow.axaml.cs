@@ -1,9 +1,11 @@
 using Avalonia.Controls;
 using Dock.Avalonia.Controls;
 using Dock.Model.Avalonia;
+using Dock.Model.Controls;
 using Dock.Model.Core;
 using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Docking;
+using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Playback.Mpv;
 using DoushaMediaCenter.Views;
 
@@ -15,6 +17,7 @@ public partial class MainWindow : ChromeWindow
 
     private readonly MpvPlayer _player = new();
     private SettingsWindow? _settingsWindow;
+    private IRootDock? _layout;
 
     public MainWindow() : this(null)
     {
@@ -30,18 +33,29 @@ public partial class MainWindow : ChromeWindow
             // Lets panels be dragged out into their own windows.
             DefaultHostWindowLocator = () => new HostWindow(),
         };
-        var layout = MainDockLayout.Create(factory, playerPanel);
+        var playerDockable = MainDockLayout.CreatePanel(MainDockLayout.PlayerId, "播放器", playerPanel);
+        var panels = new[]
+        {
+            playerDockable,
+            MainDockLayout.CreatePanel(MainDockLayout.MetadataId, "元数据", new MetadataPanel(_player)),
+            MainDockLayout.CreatePanel(MainDockLayout.TasksId, "任务中心", new TasksPanel(App.Current.Tasks)),
+            MainDockLayout.CreatePanel(MainDockLayout.LogId, "Log", new LogPanel()),
+        }.ToDictionary(d => d.Id);
+
+        var saved = App.Current.Layout.Value;
+        var layout = MainDockLayout.Restore(factory, saved, panels) ?? MainDockLayout.CreateDefault(factory, playerDockable);
         factory.InitLayout(layout);
         Dock.Factory = factory;
         Dock.Layout = layout;
+        _layout = layout;
+        RestoreWindowSize(saved);
 
-        var playerDockable = factory.FindDockable(layout, d => d.Id == MainDockLayout.PlayerId)!;
         var documents = (IDock)factory.FindDockable(layout, d => d.Id == MainDockLayout.DocumentsId)!;
         var layoutController = new LayoutController(factory, layout, documents);
         layoutController.Register(playerDockable, "Media", "播放器");
-        layoutController.Register(MainDockLayout.CreateMetadata(new MetadataPanel(_player)), "Media", "元数据");
-        layoutController.Register(MainDockLayout.CreateTasks(new TasksPanel(App.Current.Tasks)), "Tools", "任务中心");
-        layoutController.Register(MainDockLayout.CreateLog(new LogPanel()), "Tools", "Log");
+        layoutController.Register(panels[MainDockLayout.MetadataId], "Media", "元数据");
+        layoutController.Register(panels[MainDockLayout.TasksId], "Tools", "任务中心");
+        layoutController.Register(panels[MainDockLayout.LogId], "Tools", "Log");
         layoutController.Attach();
         layoutController.Populate(LayoutMenu);
         // A hidden player should not keep playing.
@@ -76,6 +90,34 @@ public partial class MainWindow : ChromeWindow
         _settingsWindow = new SettingsWindow();
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.Show(this);
+    }
+
+    private void RestoreWindowSize(LayoutSettings saved)
+    {
+        if (saved.WindowWidth is > 0 and var width && saved.WindowHeight is > 0 and var height)
+        {
+            Width = Math.Max(width, MinWidth);
+            Height = Math.Max(height, MinHeight);
+        }
+        if (saved.Maximized)
+            WindowState = WindowState.Maximized;
+    }
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || _layout == null)
+            return;
+        var settings = App.Current.Layout;
+        MainDockLayout.Capture(_layout, settings.Value);
+        settings.Value.Maximized = WindowState == WindowState.Maximized;
+        // Position is not kept; only the normal-state size.
+        if (WindowState == WindowState.Normal)
+        {
+            settings.Value.WindowWidth = Width;
+            settings.Value.WindowHeight = Height;
+        }
+        settings.Save();
     }
 
     protected override void OnClosed(EventArgs e)
