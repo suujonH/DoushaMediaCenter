@@ -2,13 +2,14 @@ using Avalonia.Controls;
 using Dock.Avalonia.Controls;
 using Dock.Model.Avalonia;
 using Dock.Model.Core;
+using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Docking;
 using DoushaMediaCenter.Playback.Mpv;
 using DoushaMediaCenter.Views;
 
 namespace DoushaMediaCenter;
 
-public partial class MainWindow : Window
+public partial class MainWindow : ChromeWindow
 {
     private const string AppTitle = "DoushaMediaCenter";
 
