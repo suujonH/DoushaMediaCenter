@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -9,6 +10,7 @@ namespace DoushaMediaCenter.Settings;
 /// Stores a secret string DPAPI-protected (current Windows user) as "dpapi:&lt;base64&gt;". Plain values found in the
 /// file (e.g. typed in by hand) are read as is and protected on the next save.
 /// </summary>
+[SupportedOSPlatform("windows")]
 public sealed class ProtectedStringConverter : JsonConverter<string>
 {
     private const string Prefix = "dpapi:";
