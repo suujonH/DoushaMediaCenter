@@ -64,7 +64,7 @@
                     </ToggleButton>
                 </StackPanel>
                 <TextBox x:Name="SearchBox" Margin="12,0" MinHeight="24" Height="24" Padding="8,2" FontSize="12"
-                         VerticalContentAlignment="Center" PlaceholderText="Search">
+                         VerticalContentAlignment="Center" PlaceholderText="搜索">
                     <TextBox.InnerRightContent>
                         <Button x:Name="ClearSearchButton" IsVisible="False">
                             <PathIcon Width="10" Height="10"

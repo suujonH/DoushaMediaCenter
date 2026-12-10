@@ -3,7 +3,7 @@
                        xmlns:controls="using:DoushaMediaCenter.Controls"
                        xmlns:settings="using:DoushaMediaCenter.Settings"
                        x:Class="DoushaMediaCenter.Views.SettingsWindow"
-                       Title="Settings"
+                       Title="设置"
                        Width="720" Height="480" MinWidth="420" MinHeight="300"
                        CanMinimize="False"
                        WindowStartupLocation="CenterOwner">

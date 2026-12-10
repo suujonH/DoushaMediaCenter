@@ -7,9 +7,9 @@ public static class SettingsPages
 {
     public static IReadOnlyList<SettingsPage> Create() =>
     [
-        new("Global", () => new GlobalSettingsView()),
-        new("Log", () => new LogSettingsView()),
-        new("Tasks", () => new TaskSettingsView()),
+        new("常规", () => new GlobalSettingsView()),
+        new("日志", () => new LogSettingsView()),
+        new("任务", () => new TaskSettingsView()),
         new("存储", () => new StorageSettingsView()),
         new("转码预设", () => new PresetSettingsView()),
         new("音频", () => new AudioSettingsView()),

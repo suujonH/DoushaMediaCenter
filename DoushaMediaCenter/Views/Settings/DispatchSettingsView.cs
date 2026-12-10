@@ -54,7 +54,7 @@ public sealed class DispatchSettingsView : UserControl
         {
             dispatch.PublicHost = v;
             command.Text = Command(dispatch);
-        }, LanAddress() ?? "自动");
+        }, Dispatch.DispatchServer.LanAddress() ?? "自动");
         advanced.Number("无响应收回 (分钟)", () => dispatch.ReclaimMinutes, v => dispatch.ReclaimMinutes = (int)v, 5, 600, 5);
         advanced.Number("源文件链接有效期 (小时)", () => dispatch.SourceUrlHours, v => dispatch.SourceUrlHours = (int)v, 1, 168);
 
@@ -62,24 +62,5 @@ public sealed class DispatchSettingsView : UserControl
     }
 
     private static string Command(DispatchSettings dispatch) =>
-        $"dousha-worker --server http://{(string.IsNullOrWhiteSpace(dispatch.PublicHost) ? LanAddress() ?? "localhost" : dispatch.PublicHost)}:{dispatch.Port} --join {dispatch.JoinSecret}";
-
-    /// <summary>The IPv4 address of the first active interface with a gateway (the LAN address), else any non-loopback one.</summary>
-    public static string? LanAddress()
-    {
-        try
-        {
-            var candidates = NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-                .Select(n => (Properties: n.GetIPProperties(), Interface: n))
-                .OrderByDescending(n => n.Properties.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork))
-                .SelectMany(n => n.Properties.UnicastAddresses)
-                .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
-            return candidates.FirstOrDefault()?.Address.ToString();
-        }
-        catch (NetworkInformationException)
-        {
-            return null;
-        }
-    }
+        $"dousha-worker --server http://{(string.IsNullOrWhiteSpace(dispatch.PublicHost) ? Dispatch.DispatchServer.LanAddress() ?? "localhost" : dispatch.PublicHost)}:{dispatch.Port} --join {dispatch.JoinSecret}";
 }

@@ -1,3 +1,5 @@
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
@@ -70,7 +72,7 @@ public sealed class DispatchServer(DispatchService service, Func<DispatchSetting
                 _app = app;
                 _reclaim = new Timer(_ => Reclaim(), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
                 Reclaim();
-                reportStatus($"运行中：http://0.0.0.0:{wanted.Port}{DispatchApi.Prefix}");
+                reportStatus($"运行中：http://{LanAddress() ?? "localhost"}:{wanted.Port}（所有网卡）");
                 Log.Info("Dispatch", $"Dispatch server listening on port {wanted.Port}");
             }
             catch (Exception e)
@@ -120,6 +122,25 @@ public sealed class DispatchServer(DispatchService service, Func<DispatchSetting
         finally
         {
             _gate.Release();
+        }
+    }
+
+    /// <summary>The IPv4 address of the first active interface with a gateway (the LAN address), else any non-loopback one.</summary>
+    public static string? LanAddress()
+    {
+        try
+        {
+            var candidates = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                .Select(n => (Properties: n.GetIPProperties(), Interface: n))
+                .OrderByDescending(n => n.Properties.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork))
+                .SelectMany(n => n.Properties.UnicastAddresses)
+                .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
+            return candidates.FirstOrDefault()?.Address.ToString();
+        }
+        catch (NetworkInformationException)
+        {
+            return null;
         }
     }
 }

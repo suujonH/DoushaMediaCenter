@@ -3,10 +3,10 @@
              xmlns:controls="using:DoushaMediaCenter.Controls"
              x:Class="DoushaMediaCenter.Views.Settings.LogSettingsView">
     <StackPanel Spacing="8">
-        <controls:SettingItem Header="Log level">
+        <controls:SettingItem Header="日志级别">
             <ComboBox x:Name="LevelPicker" MinWidth="140" />
         </controls:SettingItem>
-        <controls:SettingItem Header="Max lines">
+        <controls:SettingItem Header="最多显示行数">
             <NumericUpDown x:Name="MaxLines" Minimum="100" Maximum="100000" Increment="500" FormatString="0"
                            MinWidth="140" />
         </controls:SettingItem>

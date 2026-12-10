@@ -9,12 +9,12 @@
         Width="1100" Height="680" MinWidth="480" MinHeight="320">
     <controls:ChromeWindow.TitleBarContent>
         <Menu x:Name="MainMenu" Classes="titleBar">
-            <MenuItem Header="File">
-                <MenuItem x:Name="SettingsMenuItem" Header="Settings" />
+            <MenuItem Header="文件">
+                <MenuItem x:Name="SettingsMenuItem" Header="设置" />
             </MenuItem>
-            <MenuItem x:Name="LayoutMenu" Header="Layout" />
-            <MenuItem Header="Help">
-                <MenuItem x:Name="AboutMenuItem" Header="About" />
+            <MenuItem x:Name="LayoutMenu" Header="布局" />
+            <MenuItem Header="帮助">
+                <MenuItem x:Name="AboutMenuItem" Header="关于" />
             </MenuItem>
         </Menu>
     </controls:ChromeWindow.TitleBarContent>

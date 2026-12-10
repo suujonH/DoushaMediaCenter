@@ -39,7 +39,7 @@ public partial class MainWindow : ChromeWindow
             playerDockable,
             MainDockLayout.CreatePanel(MainDockLayout.MetadataId, "元数据", new MetadataPanel(_player)),
             MainDockLayout.CreatePanel(MainDockLayout.TasksId, "任务中心", new TasksPanel(App.Current.Tasks)),
-            MainDockLayout.CreatePanel(MainDockLayout.LogId, "Log", new LogPanel()),
+            MainDockLayout.CreatePanel(MainDockLayout.LogId, "日志", new LogPanel()),
             MainDockLayout.CreatePanel(MainDockLayout.TranscodeId, "转码", new TranscodePanel(App.Current.Transcode)),
             MainDockLayout.CreatePanel(MainDockLayout.WorkersId, "Worker", new WorkersPanel(App.Current.Transcode)),
         }.ToDictionary(d => d.Id);
@@ -54,10 +54,10 @@ public partial class MainWindow : ChromeWindow
 
         var documents = (IDock)factory.FindDockable(layout, d => d.Id == MainDockLayout.DocumentsId)!;
         var layoutController = new LayoutController(factory, layout, documents);
-        layoutController.Register(playerDockable, "Media", "播放器");
-        layoutController.Register(panels[MainDockLayout.MetadataId], "Media", "元数据");
-        layoutController.Register(panels[MainDockLayout.TasksId], "Tools", "任务中心");
-        layoutController.Register(panels[MainDockLayout.LogId], "Tools", "Log");
+        layoutController.Register(playerDockable, "媒体", "播放器");
+        layoutController.Register(panels[MainDockLayout.MetadataId], "媒体", "元数据");
+        layoutController.Register(panels[MainDockLayout.TasksId], "工具", "任务中心");
+        layoutController.Register(panels[MainDockLayout.LogId], "工具", "日志");
         layoutController.Register(panels[MainDockLayout.TranscodeId], "转码", "转码列表");
         layoutController.Register(panels[MainDockLayout.WorkersId], "转码", "Worker");
         layoutController.Attach();
