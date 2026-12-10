@@ -35,7 +35,7 @@
 
 | 库 | 所在 | 内容 |
 | --- | --- | --- |
-| `resource.db`（本地管理库） | MediaCenter 运行目录，结构随仓库提交 | 只供管理用：File / FileDerivation / MediaInfo / AudioInfo / SubtitleInfo / ImageInfo / Chapter、每秒码率、转码记录与错误、VMAF、原图缩略图、任务 |
+| `resource.db`（本地管理库） | MediaCenter 运行目录；结构随仓库提交，输出为 `schema/resource.db` 模板，启动时缺失则复制、user_version 变大则按同名列搬迁旧数据（旧文件留作 `resource.v{n}.db`） | 只供管理用：File / FileDerivation / MediaInfo / AudioInfo / SubtitleInfo / ImageInfo / Chapter、每秒码率、转码记录与错误、媒体库（Library / Item / ItemFile / ItemImage，发布时转成 §6）、VMAF、原图缩略图、任务 |
 | `catalog.db`（后台库） | MediaCenter 生成，发布到 Backend | 播放时需要的一切；结构见 §6。Backend 只读，整体替换 |
 
 Backend 自己另有 `state.db`（用户、登录令牌、播放进度、收藏），不随 catalog 替换。
@@ -231,6 +231,13 @@ CREATE TABLE Trickplay (                           -- 进度条缩略图（拼�
     PRIMARY KEY (ItemId, Width, TileIndex)
 ) WITHOUT ROWID;
 ```
+
+### MediaCenter 发布规则
+- 只发布可播放内容：Video/Audio 需源文件已完成转码，Image 需原图在缓存中；没有可发布子项的 Collection/Session 不写入。
+- 未进任何库的已转码视频放进「未分类」库；全部入库后该库消失。
+- 图片按最长边缩放：海报等条目图片 1280，Image 条目本身的图片 2560；已是 JPEG/PNG/WebP 且够小则原样。输出 JPEG（透明时 WebP），`Image.Id` = 输出字节的 SHA-256。
+- 剧集/季的 SortOrder 默认等于集号/季号，用户可重排。
+- ProviderIds：TMDb 电影与剧集都用 `"Tmdb"`；MetaTube 为 `"MetaTube": "provider:id"`。
 
 ### Jellyfin 映射（Backend）
 - Library → CollectionFolder（View）。Category 只决定 CollectionType（Video→movies/tvshows 由内容判断，Music→music，Photo→photos，Mixed→mixed）。
