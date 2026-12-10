@@ -1,40 +1,32 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Library;
 
-/// <summary>Hashes local files and records them in the File table.</summary>
-public sealed class FileRegistry(FileStore files)
+/// <summary>Records local files in the File table, hashing new ones as tasks in the task center.</summary>
+public sealed class FileRegistry(FileStore files, TaskCenter tasks)
 {
-    /// <summary>Hashes on a background thread; large videos never block the caller.</summary>
-    public async Task<FileRecord> RegisterAsync(string path, CancellationToken cancellationToken = default)
-    {
-        var info = new FileInfo(path);
-        string sha256;
-        await using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-                         bufferSize: 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan))
-        {
-            sha256 = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, cancellationToken));
-        }
-
-        var record = new FileRecord(sha256, info.Length, new DateTimeOffset(info.LastWriteTimeUtc));
-        await Task.Run(() => files.Upsert(record), cancellationToken);
-        return record;
-    }
-
-    /// <summary>Registers files one by one; failures (locked, deleted, ...) are logged and skipped.</summary>
+    /// <summary>
+    /// Queues a hash task per file. Files already recorded (same size and last-write time) and files already
+    /// being hashed are skipped, so they never show up as tasks.
+    /// </summary>
     public async Task RegisterAllAsync(IEnumerable<string> paths)
     {
         foreach (var path in paths)
         {
+            if (tasks.Tasks.OfType<HashFileTask>().Any(t => t.IsActive && string.Equals(t.FilePath, path, StringComparison.OrdinalIgnoreCase)))
+                continue;
             try
             {
-                await Task.Run(() => RegisterAsync(path));
+                var info = new FileInfo(path);
+                var known = await Task.Run(() => files.Exists(info.Length, new DateTimeOffset(info.LastWriteTimeUtc)));
+                if (!known)
+                    tasks.Enqueue(new HashFileTask(path, files));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             {
-                Trace.TraceWarning($"Could not register {path}: {e.Message}");
+                Trace.TraceWarning($"Could not check {path}: {e.Message}");
             }
         }
     }

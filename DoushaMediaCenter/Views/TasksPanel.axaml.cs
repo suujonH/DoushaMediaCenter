@@ -1,0 +1,64 @@
+using System.Windows.Input;
+using Avalonia.Controls;
+using Avalonia.Data.Converters;
+using DoushaMediaCenter.Tasks;
+
+namespace DoushaMediaCenter.Views;
+
+/// <summary>Lists the tasks of a <see cref="TaskCenter"/>: progress, live message, start/end times.</summary>
+public partial class TasksPanel : UserControl
+{
+    public static readonly IValueConverter StateText = new FuncValueConverter<TaskState, string>(state => state switch
+    {
+        TaskState.Queued => "排队中",
+        TaskState.Running => "进行中",
+        TaskState.Completed => "已完成",
+        TaskState.Failed => "失败",
+        TaskState.Canceled => "已取消",
+        _ => state.ToString(),
+    });
+
+    /// <summary>Values: CreatedAt, StartedAt, EndedAt.</summary>
+    public static readonly IMultiValueConverter TimeText = new FuncMultiValueConverter<object?, string>(values =>
+    {
+        var times = values.Select(v => v as DateTimeOffset?).ToArray();
+        if (times.Length < 3 || times[0] is not { } created)
+            return "";
+        var text = $"创建 {created:HH:mm:ss}";
+        if (times[1] is { } started)
+            text += $" · 开始 {started:HH:mm:ss}";
+        if (times[2] is { } ended)
+            text += $" · 结束 {ended:HH:mm:ss}";
+        if (times[1] is { } s && times[2] is { } e)
+            text += $" · 用时 {FormatDuration(e - s)}";
+        return text;
+    });
+
+    private static string FormatDuration(TimeSpan d) =>
+        d.TotalSeconds < 60 ? $"{d.TotalSeconds:0.0} 秒" : d.TotalHours < 1 ? $"{d:mm\\:ss}" : $"{(int)d.TotalHours}:{d:mm\\:ss}";
+
+    public TasksPanel() : this(new TaskCenter())
+    {
+    }
+
+    public TasksPanel(TaskCenter center)
+    {
+        InitializeComponent();
+        DataContext = center;
+        CancelCommand = new RelayCommand(p => (p as TrackedTask)?.Cancel());
+        ClearButton.Click += (_, _) => center.ClearFinished();
+        center.Tasks.CollectionChanged += (_, _) => UpdateEmpty(center);
+        UpdateEmpty(center);
+    }
+
+    public ICommand CancelCommand { get; }
+
+    private void UpdateEmpty(TaskCenter center) => EmptyText.IsVisible = center.Tasks.Count == 0;
+
+    private sealed class RelayCommand(Action<object?> execute) : ICommand
+    {
+        public event EventHandler? CanExecuteChanged { add { } remove { } }
+        public bool CanExecute(object? parameter) => true;
+        public void Execute(object? parameter) => execute(parameter);
+    }
+}

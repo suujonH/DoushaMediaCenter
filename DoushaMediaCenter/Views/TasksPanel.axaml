@@ -1,0 +1,57 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tasks="using:DoushaMediaCenter.Tasks"
+             xmlns:views="using:DoushaMediaCenter.Views"
+             x:Class="DoushaMediaCenter.Views.TasksPanel"
+             x:DataType="tasks:TaskCenter">
+    <DockPanel>
+        <Border DockPanel.Dock="Top" Padding="8,6"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1">
+            <Button x:Name="ClearButton" Content="清除已结束" Padding="10,3" FontSize="12" HorizontalAlignment="Right" />
+        </Border>
+        <Panel>
+            <TextBlock x:Name="EmptyText" Text="没有任务" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+            <ScrollViewer>
+                <ItemsControl ItemsSource="{Binding Tasks}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="tasks:TrackedTask">
+                            <Border Padding="12,8" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                                    BorderThickness="0,0,0,1">
+                                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
+                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="{Binding State, Converter={x:Static views:TasksPanel.StateText}}"
+                                                   Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                                                   VerticalAlignment="Center" FontSize="12" />
+                                        <Button Content="取消" Padding="8,1" FontSize="12" IsVisible="{Binding IsActive}"
+                                                Command="{Binding $parent[views:TasksPanel].CancelCommand}"
+                                                CommandParameter="{Binding}" />
+                                    </StackPanel>
+                                    <ProgressBar Grid.Row="1" Grid.ColumnSpan="2" Margin="0,6,0,4" Maximum="1" MinHeight="4"
+                                                 Value="{Binding Progress, TargetNullValue=0}"
+                                                 IsIndeterminate="{Binding !HasProgress}" IsVisible="{Binding IsActive}" />
+                                    <TextBlock Grid.Row="2" Grid.ColumnSpan="2" FontSize="12" TextTrimming="CharacterEllipsis"
+                                               Text="{Binding Message}" />
+                                    <TextBlock Grid.Row="2" Grid.ColumnSpan="2" FontSize="12" TextWrapping="Wrap"
+                                               Foreground="#E5484D" Text="{Binding Error}"
+                                               IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                    <TextBlock Grid.Row="3" Grid.ColumnSpan="2" FontSize="11" Margin="0,2,0,0"
+                                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}">
+                                        <TextBlock.Text>
+                                            <MultiBinding Converter="{x:Static views:TasksPanel.TimeText}">
+                                                <Binding Path="CreatedAt" />
+                                                <Binding Path="StartedAt" />
+                                                <Binding Path="EndedAt" />
+                                            </MultiBinding>
+                                        </TextBlock.Text>
+                                    </TextBlock>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Panel>
+    </DockPanel>
+</UserControl>

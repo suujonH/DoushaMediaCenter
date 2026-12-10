@@ -4,6 +4,7 @@ using Avalonia.Markup.Xaml;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Theming;
 
 namespace DoushaMediaCenter;
@@ -21,7 +22,8 @@ public partial class App : Application
         Database = new ResourceDatabase(Path.Combine(AppContext.BaseDirectory, ResourceDatabase.FileName));
         UiSettings = new JsonSettings<UiSettings>(Settings.UiSettings.FileName);
         Theme = new ThemeManager(UiSettings);
-        Files = new FileRegistry(new FileStore(Database));
+        Tasks = new TaskCenter();
+        Files = new FileRegistry(new FileStore(Database), Tasks);
     }
 
     public static new App Current => (App)Application.Current!;
@@ -33,6 +35,8 @@ public partial class App : Application
     public JsonSettings<UiSettings> UiSettings { get; }
 
     public ThemeManager Theme { get; }
+
+    public TaskCenter Tasks { get; }
 
     public FileRegistry Files { get; }
 

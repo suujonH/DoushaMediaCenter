@@ -19,6 +19,17 @@ public sealed class FileStore(ResourceDatabase database)
         command.ExecuteNonQuery();
     }
 
+    /// <summary>True if a row has this size and last-write time; a cheap "already recorded" check before hashing.</summary>
+    public bool Exists(long size, DateTimeOffset lastModified)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT 1 FROM File WHERE Size = $size AND LastModified = $lastModified LIMIT 1";
+        command.Parameters.AddWithValue("$size", size);
+        command.Parameters.AddWithValue("$lastModified", lastModified.ToUnixTimeMilliseconds());
+        return command.ExecuteScalar() != null;
+    }
+
     public FileRecord? Find(string sha256)
     {
         using var connection = database.Open();
