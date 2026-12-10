@@ -1,5 +1,30 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:DoushaMediaCenter.Controls"
              x:Class="DoushaMediaCenter.Views.Settings.GlobalSettingsView">
-    <StackPanel x:Name="Sections" Spacing="16" />
+    <StackPanel Spacing="8">
+        <controls:SettingItem Header="Theme">
+            <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="SystemTheme" Theme="{StaticResource SegmentButton}" Classes="first" GroupName="Theme">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <PathIcon Width="14" Height="14" Data="F0 M12,3 A9,9 0 1,1 12,21 A9,9 0 1,1 12,3 Z M12,5 A7,7 0 0,1 12,19 Z" />
+                        <TextBlock Text="System" />
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="LightTheme" Theme="{StaticResource SegmentButton}" GroupName="Theme" Margin="-1,0,0,0">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <PathIcon Width="14" Height="14"
+                                  Data="M12,7 A5,5 0 1,1 12,17 A5,5 0 1,1 12,7 Z M11,1 H13 V4 H11 Z M11,20 H13 V23 H11 Z M1,11 H4 V13 H1 Z M20,11 H23 V13 H20 Z M4.2,5.6 L5.6,4.2 L7.7,6.3 L6.3,7.7 Z M16.3,17.7 L17.7,16.3 L19.8,18.4 L18.4,19.8 Z M4.2,18.4 L6.3,16.3 L7.7,17.7 L5.6,19.8 Z M16.3,6.3 L18.4,4.2 L19.8,5.6 L17.7,7.7 Z" />
+                        <TextBlock Text="Light" />
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="DarkTheme" Theme="{StaticResource SegmentButton}" Classes="last" GroupName="Theme" Margin="-1,0,0,0">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <PathIcon Width="14" Height="14" Data="F0 M12,3 A9,9 0 1,0 21,12 A7,7 0 1,1 12,3 Z" />
+                        <TextBlock Text="Dark" />
+                    </StackPanel>
+                </RadioButton>
+            </StackPanel>
+        </controls:SettingItem>
+    </StackPanel>
 </UserControl>

@@ -2,6 +2,8 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Theming;
 
 namespace DoushaMediaCenter;
 
@@ -12,7 +14,20 @@ public partial class App : Application
         AvaloniaXamlLoader.Load(this);
     }
 
-    public ResourceDatabase Database { get; } = new();
+    public App()
+    {
+        Database = new ResourceDatabase();
+        UiSettings = new JsonSettings<UiSettings>(Settings.UiSettings.FileName);
+        Theme = new ThemeManager(UiSettings);
+    }
+
+    public static new App Current => (App)Application.Current!;
+
+    public ResourceDatabase Database { get; }
+
+    public JsonSettings<UiSettings> UiSettings { get; }
+
+    public ThemeManager Theme { get; }
 
     public override void OnFrameworkInitializationCompleted()
     {
@@ -20,6 +35,7 @@ public partial class App : Application
         using (Database.Open())
         {
         }
+        Theme.Load();
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

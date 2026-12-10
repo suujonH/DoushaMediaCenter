@@ -6,6 +6,26 @@
              mc:Ignorable="d" d:DesignWidth="960" d:DesignHeight="600"
              x:Class="DoushaMediaCenter.Views.PlayerPanel"
              Focusable="True" Background="Black">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="TransportBackground" Color="#1E1E1E" />
+                    <SolidColorBrush x:Key="TransportForeground" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TransportForegroundDisabled" Color="#55FFFFFF" />
+                    <SolidColorBrush x:Key="TransportHover" Color="#26FFFFFF" />
+                    <SolidColorBrush x:Key="TransportPressed" Color="#40FFFFFF" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="TransportBackground" Color="#F3F3F3" />
+                    <SolidColorBrush x:Key="TransportForeground" Color="#1A1A1A" />
+                    <SolidColorBrush x:Key="TransportForegroundDisabled" Color="#55000000" />
+                    <SolidColorBrush x:Key="TransportHover" Color="#14000000" />
+                    <SolidColorBrush x:Key="TransportPressed" Color="#26000000" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
     <UserControl.Styles>
         <!-- Flat icon button: no fill at rest, a soft circle on hover/press. -->
         <Style Selector="Button.transport /template/ ContentPresenter#PART_ContentPresenter">
@@ -13,16 +33,16 @@
             <Setter Property="BorderBrush" Value="Transparent" />
         </Style>
         <Style Selector="Button.transport:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#26FFFFFF" />
+            <Setter Property="Background" Value="{DynamicResource TransportHover}" />
         </Style>
         <Style Selector="Button.transport:pressed /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#40FFFFFF" />
+            <Setter Property="Background" Value="{DynamicResource TransportPressed}" />
         </Style>
         <Style Selector="Button.transport Path">
-            <Setter Property="Fill" Value="White" />
+            <Setter Property="Fill" Value="{DynamicResource TransportForeground}" />
         </Style>
         <Style Selector="Button.transport:disabled Path">
-            <Setter Property="Fill" Value="#55FFFFFF" />
+            <Setter Property="Fill" Value="{DynamicResource TransportForegroundDisabled}" />
         </Style>
     </UserControl.Styles>
     <Grid RowDefinitions="*,Auto">
@@ -47,7 +67,7 @@
 
         <!-- Transport bar -->
         <Grid Grid.Row="1" x:Name="TransportBar" ColumnDefinitions="Auto,*,Auto"
-              Background="#1E1E1E" IsEnabled="False">
+              Background="{DynamicResource TransportBackground}" IsEnabled="False">
             <Button x:Name="PlayPauseButton" Classes="transport" Focusable="False" Margin="8"
                     Width="40" Height="40" CornerRadius="20" Padding="0"
                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
@@ -57,7 +77,7 @@
             <Slider Grid.Column="1" x:Name="PositionSlider" Focusable="False"
                     Minimum="0" Maximum="1" VerticalAlignment="Center" Margin="4,0" />
             <TextBlock Grid.Column="2" x:Name="TimeText" Margin="8,0,16,0" VerticalAlignment="Center"
-                       Foreground="#D0FFFFFF" FontFeatures="tnum" Text="0:00 / 0:00" />
+                       Foreground="{DynamicResource TransportForeground}" Opacity="0.85" FontFeatures="tnum" Text="0:00 / 0:00" />
         </Grid>
     </Grid>
 </UserControl>
