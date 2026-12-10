@@ -17,13 +17,16 @@ public partial class App : Application
 
     public App()
     {
-        Database = new ResourceDatabase();
+        AppSettings = new JsonSettings<AppSettings>(Settings.AppSettings.FileName);
+        Database = new ResourceDatabase(Path.Combine(AppContext.BaseDirectory, ResourceDatabase.FileName));
         UiSettings = new JsonSettings<UiSettings>(Settings.UiSettings.FileName);
         Theme = new ThemeManager(UiSettings);
         Files = new FileRegistry(new FileStore(Database));
     }
 
     public static new App Current => (App)Application.Current!;
+
+    public JsonSettings<AppSettings> AppSettings { get; }
 
     public ResourceDatabase Database { get; }
 

@@ -3,7 +3,8 @@ using Microsoft.Data.Sqlite;
 namespace DoushaMediaCenter.Data;
 
 /// <summary>
-/// Access to resource.db next to the executable. The schema ships with the repository; this class never creates it.
+/// Access to resource.db next to the executable (copied from the repository on build). The schema ships with the repository;
+/// this class never creates it.
 /// </summary>
 public sealed class ResourceDatabase
 {
@@ -11,9 +12,9 @@ public sealed class ResourceDatabase
 
     private readonly string _connectionString;
 
-    public ResourceDatabase(string? path = null)
+    public ResourceDatabase(string path)
     {
-        FilePath = path ?? Path.Combine(AppContext.BaseDirectory, FileName);
+        FilePath = path;
         if (!File.Exists(FilePath))
             throw new FileNotFoundException($"Resource database not found: {FilePath}", FilePath);
 
