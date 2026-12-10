@@ -24,7 +24,7 @@ public sealed class TestDatabase : IDisposable
         sha256 ??= Convert.ToHexStringLower(Guid.NewGuid().ToByteArray()) + Convert.ToHexStringLower(Guid.NewGuid().ToByteArray());
         Execute("INSERT INTO File (Sha256, Size, LastModified, Mime, Imported) VALUES ($sha, 1000, 0, 'video/x-matroska', 1)", ("$sha", sha256));
         Execute("INSERT INTO MediaInfo (Sha256, Container, Duration, Codec, PixelFormat, Width, Height, FrameRateNum, FrameRateDen, " +
-                "IsVariableFrameRate, BitRate) VALUES ($sha, 'matroska,webm', 60000, 'h264', 'yuv420p', $w, $h, 24000, 1001, 0, $b)",
+                "IsVariableFrameRate, Interlaced, BitRate) VALUES ($sha, 'matroska,webm', 60000, 'h264', 'yuv420p', $w, $h, 24000, 1001, 0, 0, $b)",
             ("$sha", sha256), ("$w", width), ("$h", height), ("$b", bitRate));
         Execute("INSERT INTO AudioInfo (Sha256, TrackIndex, Codec, SampleRate, Channels, ChannelLayout, BitRate, Duration, IsDefault) " +
                 "VALUES ($sha, 0, 'aac', 48000, 2, 'stereo', 128000, 60000, 1)", ("$sha", sha256));

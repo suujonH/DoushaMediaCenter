@@ -15,10 +15,13 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         using var connection = database.Open();
         using var command = connection.CreateCommand();
         command.CommandText =
-            "SELECT 1 FROM MediaInfo WHERE Sha256 = $sha256 UNION ALL SELECT 1 FROM AudioInfo WHERE Sha256 = $sha256 " +
-            "UNION ALL SELECT 1 FROM ImageInfo WHERE Sha256 = $sha256 UNION ALL SELECT 1 FROM SubtitleInfo WHERE Sha256 = $sha256 LIMIT 1";
+            // A video row missing a later-added check (Interlaced is NULL) counts as not recorded, so it is analyzed again.
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM MediaInfo WHERE Sha256 = $sha256) " +
+            "THEN EXISTS (SELECT 1 FROM MediaInfo WHERE Sha256 = $sha256 AND Interlaced IS NOT NULL) " +
+            "ELSE EXISTS (SELECT 1 FROM AudioInfo WHERE Sha256 = $sha256 UNION ALL SELECT 1 FROM ImageInfo WHERE Sha256 = $sha256 " +
+            "UNION ALL SELECT 1 FROM SubtitleInfo WHERE Sha256 = $sha256) END";
         command.Parameters.AddWithValue("$sha256", sha256);
-        return command.ExecuteScalar() != null;
+        return Convert.ToInt64(command.ExecuteScalar()) != 0;
     }
 
     /// <summary>
@@ -37,14 +40,15 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         if (result.Video is { } v)
         {
             Run(connection, Upsert("MediaInfo", ["Sha256"], ["Container", "Duration", "Codec", "Profile", "PixelFormat", "Width", "Height",
-                    "FrameRateNum", "FrameRateDen", "IsVariableFrameRate", "BitRate", "Rotation", "Language", "DataStreams", "Tags"],
-                    "$sha256, $container, $duration, $codec, $profile, $pixfmt, $width, $height, $fpsNum, $fpsDen, $vfr, " +
+                    "FrameRateNum", "FrameRateDen", "IsVariableFrameRate", "Interlaced", "ColorTransfer", "BitRate", "Rotation", "Language", "DataStreams", "Tags"],
+                    "$sha256, $container, $duration, $codec, $profile, $pixfmt, $width, $height, $fpsNum, $fpsDen, $vfr, $interlaced, $transfer, " +
                     "$bitrate, $rotation, $lang, $data, $tags"),
                 ("$sha256", sha256), ("$container", result.Container),
                 ("$duration", result.Duration is { } seconds ? (long)Math.Round(seconds * 1000) : null),
                 ("$codec", v.Codec), ("$profile", v.Profile), ("$pixfmt", v.PixelFormat),
                 ("$width", v.Width), ("$height", v.Height), ("$fpsNum", v.FrameRateNum), ("$fpsDen", v.FrameRateDen),
                 ("$vfr", v.IsVariableFrameRate is { } vfr ? vfr ? 1 : 0 : null),
+                ("$interlaced", v.IsInterlaced == true ? 1 : 0), ("$transfer", v.ColorTransfer),
                 ("$bitrate", v.BitRate), ("$rotation", v.Rotation ?? 0), ("$lang", v.Language),
                 ("$data", result.DataStreams is { Count: > 0 } d ? JsonSerializer.Serialize(d, JsonOptions) : null), ("$tags", Json(v.Tags)));
         }
@@ -100,13 +104,14 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         Transcode.SourceInfo? source;
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT Width, Height, Rotation, BitRate, PixelFormat, Duration FROM MediaInfo WHERE Sha256 = $sha256";
+            command.CommandText = "SELECT Width, Height, Rotation, BitRate, PixelFormat, Duration, Interlaced, ColorTransfer FROM MediaInfo WHERE Sha256 = $sha256";
             command.Parameters.AddWithValue("$sha256", sha256);
             using var reader = command.ExecuteReader();
             if (!reader.Read())
                 return null;
             source = new Transcode.SourceInfo(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt64(3),
-                reader.GetString(4), [], [], reader.IsDBNull(5) ? null : reader.GetInt64(5));
+                reader.GetString(4), [], [], reader.IsDBNull(5) ? null : reader.GetInt64(5),
+                Interlaced: !reader.IsDBNull(6) && reader.GetInt64(6) != 0, ColorTransfer: reader.IsDBNull(7) ? null : reader.GetString(7));
         }
 
         var audio = new List<Transcode.SourceAudio>();

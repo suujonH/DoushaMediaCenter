@@ -132,4 +132,25 @@ public class PlannerTests
         Assert.False(root.GetProperty("tonemapHdr").GetBoolean());
         Assert.False(root.GetProperty("deinterlace").GetBoolean());
     }
+
+    [Fact]
+    public void Interlaced_and_hdr_sources_turn_on_deinterlace_and_tonemap()
+    {
+        var plan = TranscodePlanner.Plan(Source(1920, 1080) with { Interlaced = true, ColorTransfer = "smpte2084" }, new TranscodePreset(), Audio);
+        Assert.True(plan.Deinterlace);
+        Assert.True(plan.TonemapHdr);
+        var sdr = TranscodePlanner.Plan(Source(1920, 1080) with { ColorTransfer = "bt709" }, new TranscodePreset(), Audio);
+        Assert.False(sdr.Deinterlace);
+        Assert.False(sdr.TonemapHdr);
+    }
+
+    [Fact]
+    public void Idet_log_gives_the_interlaced_share()
+    {
+        const string log = "[Parsed_idet_0 @ 0] Single frame detection: TFF:    24 BFF:     0 Progressive:   419 Undetermined:    58\n" +
+                           "[Parsed_idet_0 @ 0] Multi frame detection: TFF:    33 BFF:     0 Progressive:   468 Undetermined:     0\n";
+        Assert.Equal(33.0 / 501, Library.Ffmpeg.ParseIdet(log)!.Value, 6);
+        Assert.Null(Library.Ffmpeg.ParseIdet("Multi frame detection: TFF: 0 BFF: 0 Progressive: 0 Undetermined: 9"));
+        Assert.Null(Library.Ffmpeg.ParseIdet("no idet here"));
+    }
 }

@@ -19,6 +19,7 @@ public sealed class SaveMediaInfoTask(MetadataGroup job) : TrackedTask(TaskKind.
                     BitRate = measured.TryGetValue(v.StreamIndex, out var vm) ? vm.BitRate : null,
                     Rotation = v.Rotation ?? 0,
                     IsVariableFrameRate = job.IsVariableFrameRate,
+                    IsInterlaced = job.IsInterlaced,
                 }
                 : null,
             Audio = probe.Audio.Select(a => a with
@@ -34,6 +35,8 @@ public sealed class SaveMediaInfoTask(MetadataGroup job) : TrackedTask(TaskKind.
                 $"{v.Codec} {v.Width}×{v.Height}" +
                 (v.FrameRateNum is { } num && v.FrameRateDen is { } den ? $" {(double)num / den:0.###} fps" : "") +
                 (v.IsVariableFrameRate == true ? " VFR" : "") +
+                (v.IsInterlaced == true ? " 隔行" : "") +
+                (v.IsHdr ? " HDR" : "") +
                 (v.BitRate is { } b ? $" {b / 1e6:0.##} Mbps" : ""))
             .Concat(result.Audio.Select(a => $"{a.Codec} {a.ChannelLayout}" + (a.BitRate is { } b ? $" {b / 1000:0} kbps" : "")))
             .Concat(new[] { result.Image }.OfType<ImageFileInfo>().Select(i =>

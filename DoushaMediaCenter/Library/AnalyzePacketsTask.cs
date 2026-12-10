@@ -8,6 +8,10 @@ namespace DoushaMediaCenter.Library;
 /// </summary>
 public sealed class AnalyzePacketsTask(MetadataGroup job) : TrackedTask(TaskKind.Analyze, "分析数据包")
 {
+    /// <summary>Frames idet looks at, and the interlaced share from which the picture is treated as interlaced.</summary>
+    private const int InterlaceSampleFrames = 500;
+    private const double InterlacedThreshold = 0.02;
+
     private readonly long _size = new FileInfo(job.FilePath).Length;
 
     /// <summary>Reads the whole file, so it also holds the disk.</summary>
@@ -28,11 +32,22 @@ public sealed class AnalyzePacketsTask(MetadataGroup job) : TrackedTask(TaskKind
         foreach (var (stream, measure) in result.Streams)
             job.Measures[stream] = measure;
         job.IsVariableFrameRate = result.IsVariableFrameRate;
+
+        // Broadcast streams are often flagged interlaced while carrying progressive pictures; sample with idet.
+        if (probe.Video is { MayBeInterlaced: true } interlacedVideo)
+        {
+            progress.Report(null, "检测隔行扫描…");
+            var share = await Ffmpeg.InterlacedShareAsync(job.FilePath, interlacedVideo.StreamIndex, (probe.Duration ?? 0) * 0.1, InterlaceSampleFrames, cancellationToken);
+            job.IsInterlaced = share is { } s ? s >= InterlacedThreshold : true;
+        }
+        else if (probe.Video != null)
+            job.IsInterlaced = false;
+
         progress.Report(1, $"{streams.Count} 条流" + result.IsVariableFrameRate switch
         {
             true => " · 可变帧率",
             false => " · 恒定帧率",
             null => "",
-        });
+        } + (job.IsInterlaced == true ? " · 隔行" : ""));
     }
 }

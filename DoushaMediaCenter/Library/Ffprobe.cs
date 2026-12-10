@@ -7,7 +7,15 @@ namespace DoushaMediaCenter.Library;
 /// <param name="StreamIndex">Index in the file, for ffprobe/ffmpeg stream selection; not stored.</param>
 public sealed record VideoStreamInfo(
     int StreamIndex, string? Codec, string? Profile, string? PixelFormat, int? Width, int? Height, int? FrameRateNum,
-    int? FrameRateDen, long? BitRate, int? Rotation, string? Language, IReadOnlyDictionary<string, string>? Tags, bool? IsVariableFrameRate = null);
+    int? FrameRateDen, long? BitRate, int? Rotation, string? Language, IReadOnlyDictionary<string, string>? Tags, bool? IsVariableFrameRate = null,
+    string? FieldOrder = null, string? ColorTransfer = null, bool? IsInterlaced = null)
+{
+    /// <summary>The stream declares interlaced coding (field order other than progressive/unknown).</summary>
+    public bool MayBeInterlaced => FieldOrder is "tt" or "bb" or "tb" or "bt";
+
+    /// <summary>PQ (HDR10, Dolby Vision base) or HLG transfer.</summary>
+    public bool IsHdr => ColorTransfer is "smpte2084" or "arib-std-b67";
+}
 
 /// <param name="TrackIndex">0-based among the file's audio streams (ffmpeg's a:N).</param>
 public sealed record AudioStreamInfo(
@@ -174,7 +182,8 @@ public static class Ffprobe
                 case "video":
                     var (num, den) = Rate(Str(s, "avg_frame_rate")) ?? Rate(Str(s, "r_frame_rate")) ?? (null, null);
                     video.Add((new VideoStreamInfo(index, Str(s, "codec_name"), Str(s, "profile"), Str(s, "pix_fmt"),
-                        Int(s, "width"), Int(s, "height"), num, den, bitRate, Rotation(s, tags), language, streamTags), isDefault));
+                        Int(s, "width"), Int(s, "height"), num, den, bitRate, Rotation(s, tags), language, streamTags,
+                        FieldOrder: Str(s, "field_order"), ColorTransfer: Str(s, "color_transfer")), isDefault));
                     break;
                 case "subtitle":
                     subtitles.Add(new SubtitleStreamInfo(index, subtitles.Count, SubtitleFormat(Str(s, "codec_name")), isDefault,

@@ -53,7 +53,7 @@ public static class TranscodePlanner
             : [];
 
         return new TranscodePlan(preset.SegmentSeconds, preset.EncoderPreset, video, audioPlans, subtitles,
-            TonemapHdr: false, Deinterlace: false);
+            TonemapHdr: source.ColorTransfer is "smpte2084" or "arib-std-b67", Deinterlace: source.Interlaced);
     }
 
     /// <summary>

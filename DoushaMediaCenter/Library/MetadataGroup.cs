@@ -38,6 +38,9 @@ public sealed class MetadataGroup : TaskGroup
     /// <summary>Set by the video stream analysis.</summary>
     public bool? IsVariableFrameRate { get; set; }
 
+    /// <summary>Set by <see cref="AnalyzePacketsTask"/> from an idet sample when the stream declares interlacing.</summary>
+    public bool? IsInterlaced { get; set; }
+
     /// <summary>Measured bit rates by stream index, filled by the bit-rate tasks (thread-pool threads).</summary>
     public System.Collections.Concurrent.ConcurrentDictionary<int, StreamMeasure> Measures { get; } = new();
 }

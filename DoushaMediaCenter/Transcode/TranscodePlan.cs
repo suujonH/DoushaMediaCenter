@@ -29,7 +29,8 @@ public sealed record SubtitleRendition(int TrackIndex, string Format);
 /// <param name="BitRate">Video bit rate in bit/s; 0 if unknown.</param>
 public sealed record SourceInfo(
     int Width, int Height, int Rotation, long BitRate, string? PixelFormat,
-    IReadOnlyList<SourceAudio> Audio, IReadOnlyList<SourceSubtitle> Subtitles, long? DurationMs = null);
+    IReadOnlyList<SourceAudio> Audio, IReadOnlyList<SourceSubtitle> Subtitles, long? DurationMs = null,
+    bool Interlaced = false, string? ColorTransfer = null);
 
 /// <param name="BitRate">bit/s; 0 if unknown.</param>
 public sealed record SourceAudio(int TrackIndex, int Channels, long BitRate, string? Language);
