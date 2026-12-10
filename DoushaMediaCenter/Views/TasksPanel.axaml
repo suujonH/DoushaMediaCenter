@@ -19,7 +19,13 @@
                             <Border Padding="12,8" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                                     BorderThickness="0,0,0,1">
                                 <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
-                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Border Padding="5,0" CornerRadius="3" VerticalAlignment="Center"
+                                                Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+                                            <TextBlock Text="{Binding Kind, Converter={x:Static views:TasksPanel.KindText}}" FontSize="11" />
+                                        </Border>
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                                         <TextBlock Text="{Binding State, Converter={x:Static views:TasksPanel.StateText}}"
                                                    Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"

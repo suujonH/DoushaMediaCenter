@@ -4,8 +4,11 @@ using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Library;
 
-/// <summary>Records local files in the File table, hashing new ones as tasks in the task center.</summary>
-public sealed class FileRegistry(FileStore files, TaskCenter tasks)
+/// <summary>
+/// Records local files in the File table: new files are hashed, then probed for their streams, as tasks in the
+/// task center.
+/// </summary>
+public sealed class FileRegistry(FileStore files, MediaInfoStore mediaInfo, TaskCenter tasks)
 {
     /// <summary>
     /// Queues a hash task per file. Files already recorded (same size and last-write time) and files already
@@ -24,12 +27,19 @@ public sealed class FileRegistry(FileStore files, TaskCenter tasks)
                 if (known)
                     Log.Debug("Files", $"Already recorded, skipped: {path}");
                 else
-                    tasks.Enqueue(new HashFileTask(path, files));
+                    _ = HashThenProbeAsync(path);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             {
                 Log.Warning("Files", $"Could not check {path}: {e.Message}");
             }
         }
+    }
+
+    private async Task HashThenProbeAsync(string path)
+    {
+        var hash = tasks.Enqueue(new HashFileTask(path, files));
+        if (await hash.Completion == TaskState.Completed && hash.Sha256 is { } sha256)
+            tasks.Enqueue(new ProbeMediaTask(path, sha256, mediaInfo));
     }
 }

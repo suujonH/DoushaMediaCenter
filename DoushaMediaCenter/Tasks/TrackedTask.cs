@@ -7,6 +7,7 @@ namespace DoushaMediaCenter.Tasks;
 public enum TaskKind
 {
     Hash,
+    Probe,
     Upload,
     Scrape,
     Download,
@@ -35,6 +36,7 @@ public abstract class TrackedTask : INotifyPropertyChanged
     private double? _progress;
     private string? _message;
     private string? _error;
+    private readonly TaskCompletionSource<TaskState> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     protected TrackedTask(TaskKind kind, string title)
     {
@@ -66,6 +68,9 @@ public abstract class TrackedTask : INotifyPropertyChanged
     public bool IsActive => _state is TaskState.Queued or TaskState.Running;
     public TimeSpan? Duration => _startedAt.HasValue && _endedAt.HasValue ? _endedAt - _startedAt : null;
 
+    /// <summary>Completes with the final state; lets follow-up work start after this task.</summary>
+    public Task<TaskState> Completion => _completion.Task;
+
     internal CancellationTokenSource Cancellation { get; } = new();
 
     public void Cancel() => Cancellation.Cancel();
@@ -86,6 +91,7 @@ public abstract class TrackedTask : INotifyPropertyChanged
         Error = error;
         if (state == TaskState.Completed)
             Progress = 1;
+        _completion.TrySetResult(state);
     });
 
     internal void ApplyProgress(double? progress, string? message)

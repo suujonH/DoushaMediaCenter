@@ -18,6 +18,18 @@ public partial class TasksPanel : UserControl
         _ => state.ToString(),
     });
 
+    public static readonly IValueConverter KindText = new FuncValueConverter<TaskKind, string>(kind => kind switch
+    {
+        TaskKind.Hash => "SHA-256",
+        TaskKind.Probe => "流信息",
+        TaskKind.Upload => "上传",
+        TaskKind.Scrape => "刮削",
+        TaskKind.Download => "下载",
+        TaskKind.Transcode => "转码",
+        TaskKind.Encode => "编码",
+        _ => kind.ToString(),
+    });
+
     /// <summary>Values: CreatedAt, StartedAt, EndedAt.</summary>
     public static readonly IMultiValueConverter TimeText = new FuncMultiValueConverter<object?, string>(values =>
     {

@@ -29,6 +29,8 @@
   <!-- libmpv is not committed; run lib/fetch-libmpv.ps1 to fetch it. -->
   <ItemGroup>
     <None Include="..\lib\libmpv-2.dll" Condition="Exists('..\lib\libmpv-2.dll')" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Optional: lib/ffprobe.exe is used for stream info; without it, ffprobe on PATH is used. -->
+    <None Include="..\lib\ffprobe.exe" Condition="Exists('..\lib\ffprobe.exe')" Link="ffprobe.exe" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
