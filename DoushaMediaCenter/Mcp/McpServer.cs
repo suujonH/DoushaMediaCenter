@@ -38,6 +38,7 @@ public static class McpServerSetup
                 options.ServerInstructions = Instructions;
             })
             .WithTools<McpTools>()
+            .WithTools<McpLibraryTools>()
             .WithResources<McpResources>();
     }
 

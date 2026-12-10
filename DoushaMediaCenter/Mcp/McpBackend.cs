@@ -23,6 +23,8 @@ public sealed class McpBackend
 
     public CatalogPublisher? Publisher { get; init; }
 
+    public MediaLibrary.LibraryService? Libraries { get; init; }
+
     public AppSettings? AppSettings { get; init; }
 
     public Func<McpSettings>? McpSettings { get; init; }

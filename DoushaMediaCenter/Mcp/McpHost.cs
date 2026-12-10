@@ -18,6 +18,7 @@ public sealed class McpHost : IAsyncDisposable
             Files = app.Files,
             Tasks = app.Tasks,
             Publisher = app.Publisher,
+            Libraries = app.Libraries,
             AppSettings = app.AppSettings.Value,
             McpSettings = () => Settings.Value,
             OnUi = f => Dispatcher.UIThread.InvokeAsync(f).GetTask(),

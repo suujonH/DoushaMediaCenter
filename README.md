@@ -9,7 +9,7 @@ MediaCenter 内置 MCP 服务，供 AI Agent 查询文件与媒体信息、推�
 - 默认开启，只监听本机：`http://127.0.0.1:8781/mcp`（Streamable HTTP）。
 - 设置 › MCP：开关、状态、“复制配置”（生成下面的 `.mcp.json`）；端口与访问令牌在“高级”里。
 - 无窗口模式：`DoushaMediaCenter.exe --mcp-stdio`，供以子进程方式启动 MCP 的 Agent 使用。
-- `cancel_job`、`publish_catalog` 需要传 `confirm=true`；`get_settings` 不返回任何密钥。
+- `cancel_job`、`publish_catalog`、`delete_library_item` 需要传 `confirm=true`；`get_settings` 不返回任何密钥。
 
 ```json
 {
@@ -28,5 +28,5 @@ MediaCenter 内置 MCP 服务，供 AI Agent 查询文件与媒体信息、推�
 }
 ```
 
-工具：`list_files`、`get_file`、`find_orphans`、`add_files`、`list_tasks`、`get_task`、`list_presets`、`plan_transcode`、`queue_transcode`、`list_jobs`、`get_job`、`retry_job`、`cancel_job`、`list_workers`、`export_catalog`、`publish_catalog`、`get_settings`。
+工具：`list_files`、`get_file`、`find_orphans`、`add_files`、`list_tasks`、`get_task`、`list_presets`、`plan_transcode`、`queue_transcode`、`list_jobs`、`get_job`、`retry_job`、`cancel_job`、`list_workers`、`export_catalog`、`publish_catalog`、`get_settings`；媒体库：`list_libraries`、`list_library_items`、`search_metadata`、`add_to_library`、`delete_library_item`。
 资源：`doushamedia://architecture`（设计文档）、`doushamedia://schema`（resource.db 结构）。
