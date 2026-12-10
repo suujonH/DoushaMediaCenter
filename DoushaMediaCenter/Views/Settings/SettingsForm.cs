@@ -42,7 +42,7 @@ public sealed class SettingsForm
     public TextBox Text(string header, Func<string?> get, Action<string?> set, string? watermark = null, bool secret = false,
         double width = 280)
     {
-        var box = new TextBox { Text = get() ?? "", Watermark = watermark, Width = width };
+        var box = new TextBox { Text = get() ?? "", PlaceholderText = watermark, Width = width };
         Control editor = box;
         if (secret)
         {
@@ -62,7 +62,7 @@ public sealed class SettingsForm
 
     public TextBox Folder(string header, Func<string?> get, Action<string?> set, string? watermark = null)
     {
-        var box = new TextBox { Text = get() ?? "", Watermark = watermark, Width = 240 };
+        var box = new TextBox { Text = get() ?? "", PlaceholderText = watermark, Width = 240 };
         box.TextChanged += (_, _) =>
         {
             set(string.IsNullOrWhiteSpace(box.Text) ? null : box.Text.Trim());

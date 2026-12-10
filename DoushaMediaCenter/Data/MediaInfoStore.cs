@@ -93,6 +93,59 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         transaction.Commit();
     }
 
+    /// <summary>What the transcode planner needs about a video file; null if it has no MediaInfo row.</summary>
+    public Transcode.SourceInfo? LoadSource(string sha256)
+    {
+        using var connection = database.Open();
+        Transcode.SourceInfo? source;
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT Width, Height, Rotation, BitRate, PixelFormat, Duration FROM MediaInfo WHERE Sha256 = $sha256";
+            command.Parameters.AddWithValue("$sha256", sha256);
+            using var reader = command.ExecuteReader();
+            if (!reader.Read())
+                return null;
+            source = new Transcode.SourceInfo(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt64(3),
+                reader.GetString(4), [], [], reader.IsDBNull(5) ? null : reader.GetInt64(5));
+        }
+
+        var audio = new List<Transcode.SourceAudio>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT TrackIndex, Channels, BitRate, Language FROM AudioInfo WHERE Sha256 = $sha256 ORDER BY TrackIndex";
+            command.Parameters.AddWithValue("$sha256", sha256);
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                audio.Add(new Transcode.SourceAudio(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt64(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3)));
+        }
+
+        var subtitles = new List<Transcode.SourceSubtitle>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT TrackIndex, Format, Language FROM SubtitleInfo WHERE Sha256 = $sha256 ORDER BY TrackIndex";
+            command.Parameters.AddWithValue("$sha256", sha256);
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                subtitles.Add(new Transcode.SourceSubtitle(reader.GetInt32(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+        }
+        return source with { Audio = audio, Subtitles = subtitles };
+    }
+
+    /// <summary>Chapters as (start ms, title tag) in order.</summary>
+    public IReadOnlyList<(long Start, string? Title)> LoadChapters(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Start, json_extract(Tags, '$.title') FROM Chapter WHERE Sha256 = $sha256 ORDER BY ChapterIndex";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        using var reader = command.ExecuteReader();
+        var list = new List<(long, string?)>();
+        while (reader.Read())
+            list.Add((reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+        return list;
+    }
+
     /// <summary>Sets the whole-file cover of a video if none is chosen yet.</summary>
     public void SetDefaultCover(string video, string image)
     {

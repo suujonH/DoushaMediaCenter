@@ -7,6 +7,7 @@ using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Theming;
+using DoushaMediaCenter.Transcode;
 
 namespace DoushaMediaCenter;
 
@@ -33,6 +34,7 @@ public partial class App : Application
         Pipeline = new JsonSettings<PipelineSettings>(PipelineSettings.FileName);
         if (Pipeline.Value.Normalize())
             Pipeline.Save();
+        Transcode = new TranscodeService(Database, Pipeline, Tasks, Files);
     }
 
     public static new App Current => (App)Application.Current!;
@@ -52,6 +54,8 @@ public partial class App : Application
     public FileRegistry Files { get; }
 
     public JsonSettings<PipelineSettings> Pipeline { get; }
+
+    public TranscodeService Transcode { get; }
 
     /// <summary>Dispatch server state shown in Settings, e.g. "运行中：http://0.0.0.0:8780".</summary>
     public string DispatchStatus { get; private set; } = "未启动";
