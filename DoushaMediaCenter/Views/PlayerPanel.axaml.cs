@@ -72,6 +72,9 @@ public partial class PlayerPanel : UserControl
         e.Handled = true;
     }
 
+    /// <summary>Local files dropped onto the panel (the first one is played).</summary>
+    public event Action<IReadOnlyList<string>>? FilesDropped;
+
     /// <summary>File name of the loaded media, or null when empty.</summary>
     public event Action<string?>? TitleChanged;
 
@@ -113,12 +116,16 @@ public partial class PlayerPanel : UserControl
     private void OnDrop(object? sender, DragEventArgs e)
     {
         DropHighlight.IsVisible = false;
-        if (e.DataTransfer.TryGetFiles() is { } files
-            && files.Select(f => f.TryGetLocalPath()).FirstOrDefault(p => p != null) is { } path)
-        {
-            _player.Open(path);
-            Focus();
-        }
+        if (e.DataTransfer.TryGetFiles() is not { } items)
+            return;
+
+        var paths = items.Select(f => f.TryGetLocalPath()).OfType<string>().Where(File.Exists).ToList();
+        if (paths.Count == 0)
+            return;
+
+        _player.Open(paths[0]);
+        Focus();
+        FilesDropped?.Invoke(paths);
     }
 
     private static string Format(TimeSpan t, TimeSpan reference) =>

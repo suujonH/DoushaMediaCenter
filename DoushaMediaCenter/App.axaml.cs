@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Theming;
 
@@ -19,6 +20,7 @@ public partial class App : Application
         Database = new ResourceDatabase();
         UiSettings = new JsonSettings<UiSettings>(Settings.UiSettings.FileName);
         Theme = new ThemeManager(UiSettings);
+        Files = new FileRegistry(new FileStore(Database));
     }
 
     public static new App Current => (App)Application.Current!;
@@ -28,6 +30,8 @@ public partial class App : Application
     public JsonSettings<UiSettings> UiSettings { get; }
 
     public ThemeManager Theme { get; }
+
+    public FileRegistry Files { get; }
 
     public override void OnFrameworkInitializationCompleted()
     {

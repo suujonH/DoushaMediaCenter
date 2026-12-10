@@ -43,6 +43,8 @@ public partial class MainWindow : ChromeWindow
                 playerDockable.Title = name ?? "播放器";
         };
 
+        playerPanel.FilesDropped += paths => _ = App.Current.Files.RegisterAllAsync(paths);
+
         SettingsMenuItem.Click += (_, _) => ShowSettings();
         AboutMenuItem.Click += (_, _) => new AboutWindow().ShowDialog(this);
 
