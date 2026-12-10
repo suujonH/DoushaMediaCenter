@@ -1,0 +1,150 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Transcode;
+
+namespace DoushaMediaCenter.Dispatch;
+
+public enum DispatchResult
+{
+    Ok,
+    /// <summary>The job is not running on this worker (canceled, reclaimed or someone else's): stop and discard it.</summary>
+    Conflict,
+    BadRequest,
+}
+
+/// <summary>Server side of the dispatch protocol, independent of HTTP. Thread-safe; state lives in resource.db.</summary>
+public sealed class DispatchService(TranscodeStore store, Func<DispatchSettings> settings, IDispatchStorage storage)
+{
+    /// <summary>A job claimed longer ago than this and missing from the worker's heartbeat was lost by a restart.</summary>
+    private static readonly TimeSpan LostAfter = TimeSpan.FromMinutes(2);
+
+    public static readonly string[] Phases = ["Downloading", "Transcoding", "Merging", "Uploading"];
+
+    private string? _lastUnavailable;
+
+    /// <summary>Registers a worker; null if the join secret is wrong.</summary>
+    public RegisterResponse? Register(RegisterRequest request)
+    {
+        var secret = settings().JoinSecret;
+        if (string.IsNullOrEmpty(secret) || request.JoinSecret == null ||
+            !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(request.JoinSecret), Encoding.UTF8.GetBytes(secret)))
+            return null;
+        var id = Guid.CreateVersion7().ToString();
+        var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var name = string.IsNullOrWhiteSpace(request.Name) ? "Worker" : request.Name.Trim();
+        store.AddWorker(id, name, HashToken(token), Json(request.Host));
+        Log.Info("Dispatch", $"Worker registered: {name} ({id})");
+        return new RegisterResponse(id, token);
+    }
+
+    /// <summary>The worker owning this bearer token, or null.</summary>
+    public WorkerRecord? Authenticate(string? token)
+    {
+        if (string.IsNullOrEmpty(token))
+            return null;
+        var worker = store.FindWorkerByToken(HashToken(token));
+        if (worker != null)
+            store.TouchWorker(worker.Id);
+        return worker;
+    }
+
+    public HeartbeatResponse Heartbeat(WorkerRecord worker, HeartbeatRequest request)
+    {
+        var running = request.Running ?? [];
+        store.Heartbeat(worker.Id, request.Slots, Json(request.Host), request.Version);
+        store.TouchJobs(worker.Id, running);
+        var requeued = store.Requeue(DateTimeOffset.MinValue, worker.Id, running.ToHashSet(), DateTimeOffset.UtcNow - LostAfter);
+        if (requeued > 0)
+            Log.Warning("Dispatch", $"{worker.Name} no longer runs {requeued} claimed job(s); queued again");
+        var s = settings();
+        return new HeartbeatResponse(new WorkerSettings(s.MaxSlots, s.CpuLimit));
+    }
+
+    /// <summary>The next queued job, now running on this worker; null if there is none (or storage is not set up).</summary>
+    public DispatchJob? Claim(WorkerRecord worker, ClaimRequest request)
+    {
+        if (request.FreeSlots <= 0)
+            return null;
+        if (storage.Unavailable is { } reason)
+        {
+            if (reason != _lastUnavailable)
+                Log.Warning("Dispatch", $"Not handing out jobs: {reason}");
+            _lastUnavailable = reason;
+            return null;
+        }
+        _lastUnavailable = null;
+        var job = store.TryClaim(worker.Id);
+        if (job == null)
+            return null;
+        try
+        {
+            var url = storage.PresignSource(job.Sha256, TimeSpan.FromHours(Math.Max(1, settings().SourceUrlHours)));
+            using var plan = JsonDocument.Parse(job.Plan);
+            Log.Info("Dispatch", $"{worker.Name} claimed {job.FileName}");
+            return new DispatchJob(job.Id, job.Sha256, job.SourceSize, new JobSource(url, job.FileName), storage.OutputFor(job.Sha256),
+                plan.RootElement.Clone());
+        }
+        catch (Exception e)
+        {
+            // Hand it back rather than leave it running nowhere.
+            store.SetState(job.Id, JobState.Queued, "无法分发：" + e.Message);
+            Log.Error("Dispatch", $"Could not hand out {job.FileName}: {e.Message}");
+            return null;
+        }
+    }
+
+    public DispatchResult Progress(WorkerRecord worker, string jobId, ProgressRequest request)
+    {
+        if (request.Phase == null || !Phases.Contains(request.Phase))
+            return DispatchResult.BadRequest;
+        return store.ReportProgress(jobId, worker.Id, request.Phase, Math.Clamp(request.Percent, 0, 100), request.Speed)
+            ? DispatchResult.Ok
+            : DispatchResult.Conflict;
+    }
+
+    public DispatchResult Complete(WorkerRecord worker, string jobId, CompleteRequest request)
+    {
+        if (request.Manifest.ValueKind != JsonValueKind.Object)
+            return DispatchResult.BadRequest;
+        var job = store.Get(jobId);
+        if (job == null || job.WorkerId != worker.Id || job.State != JobState.Running)
+            return DispatchResult.Conflict;
+        if (request.Manifest.TryGetProperty("sourceSha256", out var sha) && sha.ValueKind == JsonValueKind.String &&
+            !string.Equals(sha.GetString(), job.Sha256, StringComparison.OrdinalIgnoreCase))
+            return DispatchResult.BadRequest;
+        if (!store.Complete(jobId, worker.Id, request.Manifest.GetRawText()))
+            return DispatchResult.Conflict;
+        Log.Info("Dispatch", $"{worker.Name} completed {job.FileName}");
+        _ = storage.DeleteSourceAsync(job.Sha256);
+        return DispatchResult.Ok;
+    }
+
+    public DispatchResult Fail(WorkerRecord worker, string jobId, FailRequest request)
+    {
+        var job = store.Get(jobId);
+        var error = string.IsNullOrWhiteSpace(request.Error) ? "Worker 报告失败" : request.Error.Trim();
+        if (job == null || !store.Fail(jobId, worker.Id, error, request.Log))
+            return DispatchResult.Conflict;
+        Log.Warning("Dispatch", $"{worker.Name} failed {job.FileName}: {error}");
+        _ = storage.DeleteSourceAsync(job.Sha256);
+        return DispatchResult.Ok;
+    }
+
+    /// <summary>Queues again the running jobs nobody reported on within the reclaim time.</summary>
+    public int ReclaimStale()
+    {
+        var count = store.Requeue(DateTimeOffset.UtcNow - TimeSpan.FromMinutes(Math.Max(1, settings().ReclaimMinutes)));
+        if (count > 0)
+            Log.Warning("Dispatch", $"{count} job(s) without reports queued again");
+        return count;
+    }
+
+    public static string HashToken(string token) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+
+    private static string? Json(JsonElement? element) =>
+        element is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } e ? e.GetRawText() : null;
+}

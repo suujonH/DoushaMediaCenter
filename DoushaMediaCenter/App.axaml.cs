@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Dispatch;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
@@ -35,6 +36,9 @@ public partial class App : Application
         if (Pipeline.Value.Normalize())
             Pipeline.Save();
         Transcode = new TranscodeService(Database, Pipeline, Tasks, Files);
+        DispatchService = new DispatchService(Transcode.Store, () => Pipeline.Value.Dispatch, new S3DispatchStorage(Pipeline, Transcode));
+        Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
+        PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
     }
 
     public static new App Current => (App)Application.Current!;
@@ -56,6 +60,10 @@ public partial class App : Application
     public JsonSettings<PipelineSettings> Pipeline { get; }
 
     public TranscodeService Transcode { get; }
+
+    public DispatchService DispatchService { get; }
+
+    public DispatchServer Dispatch { get; }
 
     /// <summary>Dispatch server state shown in Settings, e.g. "运行中：http://0.0.0.0:8780".</summary>
     public string DispatchStatus { get; private set; } = "未启动";
@@ -80,11 +88,14 @@ public partial class App : Application
         {
         }
         Theme.Load();
+        _ = Dispatch.ApplyAsync();
         Log.Info("App", $"Started, database {Database.FilePath}");
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             desktop.MainWindow = new MainWindow(desktop.Args?.FirstOrDefault());
+            // Let workers see a clean stop rather than a dropped connection.
+            desktop.Exit += (_, _) => Dispatch.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
         }
 
         base.OnFrameworkInitializationCompleted();
