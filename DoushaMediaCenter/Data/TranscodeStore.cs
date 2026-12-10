@@ -80,6 +80,11 @@ public sealed class TranscodeStore(ResourceDatabase database)
             ("$finished", finished ? Now() : null), ("$keep", finished ? 1 : 0), ("$id", id));
     }
 
+    /// <summary>Sets where the original is and the name shown for the job.</summary>
+    public void SetSource(string id, string path, string fileName) =>
+        Execute("UPDATE TranscodeJob SET SourcePath = $path, FileName = $name, UpdatedAt = $now WHERE Id = $id",
+            ("$path", path), ("$name", fileName), ("$now", Now()), ("$id", id));
+
     /// <summary>Replaces the plan of a job that has not been handed to a worker.</summary>
     public void SetPlan(string id, string preset, string plan) =>
         Execute("UPDATE TranscodeJob SET Preset = $preset, Plan = $plan, UpdatedAt = $now WHERE Id = $id AND State IN ('Pending', 'Failed', 'Canceled')",

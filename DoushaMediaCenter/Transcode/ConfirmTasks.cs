@@ -22,7 +22,8 @@ public sealed class ConfirmGroup : TaskGroup
         WorkingDirectory = settings.Storage.EffectiveWorkingDirectory;
         Distribution = settings.Storage.Distribution;
         ArchivePath = Archive.FullPath(ArchiveRoot, job.Sha256, job.FileName);
-        LocalPath = job.SourcePath is { } path && File.Exists(path) && new FileInfo(path).Length == job.SourceSize ? path : null;
+        LocalPath = new[] { job.SourcePath, Library.LocalPaths.Find(job.Sha256) }
+            .FirstOrDefault(path => path != null && File.Exists(path) && new FileInfo(path).Length == job.SourceSize);
 
         var archive = Add(new ArchiveTask(this));
         var upload = new UploadSourceTask(this);

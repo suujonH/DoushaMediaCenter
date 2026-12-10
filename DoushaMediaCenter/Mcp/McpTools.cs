@@ -217,7 +217,7 @@ public sealed class McpTools(McpBackend backend)
                 var existing = backend.Jobs.FindActive(sha);
                 // Reuse the path of an earlier job when the file is still there, so 确认编码 can read it locally.
                 var path = backend.Jobs.List().Where(j => j.Sha256 == sha && j.SourcePath != null)
-                    .Select(j => j.SourcePath!).FirstOrDefault(File.Exists);
+                    .Select(j => j.SourcePath!).FirstOrDefault(File.Exists) ?? Library.LocalPaths.Find(sha);
                 var id = await Task.Run(() => backend.Transcode.AddRecorded(sha, path, chosen, confirmNow));
                 var job = backend.Jobs.Get(id);
                 results.Add(new { sha256 = sha, jobId = id, alreadyQueued = existing != null, state = job?.State, error = job?.Error });

@@ -50,6 +50,7 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
     /// <summary>Adds a recorded file; a file already in the list (not finished) is not added twice.</summary>
     public string AddRecorded(string sha256, string? path, TranscodePreset preset, bool confirm)
     {
+        path ??= Library.LocalPaths.Find(sha256);
         if (Store.FindActive(sha256) is { } existing)
         {
             Log.Info("Transcode", $"Already in the transcode list: {existing.FileName}");
@@ -90,6 +91,12 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
     {
         if (Store.Get(id) is not { State: JobState.Pending or JobState.Failed or JobState.Canceled } job)
             return;
+        if (job.SourcePath is null && Library.LocalPaths.Find(job.Sha256) is { } seen)
+        {
+            // Queued without a path (e.g. by hash): take the name and extension from where the file was seen.
+            Store.SetSource(id, seen, Path.GetFileName(seen));
+            job = Store.Get(id) ?? job;
+        }
         ConfirmGroup group;
         try
         {

@@ -108,6 +108,9 @@ public abstract class TrackedTask : INotifyPropertyChanged
 
     /// <summary>Scheduler bookkeeping; guarded by the scheduler's lock, independent of the UI-thread properties.</summary>
     internal TaskState ScheduledState { get; set; }
+
+    /// <summary>The failure message, set with <see cref="ScheduledState"/> (Error is only updated later on the UI thread).</summary>
+    internal string? ScheduledError { get; set; }
     internal long Sequence { get; set; }
     internal DateTime? ReadySince { get; set; }
     internal string? PendingWaitReason { get; set; }

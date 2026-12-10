@@ -178,6 +178,7 @@ public sealed class SlotScheduler
     private void Finish(TrackedTask task, TaskState state, string? error = null)
     {
         task.ScheduledState = state;
+        task.ScheduledError = error;
         foreach (var pool in _reserved.Where(r => r.Value == task).Select(r => r.Key).ToList())
             _reserved.Remove(pool);
         task.MarkFinished(state, error);
@@ -192,7 +193,7 @@ public sealed class SlotScheduler
             : members.Any(m => m.ScheduledState is TaskState.Canceled or TaskState.Skipped) ? TaskState.Canceled
             : TaskState.Completed;
         Log.Info("Tasks", $"{group.Kind} {groupState.ToString().ToLowerInvariant()}: {group.Title}");
-        Finish(group, groupState, failed != null ? $"{failed.Title}：{failed.Error ?? "失败"}" : null);
+        Finish(group, groupState, failed != null ? $"{failed.Title}：{failed.ScheduledError ?? "失败"}" : null);
     }
 
     private static void MarkGroupsRunning(TaskGroup? group)

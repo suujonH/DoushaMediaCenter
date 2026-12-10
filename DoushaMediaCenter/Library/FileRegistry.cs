@@ -49,6 +49,7 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
             var cached = await Task.Run(() => _stores.Files.FindHash(info.Length, new DateTimeOffset(info.LastWriteTimeUtc)));
             if (cached != null)
             {
+                LocalPaths.Remember(cached, path);
                 // Same content wherever it is now (only size and last-write time are compared); dropped
                 // again by the user, so it counts as added even if it was only a derived file before.
                 await Task.Run(() => _stores.Files.MarkImported(cached));

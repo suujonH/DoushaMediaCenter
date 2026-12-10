@@ -43,6 +43,7 @@ public sealed class HashFileTask(MetadataGroup job) : TrackedTask(TaskKind.Hash,
         var sha256 = Convert.ToHexStringLower(hash.GetHashAndReset());
         job.Store.Files.Upsert(new FileRecord(sha256, total, new DateTimeOffset(info.LastWriteTimeUtc), mime), imported: true);
         job.Sha256 = sha256;
+        LocalPaths.Remember(sha256, path);
         progress.Report(1, $"{Size.Format(total)} · {mime} · {sha256[..12]}…");
     }
 }
