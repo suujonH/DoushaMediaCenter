@@ -39,6 +39,18 @@ public sealed class FileStore(ResourceDatabase database)
         command.ExecuteNonQuery();
     }
 
+    public FileRecord? Get(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Sha256, Size, LastModified, Mime FROM File WHERE Sha256 = $sha256";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        using var reader = command.ExecuteReader();
+        return reader.Read()
+            ? new FileRecord(reader.GetString(0), reader.GetInt64(1), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2)), reader.GetString(3))
+            : null;
+    }
+
     /// <summary>Marks an already recorded file as added by the user.</summary>
     public void MarkImported(string sha256)
     {

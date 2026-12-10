@@ -1,0 +1,253 @@
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Scraping;
+using DoushaMediaCenter.Settings;
+
+namespace DoushaMediaCenter.MediaLibrary;
+
+/// <summary>A recorded file to put into a library; its MIME type decides Video, Image or Audio.</summary>
+public sealed record MediaFile(string Sha256, string Name, string Mime)
+{
+    public ItemKind Kind => KindOf(Mime);
+
+    public static ItemKind KindOf(string mime) =>
+        mime.StartsWith("image/", StringComparison.Ordinal) ? ItemKind.Image
+        : mime.StartsWith("audio/", StringComparison.Ordinal) ? ItemKind.Audio
+        : ItemKind.Video;
+}
+
+/// <summary>A file of a series with the episode it is.</summary>
+public sealed record EpisodeFile(MediaFile File, int Season, int Episode);
+
+/// <summary>How the files of one work are stored.</summary>
+public enum WorkShape
+{
+    /// <summary>One file: the item itself; several files: a Collection holding them.</summary>
+    Auto,
+    Collection,
+    Session,
+}
+
+/// <param name="Root">The item that carries the metadata (the work, or the series).</param>
+/// <param name="Warnings">Images that could not be downloaded and similar non-fatal problems.</param>
+public sealed record AddResult(ItemRecord Root, IReadOnlyList<ItemRecord> Created, IReadOnlyList<string> Warnings);
+
+/// <summary>
+/// Libraries and scraping: the metadata providers, and turning scraped (or hand-entered) metadata plus files into
+/// items with downloaded images. Used by the 媒体库 panel, 添加媒体 and other callers (MCP).
+/// </summary>
+public sealed class LibraryService
+{
+    private static readonly HttpClient Http = CreateHttp();
+
+    private readonly JsonSettings<PipelineSettings> _settings;
+    private readonly MetaTubeClient _metaTube;
+    private readonly IReadOnlyList<IMetadataProvider> _builtIn;
+    private IReadOnlyList<IMetadataProvider>? _metaTubeProviders;
+
+    public LibraryService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, HttpClient? http = null)
+    {
+        _settings = settings;
+        http ??= Http;
+        Store = new LibraryStore(database);
+        Files = new FileStore(database);
+        Images = new ImageImporter(database, http);
+        var tmdb = new TmdbClient(http, () => settings.Value.Scraping);
+        _metaTube = new MetaTubeClient(http, () => settings.Value.Scraping);
+        _builtIn = [new TmdbMovieProvider(tmdb), new TmdbSeriesProvider(tmdb)];
+    }
+
+    public LibraryStore Store { get; }
+
+    public FileStore Files { get; }
+
+    public ImageImporter Images { get; }
+
+    public ScrapeSettings Settings => _settings.Value.Scraping;
+
+    /// <summary>TMDb providers and the MetaTube providers loaded so far (see <see cref="LoadProvidersAsync"/>).</summary>
+    public IReadOnlyList<IMetadataProvider> Providers => [.. _builtIn, .. _metaTubeProviders ?? []];
+
+    /// <summary>
+    /// All providers, asking the MetaTube server for its provider list once (again after <see cref="ResetProviders"/>).
+    /// A MetaTube server that is not set or not reachable just contributes nothing; the error is logged.
+    /// </summary>
+    public async Task<IReadOnlyList<IMetadataProvider>> LoadProvidersAsync(CancellationToken cancellationToken = default)
+    {
+        if (_metaTubeProviders == null && !string.IsNullOrWhiteSpace(Settings.MetaTubeUrl))
+        {
+            try
+            {
+                var names = await _metaTube.ListMovieProvidersAsync(cancellationToken);
+                var wanted = Settings.MetaTubeProviders;
+                _metaTubeProviders = names.Where(n => wanted.Count == 0 || wanted.Contains(n, StringComparer.OrdinalIgnoreCase))
+                    .Select(n => (IMetadataProvider)new MetaTubeProvider(_metaTube, n)).ToList();
+            }
+            catch (Exception e) when (e is HttpRequestException or InvalidOperationException or TaskCanceledException or System.Text.Json.JsonException)
+            {
+                Log.Warning("Scrape", $"MetaTube provider list unavailable: {e.Message}");
+            }
+        }
+        return Providers;
+    }
+
+    /// <summary>Forgets the MetaTube provider list, e.g. after the server setting changed.</summary>
+    public void ResetProviders() => _metaTubeProviders = null;
+
+    /// <summary>Names of the MetaTube server's movie providers (for settings).</summary>
+    public Task<IReadOnlyList<string>> ListMetaTubeProvidersAsync(CancellationToken cancellationToken = default) =>
+        _metaTube.ListMovieProvidersAsync(cancellationToken);
+
+    /// <summary>A provider by key: "TmdbMovie", "TmdbSeries", "MetaTube:&lt;name&gt;" (works before loading the list).</summary>
+    public IMetadataProvider? FindProvider(string key)
+    {
+        if (Providers.FirstOrDefault(p => p.Key == key) is { } known)
+            return known;
+        return key.StartsWith("MetaTube:", StringComparison.Ordinal) && key.Length > 9 ? new MetaTubeProvider(_metaTube, key[9..]) : null;
+    }
+
+    /// <summary>
+    /// Adds one work (a movie, a video, a set of pictures…). With <see cref="WorkShape.Auto"/> a single file becomes
+    /// one item carrying the metadata; several files go into a Collection that carries it, children named after
+    /// their files.
+    /// </summary>
+    public async Task<AddResult> AddWorkAsync(string libraryId, string? parentId, ScrapedMetadata metadata, IReadOnlyList<MediaFile> files,
+        WorkShape shape = WorkShape.Auto, IProgress<string>? progress = null, CancellationToken cancellationToken = default)
+    {
+        var rows = new List<(ItemRecord, string?)>();
+        ItemRecord root;
+        if (shape == WorkShape.Auto && files.Count == 1)
+        {
+            root = Apply(ItemRecord.New(libraryId, parentId, files[0].Kind, metadata.Title), metadata) with { SortOrder = -1 };
+            rows.Add((root, files[0].Sha256));
+        }
+        else
+        {
+            var kind = shape == WorkShape.Session ? ItemKind.Session : ItemKind.Collection;
+            root = Apply(ItemRecord.New(libraryId, parentId, kind, metadata.Title), metadata) with { SortOrder = -1 };
+            rows.Add((root, null));
+            var order = 0;
+            foreach (var file in files)
+                rows.Add((ItemRecord.New(libraryId, root.Id, file.Kind, Path.GetFileNameWithoutExtension(file.Name)) with { SortOrder = order++ }, file.Sha256));
+        }
+        var created = Store.CreateItems(rows);
+        var warnings = await DownloadImagesAsync(created[0].Id, metadata.ImageList, progress, cancellationToken);
+        return new AddResult(created[0], created, warnings);
+    }
+
+    /// <summary>
+    /// Adds episodes of a series: Collection (series) › Session (season, sort order = season number) › Video
+    /// (episode, sort order = episode number). A series or season added before (same TMDb or other provider id) is
+    /// reused, so later episodes join it. Pictures and music among the files go into the series itself.
+    /// </summary>
+    public async Task<AddResult> AddSeriesAsync(string libraryId, string? parentId, ScrapedMetadata series, IReadOnlyList<EpisodeFile> files,
+        IProgress<string>? progress = null, CancellationToken cancellationToken = default)
+    {
+        var warnings = new List<string>();
+        var created = new List<ItemRecord>();
+        var collection = FindExisting(libraryId, series.ProviderIdMap, ItemKind.Collection, null);
+        if (collection == null)
+        {
+            collection = Store.CreateItem(Apply(ItemRecord.New(libraryId, parentId, ItemKind.Collection, series.Title), series) with { SortOrder = -1 });
+            created.Add(collection);
+            warnings.AddRange(await DownloadImagesAsync(collection.Id, series.ImageList, progress, cancellationToken));
+        }
+
+        var existing = Store.ListItems(libraryId);
+        foreach (var group in files.Where(f => f.File.Kind == ItemKind.Video).GroupBy(f => f.Season).OrderBy(g => g.Key))
+        {
+            var seasonData = series.Seasons?.FirstOrDefault(s => s.Number == group.Key);
+            var session = existing.FirstOrDefault(i => i.ParentId == collection.Id && i.Kind == ItemKind.Session && i.SortOrder == group.Key);
+            if (session == null)
+            {
+                var meta = seasonData?.Metadata ?? new ScrapedMetadata("", SeasonName(group.Key));
+                session = Store.CreateItem(Apply(ItemRecord.New(libraryId, collection.Id, ItemKind.Session, string.IsNullOrWhiteSpace(meta.Title) ? SeasonName(group.Key) : meta.Title), meta)
+                    with { SortOrder = group.Key });
+                created.Add(session);
+                warnings.AddRange(await DownloadImagesAsync(session.Id, meta.ImageList, progress, cancellationToken));
+            }
+            foreach (var file in group.OrderBy(f => f.Episode))
+            {
+                var episode = seasonData?.Episodes.FirstOrDefault(e => e.Number == file.Episode)?.Metadata
+                              ?? new ScrapedMetadata("", $"第 {file.Episode} 集");
+                var name = string.IsNullOrWhiteSpace(episode.Title) ? $"第 {file.Episode} 集" : episode.Title;
+                var item = Store.CreateItems([(Apply(ItemRecord.New(libraryId, session.Id, ItemKind.Video, name), episode) with { SortOrder = file.Episode }, file.File.Sha256)])[0];
+                created.Add(item);
+                progress?.Report($"已添加 {name}");
+                warnings.AddRange(await DownloadImagesAsync(item.Id, episode.ImageList, progress, cancellationToken));
+            }
+        }
+        foreach (var other in files.Where(f => f.File.Kind != ItemKind.Video))
+            created.AddRange(Store.CreateItems([(ItemRecord.New(libraryId, collection.Id, other.File.Kind,
+                Path.GetFileNameWithoutExtension(other.File.Name)) with { SortOrder = -1 }, other.File.Sha256)]));
+        return new AddResult(collection, created, warnings);
+    }
+
+    /// <summary>Downloads the images and links them to the item (replacing those of the same type and ordinal).</summary>
+    public async Task<IReadOnlyList<string>> DownloadImagesAsync(string itemId, IReadOnlyList<ScrapedImage> images, IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var warnings = new List<string>();
+        foreach (var group in images.GroupBy(i => i.Type))
+        {
+            var ordinal = 0;
+            foreach (var image in group)
+            {
+                try
+                {
+                    progress?.Report($"下载图片 {image.Type}…");
+                    var sha256 = await Images.DownloadAsync(image.Url, cancellationToken);
+                    Store.SetImage(itemId, image.Type, ordinal++, sha256);
+                }
+                catch (Exception e) when (e is HttpRequestException or InvalidOperationException or InvalidDataException or IOException
+                                              or TaskCanceledException { CancellationToken.IsCancellationRequested: false })
+                {
+                    warnings.Add($"图片下载失败：{image.Url}（{e.Message}）");
+                    Log.Warning("Scrape", $"Image download failed for {image.Url}: {e.Message}");
+                }
+            }
+        }
+        return warnings;
+    }
+
+    /// <summary>The item with the scraped metadata's fields (name included); library, parent and order stay.</summary>
+    public static ItemRecord Apply(ItemRecord item, ScrapedMetadata m) => item with
+    {
+        Name = string.IsNullOrWhiteSpace(m.Title) ? item.Name : m.Title.Trim(),
+        Overview = m.Overview,
+        Year = m.Year ?? m.PremiereDate?.Year,
+        PremiereDate = m.PremiereDate is { } date ? new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero) : null,
+        OfficialRating = m.OfficialRating,
+        CommunityRating = m.CommunityRating,
+        Genres = m.GenreList,
+        Studios = m.StudioList,
+        People = m.PeopleList,
+        ProviderIds = m.ProviderIdMap,
+    };
+
+    /// <summary>The item's metadata as editable scraped metadata (no images).</summary>
+    public static ScrapedMetadata ToMetadata(ItemRecord item) => new(item.Id, item.Name, null, item.Overview, item.Year,
+        item.PremiereDate is { } p ? DateOnly.FromDateTime(p.UtcDateTime) : null, item.OfficialRating, item.CommunityRating,
+        item.Genres, item.Studios, item.People, item.ProviderIds);
+
+    public static string SeasonName(int season) => season == 0 ? "特别篇" : $"第 {season} 季";
+
+    private ItemRecord? FindExisting(string libraryId, IReadOnlyDictionary<string, string> providerIds, ItemKind kind, string? parentId)
+    {
+        foreach (var (provider, id) in providerIds)
+        {
+            var match = Store.FindByProviderId(provider, id)
+                .FirstOrDefault(i => i.LibraryId == libraryId && i.Kind == kind && (parentId == null || i.ParentId == parentId));
+            if (match != null)
+                return match;
+        }
+        return null;
+    }
+
+    private static HttpClient CreateHttp()
+    {
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("DoushaMediaCenter/1.0");
+        return http;
+    }
+}

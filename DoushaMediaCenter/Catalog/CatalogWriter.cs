@@ -177,9 +177,16 @@ public static class CatalogWriter
         return entries;
     }
 
-    /// <summary>Writes a new catalog.db at <paramref name="path"/> (replacing it); written to a temp file first.</summary>
-    public static void Write(string path, IReadOnlyList<CatalogEntry> entries, long version, DateTimeOffset generatedAt, string? mediaBaseUrl)
+    /// <summary>
+    /// Writes a new catalog.db at <paramref name="path"/> (replacing it); written to a temp file first. Items of
+    /// <paramref name="libraries"/> are written when playable (videos and audio with a finished transcode, images
+    /// whose picture is in the cache, containers holding any of those); finished videos used by no item go into
+    /// the library "未分类".
+    /// </summary>
+    public static void Write(string path, IReadOnlyList<CatalogEntry> entries, long version, DateTimeOffset generatedAt, string? mediaBaseUrl,
+        CatalogLibraries? libraries = null)
     {
+        libraries ??= CatalogLibraries.Empty;
         var temp = path + ".tmp";
         File.Delete(temp);
         var connectionString = new SqliteConnectionStringBuilder
@@ -201,13 +208,20 @@ public static class CatalogWriter
                 if (!string.IsNullOrWhiteSpace(mediaBaseUrl))
                     Run(connection, "INSERT INTO CatalogInfo (Key, Value) VALUES ('MediaBaseUrl', $u)", ("$u", mediaBaseUrl.Trim()));
 
-                var libraryId = StableId("library", DefaultLibraryName);
-                Run(connection, "INSERT INTO Library (Id, Name, Category, SortOrder) VALUES ($id, $name, 'Video', 0)",
-                    ("$id", libraryId), ("$name", DefaultLibraryName));
+                new LibraryWriter(connection, entries, libraries).Write();
 
-                var order = 0;
-                foreach (var entry in entries.OrderBy(e => e.Name, StringComparer.CurrentCulture))
-                    WriteItem(connection, libraryId, entry, order++);
+                var used = libraries.Files.Select(f => f.Sha256).ToHashSet();
+                var unclassified = entries.Where(e => !used.Contains(e.Sha256)).ToList();
+                if (unclassified.Count > 0)
+                {
+                    var libraryId = StableId("library", DefaultLibraryName);
+                    var libraryOrder = libraries.Libraries.Count == 0 ? 0 : libraries.Libraries.Max(l => l.SortOrder) + 1;
+                    Run(connection, "INSERT INTO Library (Id, Name, Category, SortOrder) VALUES ($id, $name, 'Video', $order)",
+                        ("$id", libraryId), ("$name", DefaultLibraryName), ("$order", libraryOrder));
+                    var order = 0;
+                    foreach (var entry in unclassified.OrderBy(e => e.Name, StringComparer.CurrentCulture))
+                        WriteItem(connection, libraryId, entry, order++);
+                }
                 transaction.Commit();
             }
             Run(connection, "VACUUM");
@@ -217,7 +231,6 @@ public static class CatalogWriter
 
     private static void WriteItem(SqliteConnection connection, string libraryId, CatalogEntry entry, int order)
     {
-        var m = entry.Manifest;
         var itemId = StableId("item", entry.Sha256);
         var created = entry.Created.ToUnixTimeMilliseconds();
         Run(connection,
@@ -225,6 +238,13 @@ public static class CatalogWriter
             "VALUES ($id, $library, NULL, 'Video', $name, $sort, $order, $created, $created)",
             ("$id", itemId), ("$library", libraryId), ("$name", entry.Name), ("$sort", entry.Name.ToLowerInvariant()),
             ("$order", order), ("$created", created));
+        WriteMedia(connection, itemId, entry);
+    }
+
+    /// <summary>Media, renditions, tracks and chapters of one playable item.</summary>
+    internal static void WriteMedia(SqliteConnection connection, string itemId, CatalogEntry entry)
+    {
+        var m = entry.Manifest;
         Run(connection, "INSERT INTO Media (ItemId, SourceSha256, Duration, StoragePrefix, BitrateKey) VALUES ($id, $sha, $duration, $prefix, $bitrate)",
             ("$id", itemId), ("$sha", entry.Sha256), ("$duration", m.DurationMs), ("$prefix", S3Storage.MediaPrefix(entry.Sha256)),
             ("$bitrate", m.BitrateKey));
@@ -281,7 +301,7 @@ public static class CatalogWriter
         _ => codec,
     };
 
-    private static void Run(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
+    internal static void Run(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
     {
         using var command = connection.CreateCommand();
         command.CommandText = sql;

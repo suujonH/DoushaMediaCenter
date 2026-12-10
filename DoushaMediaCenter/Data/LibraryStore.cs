@@ -374,7 +374,7 @@ public sealed class LibraryStore(ResourceDatabase database)
 
     /// <summary>JSON text, or NULL for an empty list or map.</summary>
     private static string? Json<T>(IReadOnlyCollection<T> values) =>
-        values.Count == 0 ? null : JsonSerializer.Serialize(values, JsonOptions);
+        values.Count == 0 ? null : JsonSerializer.Serialize<object>(values, JsonOptions);
 
     private static T? FromJson<T>(string? json) where T : class
     {

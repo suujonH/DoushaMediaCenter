@@ -1,0 +1,217 @@
+using System.Net;
+using System.Text.Json;
+using DoushaMediaCenter.Catalog;
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.MediaLibrary;
+using DoushaMediaCenter.Scraping;
+using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Transcode;
+using Microsoft.Data.Sqlite;
+using SkiaSharp;
+
+namespace DoushaMediaCenter.Tests;
+
+public sealed class LibraryTests : IDisposable
+{
+    private readonly TestDatabase _db = new();
+
+    public void Dispose() => _db.Dispose();
+
+    /// <summary>Serves a generated PNG of the size given in the URL (…/w/h) for every request.</summary>
+    private sealed class ImageHandler : HttpMessageHandler
+    {
+        public List<string> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request.RequestUri!.ToString());
+            if (request.RequestUri.AbsolutePath.Contains("missing"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            var parts = request.RequestUri.AbsolutePath.Trim('/').Split('/');
+            var bytes = Png(int.Parse(parts[^2]), int.Parse(parts[^1]), (byte)request.RequestUri.AbsolutePath.Length);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+        }
+    }
+
+    internal static byte[] Png(int width, int height, byte shade = 80)
+    {
+        using var bitmap = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque);
+        bitmap.Erase(new SKColor(shade, 120, 200));
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
+    private (LibraryService Service, ImageHandler Handler) Service()
+    {
+        var handler = new ImageHandler();
+        var settings = new JsonSettings<PipelineSettings>($"test-pipeline-{Guid.NewGuid():N}.json");
+        return (new LibraryService(_db.Database, settings, new HttpClient(handler)), handler);
+    }
+
+    private static ScrapedMetadata Series() => new("1396", "绝命毒师", "Breaking Bad", "化学老师…", 2008, new DateOnly(2008, 1, 20), "TV-MA", 8.9,
+        ["剧情"], ["AMC"], [new PersonInfo("Bryan Cranston", "Walter White", "Actor")], new Dictionary<string, string> { ["Tmdb"] = "1396" },
+        [new ScrapedImage(ImageType.Primary, "https://img.test/poster/600/900"), new ScrapedImage(ImageType.Backdrop, "https://img.test/missing/1/1")],
+        [
+            new ScrapedSeason(1, new ScrapedMetadata("3572", "第 1 季", Images: [new ScrapedImage(ImageType.Primary, "https://img.test/s1/400/600")]),
+            [
+                new ScrapedEpisode(1, 1, new ScrapedMetadata("62085", "试播集", Images: [new ScrapedImage(ImageType.Thumb, "https://img.test/e1/1920/1080")])),
+                new ScrapedEpisode(1, 2, new ScrapedMetadata("62086", "猫在袋子里")),
+            ]),
+        ]);
+
+    [Fact]
+    public void Store_creates_moves_and_reorders_items()
+    {
+        var store = new LibraryStore(_db.Database);
+        var movies = store.CreateLibrary("电影", LibraryCategory.Video);
+        var shows = store.CreateLibrary("剧集", LibraryCategory.Video);
+        Assert.Equal([movies.Id, shows.Id], store.ListLibraries().Select(l => l.Id));
+        store.ReorderLibraries([shows.Id, movies.Id]);
+        Assert.Equal([shows.Id, movies.Id], store.ListLibraries().Select(l => l.Id));
+
+        var box = store.CreateItem(ItemRecord.New(movies.Id, null, ItemKind.Collection, "合集") with { SortOrder = -1 });
+        var a = store.CreateItem(ItemRecord.New(movies.Id, box.Id, ItemKind.Video, "A") with { SortOrder = -1, Genres = ["动作"],
+            People = [new PersonInfo("Keanu", "Neo", "Actor")], ProviderIds = new Dictionary<string, string> { ["Tmdb"] = "603" } });
+        var b = store.CreateItem(ItemRecord.New(movies.Id, box.Id, ItemKind.Video, "B") with { SortOrder = -1 });
+        Assert.Equal([0, 1], store.ListChildren(movies.Id, box.Id).Select(i => i.SortOrder));
+
+        var loaded = store.GetItem(a.Id)!;
+        Assert.Equal("动作", Assert.Single(loaded.Genres));
+        Assert.Equal("Neo", Assert.Single(loaded.People).Role);
+        Assert.Equal(a.Id, Assert.Single(store.FindByProviderId("Tmdb", "603")).Id);
+
+        store.MoveItem(b.Id, movies.Id, box.Id, 0);
+        Assert.Equal(["B", "A"], store.ListChildren(movies.Id, box.Id).Select(i => i.Name));
+
+        // Moving the collection to another library takes its children along.
+        store.MoveItem(box.Id, shows.Id, null, 0);
+        Assert.All(store.ListItems(shows.Id), i => Assert.Equal(shows.Id, i.LibraryId));
+        Assert.Equal(3, store.ListItems(shows.Id).Count);
+        Assert.Throws<InvalidOperationException>(() => store.MoveItem(box.Id, shows.Id, a.Id, 0));
+
+        store.DeleteLibrary(shows.Id);
+        Assert.Null(store.GetItem(a.Id));
+    }
+
+    [Fact]
+    public async Task Series_is_saved_as_collection_seasons_and_episodes_with_images()
+    {
+        var (service, handler) = Service();
+        var library = service.Store.CreateLibrary("剧集", LibraryCategory.Video);
+        var e1 = new MediaFile(_db.AddVideo(), "Breaking.Bad.S01E01.mkv", "video/x-matroska");
+        var e2 = new MediaFile(_db.AddVideo(), "Breaking.Bad.S01E02.mkv", "video/x-matroska");
+
+        var result = await service.AddSeriesAsync(library.Id, null, Series(), [new EpisodeFile(e2, 1, 2), new EpisodeFile(e1, 1, 1)]);
+
+        Assert.Equal(ItemKind.Collection, result.Root.Kind);
+        Assert.Equal("绝命毒师", result.Root.Name);
+        Assert.Single(result.Warnings); // the missing backdrop
+        var season = Assert.Single(service.Store.ListChildren(library.Id, result.Root.Id));
+        Assert.Equal((ItemKind.Session, "第 1 季", 1), (season.Kind, season.Name, season.SortOrder));
+        var episodes = service.Store.ListChildren(library.Id, season.Id);
+        Assert.Equal(["试播集", "猫在袋子里"], episodes.Select(e => e.Name));
+        Assert.Equal(e1.Sha256, service.Store.GetSource(episodes[0].Id));
+
+        var poster = Assert.Single(service.Store.ListImages(result.Root.Id));
+        Assert.Equal(ImageType.Primary, poster.Type);
+        Assert.Equal((600, 900), new MediaInfoStore(_db.Database).GetImageSize(poster.Sha256));
+        Assert.Equal(ImageType.Thumb, Assert.Single(service.Store.ListImages(episodes[0].Id)).Type);
+
+        // Adding a later episode reuses the series and season.
+        var e3 = new MediaFile(_db.AddVideo(), "x.mkv", "video/x-matroska");
+        var again = await service.AddSeriesAsync(library.Id, null, Series(), [new EpisodeFile(e3, 1, 3)]);
+        Assert.Equal(result.Root.Id, again.Root.Id);
+        Assert.Equal(["试播集", "猫在袋子里", "第 3 集"], service.Store.ListChildren(library.Id, season.Id).Select(e => e.Name));
+        Assert.Contains(handler.Requests, r => r.Contains("poster"));
+    }
+
+    [Fact]
+    public async Task Work_with_several_files_becomes_a_collection()
+    {
+        var (service, _) = Service();
+        var library = service.Store.CreateLibrary("电影", LibraryCategory.Video);
+        var one = new MediaFile(_db.AddVideo(), "Part1.mkv", "video/x-matroska");
+        var two = new MediaFile(_db.AddVideo(), "Part2.mkv", "video/x-matroska");
+
+        var single = await service.AddWorkAsync(library.Id, null, new ScrapedMetadata("603", "黑客帝国", Year: 1999), [one]);
+        Assert.Equal((ItemKind.Video, "黑客帝国", 1999), (single.Root.Kind, single.Root.Name, single.Root.Year));
+
+        var multi = await service.AddWorkAsync(library.Id, null, new ScrapedMetadata("x", "上下集"), [one, two]);
+        Assert.Equal(ItemKind.Collection, multi.Root.Kind);
+        Assert.Equal(["Part1", "Part2"], service.Store.ListChildren(library.Id, multi.Root.Id).Select(i => i.Name));
+    }
+
+    private static TranscodeOutputRecord Output(string sha, string fileName) => new(sha, "job",
+        JsonSerializer.Serialize(new
+        {
+            jobId = "j", sourceSha256 = sha, durationMs = 60_000,
+            video = new[] { new { id = "720-h265", codec = "h265", width = 1280, height = 720, frameRate = 24.0, bitRate = 2_000_000L,
+                peakBitRate = 3_000_000L, key = $"media/{sha}/video/720-h265.mp4", playlistKey = $"media/{sha}/video/720-h265.m3u8", codecs = (string?)null, size = 1 } },
+            audio = Array.Empty<object>(), subtitles = Array.Empty<object>(), files = Array.Empty<object>(),
+        }, ProtocolJson.Options), DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000), fileName);
+
+    [Fact]
+    public async Task Catalog_contains_libraries_items_and_scaled_images()
+    {
+        var (service, _) = Service();
+        var library = service.Store.CreateLibrary("剧集", LibraryCategory.Video);
+        var e1 = new MediaFile(_db.AddVideo(), "e1.mkv", "video/x-matroska");
+        var e2 = new MediaFile(_db.AddVideo(), "e2.mkv", "video/x-matroska"); // not transcoded: left out
+        var loose = _db.AddVideo(); // transcoded, in no library: 未分类
+        var series = await service.AddSeriesAsync(library.Id, null, Series(), [new EpisodeFile(e1, 1, 1), new EpisodeFile(e2, 1, 2)]);
+
+        // A photo inside the season and an empty collection that must not be published.
+        var photoSha = service.Images.Import(Png(3000, 2000), imported: true, "p.png");
+        var season = service.Store.ListChildren(library.Id, series.Root.Id)[0];
+        service.Store.CreateItems([(ItemRecord.New(library.Id, season.Id, ItemKind.Image, "剧照") with { SortOrder = -1 }, photoSha)]);
+        service.Store.CreateItem(ItemRecord.New(library.Id, null, ItemKind.Collection, "空合集") with { SortOrder = -1 });
+
+        var entries = CatalogWriter.EntriesFrom([Output(e1.Sha256, "e1.mkv"), Output(loose, "Loose.mkv")], _ => []);
+        var path = Path.Combine(_db.Directory, "catalog.db");
+        var publisher = new CatalogPublisher(_db.Database, new JsonSettings<PipelineSettings>($"test-pipeline-{Guid.NewGuid():N}.json"));
+        CatalogWriter.Write(path, entries, 1, DateTimeOffset.UtcNow, null, publisher.LoadLibraries());
+        // Twice: ids must not change between publishes.
+        var path2 = Path.Combine(_db.Directory, "catalog2.db");
+        CatalogWriter.Write(path2, entries, 2, DateTimeOffset.UtcNow, null, publisher.LoadLibraries());
+
+        using var c = new SqliteConnection($"Data Source={path};Mode=ReadOnly;Pooling=False");
+        c.Open();
+        Assert.Equal("剧集,未分类", Scalar(c, "SELECT group_concat(Name, ',') FROM (SELECT Name FROM Library ORDER BY SortOrder)"));
+        Assert.Equal("Collection:绝命毒师,Image:剧照,Session:第 1 季,Video:试播集",
+            Scalar(c, $"SELECT group_concat(Kind || ':' || Name, ',') FROM (SELECT * FROM Item WHERE LibraryId = '{library.Id}' ORDER BY Kind)"));
+        Assert.Equal(series.Root.Id, Scalar(c, "SELECT Id FROM Item WHERE Kind = 'Collection'"));
+        Assert.Equal("[\"剧情\"]", Scalar(c, "SELECT Genres FROM Item WHERE Kind = 'Collection'"));
+        Assert.Contains("\"name\":\"Bryan Cranston\"", (string)Scalar(c, "SELECT People FROM Item WHERE Kind = 'Collection'")!);
+        Assert.Equal(e1.Sha256, Scalar(c, "SELECT m.SourceSha256 FROM Media m JOIN Item i ON i.Id = m.ItemId WHERE i.Name = '试播集'"));
+        Assert.Equal("Loose", Scalar(c, "SELECT i.Name FROM Item i JOIN Library l ON l.Id = i.LibraryId WHERE l.Name = '未分类'"));
+
+        // Episode still 1920×1080 → 1280×720 JPEG; poster 600×900 kept as is; photo 3000×2000 → 2560 wide.
+        Assert.Equal("image/jpeg|1280|720", Scalar(c, "SELECT Mime || '|' || Width || '|' || Height FROM Image g JOIN ItemImage ii ON ii.ImageId = g.Id WHERE ii.Type = 'Thumb'"));
+        Assert.Equal("image/png|600|900", Scalar(c, "SELECT Mime || '|' || Width || '|' || Height FROM Image g JOIN ItemImage ii ON ii.ImageId = g.Id JOIN Item i ON i.Id = ii.ItemId WHERE i.Kind = 'Collection'"));
+        Assert.Equal(2560L, Scalar(c, "SELECT g.Width FROM Image g JOIN ItemImage ii ON ii.ImageId = g.Id JOIN Item i ON i.Id = ii.ItemId WHERE i.Kind = 'Image'"));
+        Assert.Null(Scalar(c, "PRAGMA foreign_key_check"));
+
+        using var c2 = new SqliteConnection($"Data Source={path2};Mode=ReadOnly;Pooling=False");
+        c2.Open();
+        Assert.Equal(Scalar(c, "SELECT group_concat(Id) FROM (SELECT Id FROM Item ORDER BY Id)"), Scalar(c2, "SELECT group_concat(Id) FROM (SELECT Id FROM Item ORDER BY Id)"));
+        Assert.Equal(Scalar(c, "SELECT group_concat(Id) FROM (SELECT Id FROM Image ORDER BY Id)"), Scalar(c2, "SELECT group_concat(Id) FROM (SELECT Id FROM Image ORDER BY Id)"));
+    }
+
+    [Fact]
+    public void Scaler_keeps_small_images_and_shrinks_large_ones()
+    {
+        var small = Png(100, 50);
+        Assert.Same(small, ImageScaler.Scale(small, 1280)!.Data);
+        var large = ImageScaler.Scale(Png(4000, 1000), 1280)!;
+        Assert.Equal(("image/jpeg", 1280, 320), (large.Mime, large.Width, large.Height));
+        Assert.Null(ImageScaler.Scale([1, 2, 3], 1280));
+    }
+
+    private static object? Scalar(SqliteConnection c, string sql)
+    {
+        using var command = c.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar();
+    }
+}
