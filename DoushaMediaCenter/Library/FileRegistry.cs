@@ -11,8 +11,8 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
         new(new FileStore(database), new MediaInfoStore(database));
 
     /// <summary>
-    /// Queues metadata work per file. A File row with the same size and last-write time supplies the hash without
-    /// rehashing; a file whose hash and streams are both known gets no task at all.
+    /// Queues metadata work per file. A recorded file with the same size and last-write time (wherever it was)
+    /// supplies the hash without rehashing; if its info is recorded too, the file gets no task at all.
     /// </summary>
     public async Task RegisterAllAsync(IEnumerable<string> paths)
     {
@@ -26,13 +26,18 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
                 if (!info.Exists)
                     continue;
                 var cached = await Task.Run(() => _stores.Files.FindHash(info.Length, new DateTimeOffset(info.LastWriteTimeUtc)));
-                if (cached != null && await Task.Run(() => _stores.MediaInfo.Has(cached)))
-                {
-                    Log.Debug("Files", $"Already recorded, skipped: {path}");
-                    continue;
-                }
                 if (cached != null)
+                {
+                    // Same content wherever it is now (only size and last-write time are compared); dropped
+                    // again by the user, so it counts as added even if it was only a derived file before.
+                    await Task.Run(() => _stores.Files.MarkImported(cached));
+                    if (await Task.Run(() => _stores.MediaInfo.Has(cached)))
+                    {
+                        Log.Debug("Files", $"Already recorded, skipped: {path}");
+                        continue;
+                    }
                     Log.Debug("Files", $"Hash taken from cache: {path}");
+                }
                 tasks.Enqueue(new MetadataGroup(path, cached, _stores));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)

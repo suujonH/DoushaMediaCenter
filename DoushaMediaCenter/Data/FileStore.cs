@@ -1,27 +1,57 @@
 namespace DoushaMediaCenter.Data;
 
-/// <summary>A file identified by its content hash.</summary>
-public sealed record FileRecord(string Sha256, long Size, DateTimeOffset LastModified);
+/// <summary>How a derived file was made from its parent. A captured frame is an upload.</summary>
+public enum DerivationKind
+{
+    /// <summary>Taken out of the parent as is, e.g. embedded cover art.</summary>
+    Extract,
+    /// <summary>Supplied by the user, e.g. a chosen cover or a captured frame.</summary>
+    Upload,
+    /// <summary>The same image at another size or format.</summary>
+    Transcode,
+    /// <summary>The same video or audio encoded again.</summary>
+    Encode,
+}
 
-/// <summary>Rows of the File table.</summary>
+/// <summary>A file's content, identified by its hash. Where it lives is not recorded here (tasks track paths).</summary>
+public sealed record FileRecord(string Sha256, long Size, DateTimeOffset LastModified, string Mime);
+
+/// <summary>
+/// Rows of File and FileDerivation. Deleting a file removes its info rows and its parent/child links; derived files
+/// left without a parent are not deleted but listed by the OrphanFile view for the user to clean up.
+/// </summary>
 public sealed class FileStore(ResourceDatabase database)
 {
-    public void Upsert(FileRecord file)
+    /// <param name="imported">True for a file the user added; never cleared once set.</param>
+    public void Upsert(FileRecord file, bool imported)
     {
         using var connection = database.Open();
         using var command = connection.CreateCommand();
         command.CommandText =
-            "INSERT INTO File (Sha256, Size, LastModified) VALUES ($sha256, $size, $lastModified) " +
-            "ON CONFLICT (Sha256) DO UPDATE SET Size = excluded.Size, LastModified = excluded.LastModified";
+            "INSERT INTO File (Sha256, Size, LastModified, Mime, Imported) VALUES ($sha256, $size, $lastModified, $mime, $imported) " +
+            "ON CONFLICT (Sha256) DO UPDATE SET Size = excluded.Size, LastModified = excluded.LastModified, " +
+            "Mime = excluded.Mime, Imported = max(Imported, excluded.Imported)";
         command.Parameters.AddWithValue("$sha256", file.Sha256);
         command.Parameters.AddWithValue("$size", file.Size);
         command.Parameters.AddWithValue("$lastModified", file.LastModified.ToUnixTimeMilliseconds());
+        command.Parameters.AddWithValue("$mime", file.Mime);
+        command.Parameters.AddWithValue("$imported", imported ? 1 : 0);
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>Marks an already recorded file as added by the user.</summary>
+    public void MarkImported(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE File SET Imported = 1 WHERE Sha256 = $sha256";
+        command.Parameters.AddWithValue("$sha256", sha256);
         command.ExecuteNonQuery();
     }
 
     /// <summary>
     /// The hash of the only recorded file with this size and last-write time (ms), letting an unchanged file skip
-    /// hashing. Null if none or several match.
+    /// hashing wherever it now lives. Null if none or several match.
     /// </summary>
     public string? FindHash(long size, DateTimeOffset lastModified)
     {
@@ -35,15 +65,26 @@ public sealed class FileStore(ResourceDatabase database)
         return hash != null && !reader.Read() ? hash : null;
     }
 
-    public FileRecord? Find(string sha256)
+    /// <summary>Records that <paramref name="child"/> was made from <paramref name="parent"/>.</summary>
+    public void AddDerivation(string parent, string child, DerivationKind kind)
     {
         using var connection = database.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT Sha256, Size, LastModified FROM File WHERE Sha256 = $sha256";
-        command.Parameters.AddWithValue("$sha256", sha256);
-        using var reader = command.ExecuteReader();
-        return reader.Read()
-            ? new FileRecord(reader.GetString(0), reader.GetInt64(1), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2)))
-            : null;
+        command.CommandText = "INSERT OR IGNORE INTO FileDerivation (Parent, Child, Kind) VALUES ($parent, $child, $kind)";
+        command.Parameters.AddWithValue("$parent", parent);
+        command.Parameters.AddWithValue("$child", child);
+        command.Parameters.AddWithValue("$kind", kind.ToString());
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>Removes the links to children of one kind (before making them again); the files themselves stay.</summary>
+    public void RemoveDerivations(string parent, DerivationKind kind)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM FileDerivation WHERE Parent = $parent AND Kind = $kind";
+        command.Parameters.AddWithValue("$parent", parent);
+        command.Parameters.AddWithValue("$kind", kind.ToString());
+        command.ExecuteNonQuery();
     }
 }

@@ -7,26 +7,50 @@ namespace DoushaMediaCenter.Library;
 /// <param name="StreamIndex">Index in the file, for ffprobe/ffmpeg stream selection; not stored.</param>
 public sealed record VideoStreamInfo(
     int StreamIndex, string? Codec, string? Profile, string? PixelFormat, int? Width, int? Height, int? FrameRateNum,
-    int? FrameRateDen, long? BitRate, int? Rotation, string? Language, string? Title, bool? IsVariableFrameRate = null);
+    int? FrameRateDen, long? BitRate, int? Rotation, string? Language, IReadOnlyDictionary<string, string>? Tags, bool? IsVariableFrameRate = null);
 
 /// <param name="TrackIndex">0-based among the file's audio streams (ffmpeg's a:N).</param>
 public sealed record AudioStreamInfo(
     int StreamIndex, int TrackIndex, string? Codec, string? Profile, int? SampleRate, int? Channels,
-    string? ChannelLayout, long? BitRate, bool IsDefault, string? Language, string? Title);
+    string? ChannelLayout, long? BitRate, bool IsDefault, string? Language, IReadOnlyDictionary<string, string>? Tags, long? Duration = null);
 
-/// <summary>A still picture stored as a stream, e.g. cover art.</summary>
+/// <param name="TrackIndex">0-based among the file's subtitle streams (ffmpeg's s:N).</param>
+/// <param name="Format">Subtitle format name (SRT, ASS, PGS…).</param>
+/// <param name="Fonts">File names of the fonts attached to the file; set on styled (ASS/SSA) tracks only.</param>
+public sealed record SubtitleStreamInfo(
+    int StreamIndex, int TrackIndex, string? Format, bool IsDefault, bool IsForced, bool IsHearingImpaired,
+    string? Language, IReadOnlyList<string>? Fonts, IReadOnlyDictionary<string, string>? Tags);
+
+/// <param name="Start">Start time in ms; a chapter ends where the next starts.</param>
+public sealed record ChapterInfo(int ChapterIndex, long Start, IReadOnlyDictionary<string, string>? Tags);
+
+/// <summary>A picture stored as a stream (e.g. cover art); extracted to its own file, not recorded as a stream.</summary>
 public sealed record CoverInfo(int StreamIndex, int CoverIndex, string? Codec, int? Width, int? Height, string? Title);
 
-/// <param name="Video">The main video stream (the default one, else the first), or null for audio-only files.</param>
+/// <summary>
+/// An image file, in tool-neutral terms. <paramref name="Format"/> is the image format name (JPEG, PNG…);
+/// <paramref name="Orientation"/> is the EXIF value 1–8; FrameCount is above 1 for animations.
+/// </summary>
+public sealed record ImageFileInfo(
+    int StreamIndex, string? Format, int? Width, int? Height, int? BitDepth, bool? HasAlpha, int? FrameCount = null,
+    int? Orientation = null, string? ColorSpace = null, IReadOnlyDictionary<string, string>? Tags = null);
+
+/// <summary>Bit rate and time span (ms) of one stream, measured from its packets.</summary>
+public sealed record StreamMeasure(long BitRate, long Duration);
+
+/// <summary>Result of reading all packets: measures per stream index, and frame timing of the video stream.</summary>
+public sealed record PacketAnalysis(IReadOnlyDictionary<int, StreamMeasure> Streams, bool? IsVariableFrameRate);
+
+/// <param name="Video">The main video stream: the first one that is not a picture; null for audio-only files.</param>
+/// <param name="DataStreams">Codecs of non-media data streams (timecode, telemetry…); recorded, not processed.</param>
+/// <param name="Image">Set instead of Video when the file is an image.</param>
 /// <param name="Container">ffprobe's demuxer name, e.g. "matroska,webm".</param>
 /// <param name="Duration">Container duration in seconds, if known.</param>
-/// <param name="BitRate">Overall bit rate of the file, if known.</param>
-/// <summary>Result of reading all packets of a stream.</summary>
-public sealed record StreamAnalysis(long BitRate, bool IsVariableFrameRate);
-
 public sealed record MediaProbeResult(
     VideoStreamInfo? Video, IReadOnlyList<AudioStreamInfo> Audio, IReadOnlyList<CoverInfo> Covers,
-    string? Container, double? Duration, long? BitRate);
+    string? Container, double? Duration, ImageFileInfo? Image = null,
+    IReadOnlyList<SubtitleStreamInfo>? Subtitles = null, IReadOnlyList<string>? DataStreams = null,
+    IReadOnlyList<ChapterInfo>? Chapters = null);
 
 /// <summary>Reads stream information with ffprobe (next to the executable, else on PATH).</summary>
 public static class Ffprobe
@@ -38,7 +62,7 @@ public static class Ffprobe
     {
         var start = new ProcessStartInfo(Locate())
         {
-            ArgumentList = { "-v", "error", "-print_format", "json", "-show_streams", "-show_format", path },
+            ArgumentList = { "-v", "error", "-print_format", "json", "-show_streams", "-show_format", "-show_chapters", path },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
@@ -60,7 +84,13 @@ public static class Ffprobe
                 Logging.Log.Debug("Probe", $"ffprobe {path}: {(await error).Trim()}");
                 return null;
             }
-            return Parse(await output);
+            // Files with nothing to record (e.g. an ffmetadata text file, which ffprobe reads as chapters only)
+            // are not media.
+            var result = Parse(await output);
+            return result.Video == null && result.Audio.Count == 0 && result.Image == null && result.Covers.Count == 0 &&
+                   (result.Subtitles?.Count ?? 0) == 0
+                ? null
+                : result;
         }
         catch (OperationCanceledException)
         {
@@ -70,22 +100,52 @@ public static class Ffprobe
         }
     }
 
-    private static string Locate()
+    /// <summary>Number of frames (packets) of one stream; reads the whole file, meant for images.</summary>
+    public static async Task<int> CountFramesAsync(string path, int streamIndex, CancellationToken cancellationToken)
     {
-        var local = Path.Combine(AppContext.BaseDirectory, "ffprobe.exe");
+        var start = new ProcessStartInfo(Locate())
+        {
+            ArgumentList =
+            {
+                "-v", "error", "-select_streams", streamIndex.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", path,
+            },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
+        var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        var output = await process.StandardOutput.ReadToEndAsync(cancellationToken);
+        await process.WaitForExitAsync(cancellationToken);
+        if (process.ExitCode != 0 || !int.TryParse(output.Trim().TrimEnd(','), out var count))
+            throw new InvalidOperationException($"ffprobe could not count frames: {(await error).Trim()}");
+        return count;
+    }
+
+    private static string Locate() => LocateTool("ffprobe.exe");
+
+    /// <summary>A tool next to the executable (copied from lib/), else on PATH.</summary>
+    internal static string LocateTool(string exe)
+    {
+        var local = Path.Combine(AppContext.BaseDirectory, exe);
         if (File.Exists(local))
             return local;
         var onPath = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
-            .Select(dir => Path.Combine(dir.Trim(), "ffprobe.exe"))
+            .Select(dir => Path.Combine(dir.Trim(), exe))
             .FirstOrDefault(File.Exists);
-        return onPath ?? throw new FileNotFoundException("ffprobe.exe not found: put it in lib/ or on PATH");
+        return onPath ?? throw new FileNotFoundException($"{exe} not found: put it in lib/ or on PATH");
     }
 
     private static MediaProbeResult Parse(string json)
     {
         var video = new List<(VideoStreamInfo Info, bool IsDefault)>();
-        var audio = new List<AudioStreamInfo>();
+        IReadOnlyList<AudioStreamInfo> audio = new List<AudioStreamInfo>();
         var covers = new List<CoverInfo>();
+        var subtitles = new List<SubtitleStreamInfo>();
+        var fonts = new List<string>();
+        var data = new List<string>();
         using var doc = JsonDocument.Parse(json);
         var format = doc.RootElement.TryGetProperty("format", out var f) ? f : default;
         var duration = Str(format, "duration") is { } d ? ParseSeconds(d) : null;
@@ -100,8 +160,9 @@ public static class Ffprobe
             // "und" (undetermined, MP4's default) means the same as no tag.
             var language = Str(tags, "language") is { } lang && lang != "und" ? lang : null;
             var title = Str(tags, "title");
-            // Matroska files usually carry the bitrate only as a statistics tag.
-            var bitRate = Long(s, "bit_rate") ?? Long(tags, "BPS");
+            var streamTags = Tags(tags);
+            // Bit rates are measured from packets (AnalyzePacketsAsync), not taken from what the file declares.
+            long? bitRate = null;
             var isDefault = Flag(s, "default");
             switch (Str(s, "codec_type"))
             {
@@ -113,33 +174,127 @@ public static class Ffprobe
                 case "video":
                     var (num, den) = Rate(Str(s, "avg_frame_rate")) ?? Rate(Str(s, "r_frame_rate")) ?? (null, null);
                     video.Add((new VideoStreamInfo(index, Str(s, "codec_name"), Str(s, "profile"), Str(s, "pix_fmt"),
-                        Int(s, "width"), Int(s, "height"), num, den, bitRate, Rotation(s, tags), language, title), isDefault));
+                        Int(s, "width"), Int(s, "height"), num, den, bitRate, Rotation(s, tags), language, streamTags), isDefault));
+                    break;
+                case "subtitle":
+                    subtitles.Add(new SubtitleStreamInfo(index, subtitles.Count, SubtitleFormat(Str(s, "codec_name")), isDefault,
+                        Flag(s, "forced"), Flag(s, "hearing_impaired"), language, null, streamTags));
+                    break;
+                case "attachment" when IsFont(Str(tags, "mimetype"), Str(tags, "filename")):
+                    fonts.Add(Str(tags, "filename")!);
+                    break;
+                case "data":
+                    data.Add(Str(s, "codec_name") ?? Str(s, "codec_tag_string") ?? "unknown");
                     break;
                 case "audio":
-                    audio.Add(new AudioStreamInfo(index, audio.Count, Str(s, "codec_name"), Str(s, "profile"),
-                        Int(s, "sample_rate"), Int(s, "channels"), Str(s, "channel_layout"), bitRate, isDefault, language, title));
+                    ((List<AudioStreamInfo>)audio).Add(new AudioStreamInfo(index, audio.Count, Str(s, "codec_name"), Str(s, "profile"),
+                        Int(s, "sample_rate"), Int(s, "channels"), Str(s, "channel_layout"), bitRate, isDefault, language, streamTags));
                     break;
             }
         }
-        // One video stream per file is recorded: the default one, else the first.
-        var main = video.FirstOrDefault(v => v.IsDefault).Info ?? video.FirstOrDefault().Info;
-        return new MediaProbeResult(main, audio, covers, Str(format, "format_name"), duration, Long(format, "bit_rate"));
+        // One video stream per file is recorded: the first that is not a picture (ffmpeg's V:0). The default flag
+        // is not used: Matroska and MP4 often set it on every track.
+        var main = video.FirstOrDefault().Info;
+        var subs = subtitles.Select(st => st.Format is "ASS" or "SSA" && fonts.Count > 0 ? st with { Fonts = fonts } : st).ToList();
+        var container = Str(format, "format_name");
+        var chapters = doc.RootElement.TryGetProperty("chapters", out var cl) && cl.ValueKind == JsonValueKind.Array
+            ? cl.EnumerateArray()
+                .Select(ch => ParseSeconds(Str(ch, "start_time") ?? "") is { } s ? (Start: (long)Math.Round(s * 1000), Element: ch) : default)
+                .Where(ch => ch.Element.ValueKind == JsonValueKind.Object)
+                .OrderBy(ch => ch.Start)
+                .Select((ch, i) => new ChapterInfo(i, ch.Start, Tags(ch.Element.TryGetProperty("tags", out var tg) ? tg : default)))
+                .ToList()
+            : [];
+        // File-level tags (title, artist, album…) belong to the file's main row: the video, the image, or each
+        // track of an audio-only file. Stream tags win over file tags with the same key.
+        var fileTags = Tags(format.ValueKind == JsonValueKind.Object && format.TryGetProperty("tags", out var ft) ? ft : default);
+        // Image demuxers: image2 (by extension), *_pipe (by content, e.g. png_pipe), gif.
+        var isImageFormat = container is "image2" or "gif" || container?.EndsWith("_pipe", StringComparison.Ordinal) == true;
+        if (isImageFormat && main != null && video.Count == 1 && audio.Count == 0)
+        {
+            var image = new ImageFileInfo(main.StreamIndex, ImageFormat(main.Codec), main.Width, main.Height,
+                BitDepth(main.PixelFormat), HasAlpha(main.PixelFormat), Orientation: Orientation(main.Rotation),
+                Tags: Merge(fileTags, main.Tags));
+            return new MediaProbeResult(null, [], covers, container, duration, image, subs, data, chapters);
+        }
+        if (main != null)
+            main = main with { Tags = Merge(fileTags, main.Tags) };
+        else
+            audio = audio.Select(a => a with { Tags = Merge(fileTags, a.Tags) }).ToList();
+        return new MediaProbeResult(main, audio, covers, container, duration, null, subs, data, chapters);
+    }
+
+    /// <summary>Format name independent of ffmpeg's codec naming.</summary>
+    private static string? SubtitleFormat(string? codec) => codec switch
+    {
+        null => null,
+        "subrip" => "SRT",
+        "ass" => "ASS",
+        "ssa" => "SSA",
+        "webvtt" => "WebVTT",
+        "mov_text" => "TX3G",
+        "hdmv_pgs_subtitle" => "PGS",
+        "dvd_subtitle" => "VobSub",
+        "dvb_subtitle" => "DVB",
+        "dvb_teletext" => "Teletext",
+        "eia_608" => "CEA-608",
+        "microdvd" => "MicroDVD",
+        "text" => "Text",
+        _ => codec.ToUpperInvariant(),
+    };
+
+    private static bool IsFont(string? mime, string? fileName) =>
+        fileName != null && (mime is { } m && (m.Contains("font") || m.Contains("truetype") || m.Contains("opentype")) ||
+                             Path.GetExtension(fileName).ToLowerInvariant() is ".ttf" or ".otf" or ".ttc" or ".woff" or ".woff2");
+
+    /// <summary>Technical or muxer-written entries that are not descriptive tags.</summary>
+    private static readonly HashSet<string> NotTags =
+    [
+        "language", "rotate", "bps", "duration", "number_of_frames", "number_of_bytes", "handler_name", "vendor_id",
+        "encoder", "major_brand", "minor_version", "compatible_brands", "filename", "mimetype",
+    ];
+
+    /// <summary>Descriptive tags with lower-case keys; null when there are none.</summary>
+    private static Dictionary<string, string>? Tags(JsonElement tags)
+    {
+        if (tags.ValueKind != JsonValueKind.Object)
+            return null;
+        var result = new Dictionary<string, string>();
+        foreach (var tag in tags.EnumerateObject())
+        {
+            var key = tag.Name.ToLowerInvariant();
+            if (NotTags.Contains(key) || key.StartsWith("_statistics", StringComparison.Ordinal) ||
+                tag.Value.ValueKind != JsonValueKind.String || tag.Value.GetString() is not { Length: > 0 } value)
+                continue;
+            result.TryAdd(key, value);
+        }
+        return result.Count > 0 ? result : null;
+    }
+
+    private static IReadOnlyDictionary<string, string>? Merge(
+        IReadOnlyDictionary<string, string>? file, IReadOnlyDictionary<string, string>? stream)
+    {
+        if (file == null || stream == null)
+            return stream ?? file;
+        var merged = new Dictionary<string, string>(file);
+        foreach (var (key, value) in stream)
+            merged[key] = value;
+        return merged;
     }
 
     /// <summary>
-    /// Reads every packet of one stream: average bit rate = total size × 8 / time span, and (when
-    /// <paramref name="checkFrameRate"/>) whether frame timing varies. Reads the whole file, so it is slow on large
+    /// Reads every packet of the given streams in one pass over the file: each stream's average bit rate (total
+    /// size × 8 / its time span), and for <paramref name="videoIndex"/> whether frame timing varies. Slow on large
     /// files; <paramref name="onProgress"/> gets 0..1 when <paramref name="duration"/> is known.
     /// </summary>
-    public static async Task<StreamAnalysis> AnalyzeStreamAsync(string path, int streamIndex, bool checkFrameRate,
-        double? duration, Action<double?> onProgress, CancellationToken cancellationToken)
+    public static async Task<PacketAnalysis> AnalyzePacketsAsync(string path, IReadOnlyCollection<int> streams,
+        int? videoIndex, double? duration, Action<double?> onProgress, CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo(Locate())
         {
             ArgumentList =
             {
-                "-v", "error", "-select_streams", streamIndex.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                "-show_entries", "packet=pts,pts_time,duration_time,size", "-of", "compact=p=0", path,
+                "-v", "error", "-show_entries", "packet=stream_index,pts,pts_time,duration_time,size", "-of", "compact=p=0", path,
             },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -149,13 +304,15 @@ public static class Ffprobe
         };
         using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
-        long bytes = 0;
-        double? first = null, end = null;
+        var stats = streams.ToDictionary(s => s, _ => new PacketStats());
         var ticks = new List<long>();
+        double? origin = null;
         try
         {
             while (await process.StandardOutput.ReadLineAsync(cancellationToken) is { } line)
             {
+                int? index = null;
+                long? size = null, tick = null;
                 double? pts = null, length = null;
                 foreach (var field in line.Split('|'))
                 {
@@ -165,18 +322,25 @@ public static class Ffprobe
                     var value = field[(eq + 1)..];
                     switch (field[..eq])
                     {
-                        case "size" when long.TryParse(value, out var size): bytes += size; break;
-                        case "pts" when checkFrameRate && long.TryParse(value, out var tick): ticks.Add(tick); break;
+                        case "stream_index" when int.TryParse(value, out var i): index = i; break;
+                        case "size" when long.TryParse(value, out var n): size = n; break;
+                        case "pts" when long.TryParse(value, out var t): tick = t; break;
                         case "pts_time": pts = ParseSeconds(value); break;
                         case "duration_time": length = ParseSeconds(value); break;
                     }
                 }
+                if (index is not { } stream || !stats.TryGetValue(stream, out var stat))
+                    continue;
+                stat.Bytes += size ?? 0;
+                if (stream == videoIndex && tick is { } v)
+                    ticks.Add(v);
                 if (pts is not { } p)
                     continue;
-                first = first is { } f ? Math.Min(f, p) : p;
-                end = Math.Max(end ?? p, p + (length ?? 0));
+                stat.First = stat.First is { } f ? Math.Min(f, p) : p;
+                stat.End = Math.Max(stat.End ?? p, p + (length ?? 0));
+                origin ??= p;
                 if (duration is > 0)
-                    onProgress(Math.Clamp((p - first.Value) / duration.Value, 0, 1));
+                    onProgress(Math.Clamp((p - origin.Value) / duration.Value, 0, 1));
             }
             await process.WaitForExitAsync(cancellationToken);
         }
@@ -188,11 +352,22 @@ public static class Ffprobe
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"ffprobe failed: {(await error).Trim()}");
 
-        // Packet timestamps give the stream's own span; fall back to the container duration.
-        var span = first is { } a && end is { } b && b > a ? b - a : duration ?? 0;
-        if (bytes == 0 || span <= 0)
-            throw new InvalidOperationException("No packets or duration to measure the bit rate from");
-        return new StreamAnalysis((long)Math.Round(bytes * 8 / span), checkFrameRate && IsVariable(ticks));
+        var measures = new Dictionary<int, StreamMeasure>();
+        foreach (var (stream, stat) in stats)
+        {
+            // Packet timestamps give the stream's own span; fall back to the container duration.
+            var span = stat.First is { } a && stat.End is { } b && b > a ? b - a : duration ?? 0;
+            if (stat.Bytes == 0 || span <= 0)
+                throw new InvalidOperationException($"Stream {stream}: no packets or duration to measure the bit rate from");
+            measures[stream] = new StreamMeasure((long)Math.Round(stat.Bytes * 8 / span), (long)Math.Round(span * 1000));
+        }
+        return new PacketAnalysis(measures, videoIndex != null ? IsVariable(ticks) : null);
+    }
+
+    private sealed class PacketStats
+    {
+        public long Bytes;
+        public double? First, End;
     }
 
     /// <summary>
@@ -230,6 +405,50 @@ public static class Ffprobe
     }
 
     /// <summary>Clockwise degrees; ffprobe reports the display-matrix rotation counter-clockwise.</summary>
+    /// <summary>Format name independent of ffmpeg's codec naming.</summary>
+    private static string? ImageFormat(string? codec) => codec switch
+    {
+        null => null,
+        "mjpeg" or "jpegls" => "JPEG",
+        "png" or "apng" => "PNG",
+        "webp" => "WebP",
+        "gif" => "GIF",
+        "bmp" => "BMP",
+        "tiff" => "TIFF",
+        "av1" => "AVIF",
+        "hevc" => "HEIF",
+        "jpegxl" => "JPEG XL",
+        _ => codec.ToUpperInvariant(),
+    };
+
+    /// <summary>Bits per channel, from ffmpeg's pixel format name.</summary>
+    private static int? BitDepth(string? pixelFormat) => pixelFormat switch
+    {
+        null => null,
+        "monob" or "monow" => 1,
+        _ when pixelFormat.Contains("16") || pixelFormat.Contains("48") || pixelFormat.Contains("64") => 16,
+        _ when pixelFormat.Contains("12") => 12,
+        _ when pixelFormat.Contains("10") => 10,
+        _ => 8,
+    };
+
+    private static bool? HasAlpha(string? pixelFormat) => pixelFormat switch
+    {
+        null => null,
+        _ => pixelFormat.StartsWith("ya", StringComparison.Ordinal) || pixelFormat.StartsWith("yuva", StringComparison.Ordinal) ||
+             pixelFormat.StartsWith("gbrap", StringComparison.Ordinal) ||
+             pixelFormat.Contains("rgba") || pixelFormat.Contains("bgra") || pixelFormat.Contains("argb") || pixelFormat.Contains("abgr"),
+    };
+
+    /// <summary>EXIF orientation for a clockwise rotation; null when there is none (EXIF absent or 1).</summary>
+    private static int? Orientation(int? rotation) => rotation switch
+    {
+        90 => 6,
+        180 => 3,
+        270 => 8,
+        _ => null,
+    };
+
     private static int? Rotation(JsonElement stream, JsonElement tags)
     {
         if (stream.TryGetProperty("side_data_list", out var list) && list.ValueKind == JsonValueKind.Array)

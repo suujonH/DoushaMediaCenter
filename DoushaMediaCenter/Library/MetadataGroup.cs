@@ -10,7 +10,9 @@ namespace DoushaMediaCenter.Library;
 /// </summary>
 public sealed class MetadataGroup : TaskGroup
 {
-    public MetadataGroup(string path, string? cachedSha256, Stores stores) : base(TaskKind.Metadata, System.IO.Path.GetFileName(path))
+    /// <param name="cachedSha256">The hash of a recorded file with the same size and last-write time; null to hash.</param>
+    public MetadataGroup(string path, string? cachedSha256, Stores stores)
+        : base(TaskKind.Metadata, System.IO.Path.GetFileName(path))
     {
         FilePath = path;
         Sha256 = cachedSha256;
@@ -37,5 +39,5 @@ public sealed class MetadataGroup : TaskGroup
     public bool? IsVariableFrameRate { get; set; }
 
     /// <summary>Measured bit rates by stream index, filled by the bit-rate tasks (thread-pool threads).</summary>
-    public System.Collections.Concurrent.ConcurrentDictionary<int, long> MeasuredBitRates { get; } = new();
+    public System.Collections.Concurrent.ConcurrentDictionary<int, StreamMeasure> Measures { get; } = new();
 }

@@ -9,21 +9,22 @@ public sealed class SaveMediaInfoTask(MetadataGroup job) : TrackedTask(TaskKind.
     {
         var sha256 = job.Sha256 ?? throw new InvalidOperationException("No hash");
         var probe = job.Probe ?? throw new InvalidOperationException("Not probed");
-        var measured = job.MeasuredBitRates;
+        var measured = job.Measures;
 
         var result = probe with
         {
             Video = probe.Video is { } v
                 ? v with
                 {
-                    BitRate = v.BitRate ?? (measured.TryGetValue(v.StreamIndex, out var vb) ? vb : null),
+                    BitRate = measured.TryGetValue(v.StreamIndex, out var vm) ? vm.BitRate : null,
                     Rotation = v.Rotation ?? 0,
                     IsVariableFrameRate = job.IsVariableFrameRate,
                 }
                 : null,
             Audio = probe.Audio.Select(a => a with
             {
-                BitRate = a.BitRate ?? (measured.TryGetValue(a.StreamIndex, out var ab) ? ab : null),
+                BitRate = measured.TryGetValue(a.StreamIndex, out var am) ? am.BitRate : null,
+                Duration = measured.TryGetValue(a.StreamIndex, out var ad) ? ad.Duration : null,
                 ChannelLayout = a.ChannelLayout ?? $"{a.Channels} channels",
             }).ToList(),
         };
@@ -35,8 +36,11 @@ public sealed class SaveMediaInfoTask(MetadataGroup job) : TrackedTask(TaskKind.
                 (v.IsVariableFrameRate == true ? " VFR" : "") +
                 (v.BitRate is { } b ? $" {b / 1e6:0.##} Mbps" : ""))
             .Concat(result.Audio.Select(a => $"{a.Codec} {a.ChannelLayout}" + (a.BitRate is { } b ? $" {b / 1000:0} kbps" : "")))
+            .Concat(new[] { result.Image }.OfType<ImageFileInfo>().Select(i =>
+                $"{i.Format} {i.Width}×{i.Height}" + (i.FrameCount > 1 ? $" {i.FrameCount} 帧" : "")))
+            .Concat(result.Subtitles is { Count: > 0 } subs ? [$"{subs.Count} 字幕"] : [])
             .Concat(result.Covers.Count > 0 ? [$"{result.Covers.Count} 封面"] : []);
-        progress.Report(1, string.Join(" · ", parts) is { Length: > 0 } text ? text : "没有音视频流");
+        progress.Report(1, string.Join(" · ", parts) is { Length: > 0 } text ? text : "没有可记录的内容");
         return Task.CompletedTask;
     }
 }
