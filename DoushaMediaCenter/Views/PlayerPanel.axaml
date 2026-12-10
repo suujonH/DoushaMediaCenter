@@ -1,0 +1,63 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:controls="using:DoushaMediaCenter.Controls"
+             mc:Ignorable="d" d:DesignWidth="960" d:DesignHeight="600"
+             x:Class="DoushaMediaCenter.Views.PlayerPanel"
+             Focusable="True" Background="Black">
+    <UserControl.Styles>
+        <!-- Flat icon button: no fill at rest, a soft circle on hover/press. -->
+        <Style Selector="Button.transport /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.transport:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#26FFFFFF" />
+        </Style>
+        <Style Selector="Button.transport:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#40FFFFFF" />
+        </Style>
+        <Style Selector="Button.transport Path">
+            <Setter Property="Fill" Value="White" />
+        </Style>
+        <Style Selector="Button.transport:disabled Path">
+            <Setter Property="Fill" Value="#55FFFFFF" />
+        </Style>
+    </UserControl.Styles>
+    <Grid RowDefinitions="*,Auto">
+        <!-- Video area: drop target; click toggles play/pause. -->
+        <Panel x:Name="VideoArea" Background="Black"
+               DragDrop.AllowDrop="True">
+            <controls:VideoView x:Name="Video" IsHitTestVisible="False" />
+
+            <StackPanel x:Name="EmptyHint" Spacing="16"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        IsHitTestVisible="False">
+                <PathIcon Width="96" Height="96" Foreground="#80FFFFFF"
+                          Data="F0 M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 Z M12,3.5 A8.5,8.5 0 1,1 12,20.5 A8.5,8.5 0 1,1 12,3.5 Z M10,8 L16,12 L10,16 Z" />
+                <TextBlock Text="拖入视频" FontSize="20" Foreground="#B0FFFFFF"
+                           HorizontalAlignment="Center" />
+            </StackPanel>
+
+            <!-- Highlight while a file is dragged over the window. -->
+            <Border x:Name="DropHighlight" IsVisible="False" IsHitTestVisible="False"
+                    BorderBrush="#4FC3F7" BorderThickness="4" Background="#204FC3F7" />
+        </Panel>
+
+        <!-- Transport bar -->
+        <Grid Grid.Row="1" x:Name="TransportBar" ColumnDefinitions="Auto,*,Auto"
+              Background="#1E1E1E" IsEnabled="False">
+            <Button x:Name="PlayPauseButton" Classes="transport" Focusable="False" Margin="8"
+                    Width="40" Height="40" CornerRadius="20" Padding="0"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                <!-- Fixed 24x24 coordinates (no stretch) so the play triangle keeps its optical offset. -->
+                <Path x:Name="PlayPauseIcon" Width="24" Height="24" Stretch="None" />
+            </Button>
+            <Slider Grid.Column="1" x:Name="PositionSlider" Focusable="False"
+                    Minimum="0" Maximum="1" VerticalAlignment="Center" Margin="4,0" />
+            <TextBlock Grid.Column="2" x:Name="TimeText" Margin="8,0,16,0" VerticalAlignment="Center"
+                       Foreground="#D0FFFFFF" FontFeatures="tnum" Text="0:00 / 0:00" />
+        </Grid>
+    </Grid>
+</UserControl>

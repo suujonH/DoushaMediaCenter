@@ -1,0 +1,40 @@
+using Dock.Model.Avalonia;
+using Dock.Model.Avalonia.Controls;
+using Dock.Model.Controls;
+using Dock.Model.Core;
+
+namespace DoushaMediaCenter.Docking;
+
+/// <summary>Builds the default dock layout. New panels are added here as documents or tools.</summary>
+public static class MainDockLayout
+{
+    public const string PlayerId = "Player";
+
+    public static IRootDock Create(Factory factory, object playerContent)
+    {
+        var player = new Document
+        {
+            Id = PlayerId,
+            Title = "播放器",
+            Content = playerContent,
+            CanClose = false,
+        };
+
+        var documents = new DocumentDock
+        {
+            Id = "Documents",
+            IsCollapsable = false,
+            CanCreateDocument = false,
+            VisibleDockables = factory.CreateList<IDockable>(player),
+            ActiveDockable = player,
+        };
+
+        var root = factory.CreateRootDock();
+        root.Id = "Root";
+        root.IsCollapsable = false;
+        root.VisibleDockables = factory.CreateList<IDockable>(documents);
+        root.ActiveDockable = documents;
+        root.DefaultDockable = documents;
+        return root;
+    }
+}

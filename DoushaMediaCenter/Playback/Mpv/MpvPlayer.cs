@@ -1,0 +1,184 @@
+using System.Globalization;
+using System.Runtime.InteropServices;
+
+namespace DoushaMediaCenter.Playback.Mpv;
+
+public sealed unsafe class MpvPlayer : IMediaPlayer
+{
+    private readonly nint _mpv;
+    private readonly Thread _eventThread;
+    private MpvRenderContext? _renderContext;
+    private string? _pendingOpen;
+    private volatile PlaybackState _state = PlaybackState.Empty;
+    private bool _disposed;
+
+    public MpvPlayer()
+    {
+        _mpv = LibMpv.mpv_create();
+        if (_mpv == 0)
+            throw new InvalidOperationException("mpv_create failed.");
+
+        // Rendering goes through the render API; never let mpv open its own window.
+        SetOption("vo", "libmpv");
+        SetOption("hwdec", "auto-safe");
+        SetOption("keep-open", "yes");
+        SetOption("idle", "yes");
+        SetOption("hr-seek", "yes");
+        SetOption("sub-auto", "fuzzy");
+        SetOption("input-default-bindings", "no");
+        SetOption("terminal", "no");
+
+        var err = LibMpv.mpv_initialize(_mpv);
+        if (err < 0)
+            throw new InvalidOperationException($"mpv_initialize failed: {LibMpv.ErrorString(err)}");
+
+        LibMpv.mpv_observe_property(_mpv, 0, "pause", MpvFormat.Flag);
+        LibMpv.mpv_observe_property(_mpv, 0, "time-pos", MpvFormat.Double);
+        LibMpv.mpv_observe_property(_mpv, 0, "duration", MpvFormat.Double);
+        LibMpv.mpv_observe_property(_mpv, 0, "path", MpvFormat.String);
+
+        _eventThread = new Thread(EventLoop) { IsBackground = true, Name = "mpv events" };
+        _eventThread.Start();
+    }
+
+    public PlaybackState State => _state;
+
+    public event Action<PlaybackState>? StateChanged;
+
+    public void Open(string path)
+    {
+        // vo=libmpv fails if a file starts before the render context exists, which disables video for that file.
+        if (_renderContext == null)
+        {
+            _pendingOpen = path;
+            return;
+        }
+        Command("loadfile", path, "replace");
+    }
+
+    public void Play() => LibMpv.mpv_set_property_string(_mpv, "pause", "no");
+
+    public void Pause() => LibMpv.mpv_set_property_string(_mpv, "pause", "yes");
+
+    public void TogglePause() => Command("cycle", "pause");
+
+    public void Seek(TimeSpan position, bool exact = true) =>
+        Command("seek", Seconds(position), exact ? "absolute+exact" : "absolute+keyframes");
+
+    public void SeekRelative(TimeSpan offset) => Command("seek", Seconds(offset), "relative");
+
+    public void StepFrame(bool forward = true) => Command(forward ? "frame-step" : "frame-back-step");
+
+    /// <summary>Creates the GL render target. Call on the GL thread with the context current.</summary>
+    public MpvRenderContext CreateRenderContext(Func<string, nint> getProcAddress, Action onUpdate)
+    {
+        if (_renderContext != null)
+            throw new InvalidOperationException("Only one render context per player is supported.");
+
+        var ctx = new MpvRenderContext(_mpv, getProcAddress, onUpdate);
+        ctx.Disposed += () => _renderContext = null;
+        _renderContext = ctx;
+
+        if (_pendingOpen is { } pending)
+        {
+            _pendingOpen = null;
+            Open(pending);
+        }
+        else if (_state.IsLoaded)
+        {
+            // The view was re-hosted (e.g. a dock panel moved); freeing the old context disabled video.
+            Command("set", "vid", "no");
+            Command("set", "vid", "auto");
+        }
+        return ctx;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+
+        // The render context must be gone before the core is destroyed, otherwise mpv blocks.
+        _renderContext?.Dispose();
+        LibMpv.mpv_terminate_destroy(_mpv);
+        _eventThread.Join(TimeSpan.FromSeconds(2));
+    }
+
+    private void EventLoop()
+    {
+        while (true)
+        {
+            var ev = LibMpv.mpv_wait_event(_mpv, -1);
+            switch (ev->EventId)
+            {
+                case MpvEventId.Shutdown:
+                    return;
+                case MpvEventId.FileLoaded:
+                    Update(_state with { IsLoaded = true });
+                    break;
+                case MpvEventId.EndFile:
+                    Update(_state with { IsLoaded = false, Position = TimeSpan.Zero, Duration = TimeSpan.Zero });
+                    break;
+                case MpvEventId.PropertyChange:
+                    OnPropertyChange((MpvEventProperty*)ev->Data);
+                    break;
+            }
+        }
+    }
+
+    private void OnPropertyChange(MpvEventProperty* prop)
+    {
+        var name = Marshal.PtrToStringUTF8((nint)prop->Name);
+        var hasValue = prop->Format != MpvFormat.None && prop->Data != null;
+        var state = _state;
+        state = name switch
+        {
+            "pause" => state with { IsPaused = !hasValue || *(int*)prop->Data != 0 },
+            "time-pos" => state with { Position = hasValue ? FromSeconds(*(double*)prop->Data) : TimeSpan.Zero },
+            "duration" => state with { Duration = hasValue ? FromSeconds(*(double*)prop->Data) : TimeSpan.Zero },
+            "path" => state with { Path = hasValue ? Marshal.PtrToStringUTF8(*(nint*)prop->Data) : null },
+            _ => state,
+        };
+        Update(state);
+    }
+
+    private void Update(PlaybackState state)
+    {
+        if (state == _state)
+            return;
+        _state = state;
+        StateChanged?.Invoke(state);
+    }
+
+    private void SetOption(string name, string value)
+    {
+        var err = LibMpv.mpv_set_option_string(_mpv, name, value);
+        if (err < 0)
+            throw new InvalidOperationException($"mpv option {name}={value} failed: {LibMpv.ErrorString(err)}");
+    }
+
+    private void Command(params string[] args)
+    {
+        if (_disposed)
+            return;
+
+        var native = stackalloc nint[args.Length + 1];
+        try
+        {
+            for (var i = 0; i < args.Length; i++)
+                native[i] = Marshal.StringToCoTaskMemUTF8(args[i]);
+            native[args.Length] = 0;
+            LibMpv.mpv_command(_mpv, native);
+        }
+        finally
+        {
+            for (var i = 0; i < args.Length; i++)
+                Marshal.FreeCoTaskMem(native[i]);
+        }
+    }
+
+    private static string Seconds(TimeSpan t) => t.TotalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
+
+    private static TimeSpan FromSeconds(double s) => double.IsFinite(s) ? TimeSpan.FromSeconds(Math.Max(0, s)) : TimeSpan.Zero;
+}
