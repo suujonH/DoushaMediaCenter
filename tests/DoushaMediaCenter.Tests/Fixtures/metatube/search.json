@@ -1,0 +1,3 @@
+{"data":[
+{"id":"ssis00001","number":"SSIS-001","title":"Sample title","provider":"FANZA","homepage":"https://example.invalid/a","thumb_url":"","cover_url":"","score":4.5,"actors":["A"],"release_date":"2021-03-05T00:00:00Z"},
+{"id":"SSIS-001","number":"SSIS-001","title":"SSIS-001 Other title","provider":"JavBus","homepage":"","thumb_url":"","cover_url":"","score":0,"actors":[],"release_date":"0001-01-01T00:00:00Z"}]}

@@ -1,0 +1,436 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace DoushaMediaCenter.Data;
+
+/// <summary>Only changes how clients present a library (ARCHITECTURE §6).</summary>
+public enum LibraryCategory
+{
+    Video,
+    Music,
+    Photo,
+    Mixed,
+}
+
+/// <summary>Collection (series, box set) › Session (season, album) › Video / Image / Audio.</summary>
+public enum ItemKind
+{
+    Collection,
+    Session,
+    Video,
+    Image,
+    Audio,
+}
+
+public enum ImageType
+{
+    Primary,
+    Backdrop,
+    Thumb,
+    Logo,
+    Banner,
+}
+
+public sealed record LibraryRecord(string Id, string Name, LibraryCategory Category, int SortOrder);
+
+/// <param name="Type">Actor, Director, Writer, Producer, …</param>
+public sealed record PersonInfo(string Name, string? Role, string Type);
+
+/// <summary>An entry of a library. Lists and maps are never null.</summary>
+public sealed record ItemRecord(
+    string Id, string LibraryId, string? ParentId, ItemKind Kind, string Name, string? SortName, int SortOrder,
+    string? Overview, int? Year, DateTimeOffset? PremiereDate, string? OfficialRating, double? CommunityRating,
+    IReadOnlyList<string> Genres, IReadOnlyList<string> Studios, IReadOnlyList<PersonInfo> People,
+    IReadOnlyDictionary<string, string> ProviderIds, DateTimeOffset DateCreated, DateTimeOffset DateModified)
+{
+    public bool IsContainer => Kind is ItemKind.Collection or ItemKind.Session;
+
+    /// <summary>A new item with a fresh id and no metadata; sort order and dates are set when it is created.</summary>
+    public static ItemRecord New(string libraryId, string? parentId, ItemKind kind, string name) =>
+        new(Guid.NewGuid().ToString(), libraryId, parentId, kind, name, null, 0, null, null, null, null, null, [], [], [],
+            new Dictionary<string, string>(), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+}
+
+/// <summary>A file an item is made of; <see cref="LibraryStore.SourceRole"/> is the media itself.</summary>
+public sealed record ItemFileRecord(string ItemId, string Role, string Sha256);
+
+public sealed record ItemImageRecord(string ItemId, ImageType Type, int Ordinal, string Sha256);
+
+/// <summary>
+/// Rows of Library, Item, ItemFile and ItemImage in resource.db: the media libraries that catalog.db is built from.
+/// Every write raises <see cref="Changed"/> (on the writing thread).
+/// </summary>
+public sealed class LibraryStore(ResourceDatabase database)
+{
+    public const string SourceRole = "Source";
+
+    private const string ItemColumns =
+        "Id, LibraryId, ParentId, Kind, Name, SortName, SortOrder, Overview, Year, PremiereDate, OfficialRating, " +
+        "CommunityRating, Genres, Studios, People, ProviderIds, DateCreated, DateModified";
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    public event Action? Changed;
+
+    // Libraries
+
+    public IReadOnlyList<LibraryRecord> ListLibraries()
+    {
+        using var connection = database.Open();
+        using var command = Command(connection, "SELECT Id, Name, Category, SortOrder FROM Library ORDER BY SortOrder, Name");
+        using var reader = command.ExecuteReader();
+        var list = new List<LibraryRecord>();
+        while (reader.Read())
+            list.Add(ReadLibrary(reader));
+        return list;
+    }
+
+    public LibraryRecord? GetLibrary(string id)
+    {
+        using var connection = database.Open();
+        using var command = Command(connection, "SELECT Id, Name, Category, SortOrder FROM Library WHERE Id = $id", ("$id", id));
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? ReadLibrary(reader) : null;
+    }
+
+    /// <summary>Adds a library after the existing ones.</summary>
+    public LibraryRecord CreateLibrary(string name, LibraryCategory category)
+    {
+        using var connection = database.Open();
+        var order = Convert.ToInt32(Scalar(connection, "SELECT coalesce(max(SortOrder) + 1, 0) FROM Library"));
+        var library = new LibraryRecord(Guid.NewGuid().ToString(), name.Trim(), category, order);
+        Run(connection, "INSERT INTO Library (Id, Name, Category, SortOrder) VALUES ($id, $name, $category, $order)",
+            ("$id", library.Id), ("$name", library.Name), ("$category", category.ToString()), ("$order", order));
+        Changed?.Invoke();
+        return library;
+    }
+
+    public void UpdateLibrary(string id, string name, LibraryCategory category) =>
+        Execute("UPDATE Library SET Name = $name, Category = $category WHERE Id = $id",
+            ("$id", id), ("$name", name.Trim()), ("$category", category.ToString()));
+
+    /// <summary>Deletes the library and all its items; the files themselves stay recorded.</summary>
+    public void DeleteLibrary(string id) => Execute("DELETE FROM Library WHERE Id = $id", ("$id", id));
+
+    /// <summary>Gives the libraries the order of <paramref name="ids"/>.</summary>
+    public void ReorderLibraries(IReadOnlyList<string> ids)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction();
+        for (var i = 0; i < ids.Count; i++)
+            Run(connection, "UPDATE Library SET SortOrder = $order WHERE Id = $id", ("$order", i), ("$id", ids[i]));
+        transaction.Commit();
+        Changed?.Invoke();
+    }
+
+    // Items
+
+    public ItemRecord? GetItem(string id) =>
+        QueryItems($"SELECT {ItemColumns} FROM Item WHERE Id = $id", ("$id", id)).FirstOrDefault();
+
+    /// <summary>All items of a library (every level), in sibling order.</summary>
+    public IReadOnlyList<ItemRecord> ListItems(string libraryId) =>
+        QueryItems($"SELECT {ItemColumns} FROM Item WHERE LibraryId = $library ORDER BY SortOrder, SortName, Name", ("$library", libraryId));
+
+    /// <summary>Items of all libraries.</summary>
+    public IReadOnlyList<ItemRecord> ListAllItems() =>
+        QueryItems($"SELECT {ItemColumns} FROM Item ORDER BY LibraryId, SortOrder, SortName, Name");
+
+    /// <summary>Direct children of <paramref name="parentId"/>, or the library's top level when it is null.</summary>
+    public IReadOnlyList<ItemRecord> ListChildren(string libraryId, string? parentId) =>
+        QueryItems($"SELECT {ItemColumns} FROM Item WHERE LibraryId = $library AND ParentId IS $parent ORDER BY SortOrder, SortName, Name",
+            ("$library", libraryId), ("$parent", parentId));
+
+    /// <summary>
+    /// Inserts <paramref name="item"/>. A negative sort order puts it after its siblings; dates are set to now.
+    /// Returns the item as stored.
+    /// </summary>
+    public ItemRecord CreateItem(ItemRecord item)
+    {
+        using var connection = database.Open();
+        var stored = Insert(connection, item);
+        Changed?.Invoke();
+        return stored;
+    }
+
+    /// <summary>Inserts several items (parents before children) and their source files in one transaction.</summary>
+    public IReadOnlyList<ItemRecord> CreateItems(IReadOnlyList<(ItemRecord Item, string? SourceSha256)> items)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction();
+        var stored = new List<ItemRecord>();
+        foreach (var (item, source) in items)
+        {
+            var row = Insert(connection, item);
+            if (source != null)
+                SetFile(connection, row.Id, SourceRole, source);
+            stored.Add(row);
+        }
+        transaction.Commit();
+        Changed?.Invoke();
+        return stored;
+    }
+
+    /// <summary>Saves the metadata of an existing item (not its library, parent or order).</summary>
+    public void UpdateItem(ItemRecord item) =>
+        Execute("UPDATE Item SET Kind = $kind, Name = $name, SortName = $sortName, Overview = $overview, Year = $year, " +
+                "PremiereDate = $premiere, OfficialRating = $rating, CommunityRating = $community, Genres = $genres, " +
+                "Studios = $studios, People = $people, ProviderIds = $providers, DateModified = $now WHERE Id = $id",
+            ("$id", item.Id), ("$kind", item.Kind.ToString()), ("$name", item.Name), ("$sortName", Blank(item.SortName)),
+            ("$overview", Blank(item.Overview)), ("$year", item.Year), ("$premiere", item.PremiereDate?.ToUnixTimeMilliseconds()),
+            ("$rating", Blank(item.OfficialRating)), ("$community", item.CommunityRating), ("$genres", Json(item.Genres)),
+            ("$studios", Json(item.Studios)), ("$people", Json(item.People)), ("$providers", Json(item.ProviderIds)),
+            ("$now", Now()));
+
+    /// <summary>Deletes the item, its descendants and their file and image links.</summary>
+    public void DeleteItem(string id) => Execute("DELETE FROM Item WHERE Id = $id", ("$id", id));
+
+    /// <summary>
+    /// Moves an item under another parent (null = library top level, possibly of another library) at position
+    /// <paramref name="index"/> among its new siblings (past the end = last). Descendants follow it.
+    /// </summary>
+    public void MoveItem(string id, string libraryId, string? parentId, int index)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction();
+        // Refuse to move an item into itself or one of its descendants.
+        for (var p = parentId; p != null; p = Scalar(connection, "SELECT ParentId FROM Item WHERE Id = $id", ("$id", p)) as string)
+        {
+            if (p == id)
+                throw new InvalidOperationException("不能移动到自身或其子项目中");
+        }
+        var siblings = Strings(connection, "SELECT Id FROM Item WHERE LibraryId = $library AND ParentId IS $parent AND Id <> $id " +
+                                           "ORDER BY SortOrder, SortName, Name", ("$library", libraryId), ("$parent", parentId), ("$id", id));
+        siblings.Insert(Math.Clamp(index, 0, siblings.Count), id);
+        Run(connection, "UPDATE Item SET ParentId = $parent, DateModified = $now WHERE Id = $id", ("$parent", parentId), ("$id", id), ("$now", Now()));
+        // Descendants carry the library id too.
+        Run(connection, "WITH RECURSIVE Tree (Id) AS (SELECT $id UNION ALL SELECT i.Id FROM Item i JOIN Tree t ON i.ParentId = t.Id) " +
+                        "UPDATE Item SET LibraryId = $library WHERE Id IN (SELECT Id FROM Tree)", ("$id", id), ("$library", libraryId));
+        for (var i = 0; i < siblings.Count; i++)
+            Run(connection, "UPDATE Item SET SortOrder = $order WHERE Id = $id", ("$order", i), ("$id", siblings[i]));
+        transaction.Commit();
+        Changed?.Invoke();
+    }
+
+    /// <summary>Gives the listed siblings the order of <paramref name="ids"/>.</summary>
+    public void ReorderItems(IReadOnlyList<string> ids)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction();
+        for (var i = 0; i < ids.Count; i++)
+            Run(connection, "UPDATE Item SET SortOrder = $order WHERE Id = $id", ("$order", i), ("$id", ids[i]));
+        transaction.Commit();
+        Changed?.Invoke();
+    }
+
+    /// <summary>Sets one sort order, e.g. an episode or season number.</summary>
+    public void SetSortOrder(string id, int order) =>
+        Execute("UPDATE Item SET SortOrder = $order WHERE Id = $id", ("$order", order), ("$id", id));
+
+    /// <summary>Items whose metadata came from <paramref name="provider"/> with this id (e.g. a series added before).</summary>
+    public IReadOnlyList<ItemRecord> FindByProviderId(string provider, string providerId) =>
+        QueryItems($"SELECT {ItemColumns} FROM Item WHERE json_extract(ProviderIds, '$.' || $provider) = $value",
+            ("$provider", provider), ("$value", providerId));
+
+    // Files
+
+    public void SetFile(string itemId, string role, string sha256)
+    {
+        using var connection = database.Open();
+        SetFile(connection, itemId, role, sha256);
+        Changed?.Invoke();
+    }
+
+    public void RemoveFile(string itemId, string role) =>
+        Execute("DELETE FROM ItemFile WHERE ItemId = $id AND Role = $role", ("$id", itemId), ("$role", role));
+
+    public IReadOnlyList<ItemFileRecord> ListFiles(string? itemId = null)
+    {
+        using var connection = database.Open();
+        using var command = Command(connection,
+            "SELECT ItemId, Role, Sha256 FROM ItemFile" + (itemId != null ? " WHERE ItemId = $id" : ""), ("$id", itemId));
+        using var reader = command.ExecuteReader();
+        var list = new List<ItemFileRecord>();
+        while (reader.Read())
+            list.Add(new ItemFileRecord(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        return list;
+    }
+
+    /// <summary>The source file of an item, if any.</summary>
+    public string? GetSource(string itemId)
+    {
+        using var connection = database.Open();
+        return Scalar(connection, "SELECT Sha256 FROM ItemFile WHERE ItemId = $id AND Role = $role",
+            ("$id", itemId), ("$role", SourceRole)) as string;
+    }
+
+    /// <summary>Items that use this file in any role.</summary>
+    public IReadOnlyList<ItemRecord> FindByFile(string sha256) =>
+        QueryItems($"SELECT {ItemColumns} FROM Item WHERE Id IN (SELECT ItemId FROM ItemFile WHERE Sha256 = $sha)", ("$sha", sha256));
+
+    // Images
+
+    public IReadOnlyList<ItemImageRecord> ListImages(string? itemId = null)
+    {
+        using var connection = database.Open();
+        using var command = Command(connection,
+            "SELECT ItemId, Type, Ordinal, Sha256 FROM ItemImage" + (itemId != null ? " WHERE ItemId = $id" : "") +
+            " ORDER BY ItemId, Type, Ordinal", ("$id", itemId));
+        using var reader = command.ExecuteReader();
+        var list = new List<ItemImageRecord>();
+        while (reader.Read())
+            list.Add(new ItemImageRecord(reader.GetString(0), Enum.Parse<ImageType>(reader.GetString(1)), reader.GetInt32(2), reader.GetString(3)));
+        return list;
+    }
+
+    /// <summary>Sets (or replaces) the image at this type and ordinal. The image must have an ImageInfo row.</summary>
+    public void SetImage(string itemId, ImageType type, int ordinal, string sha256) =>
+        Execute("INSERT INTO ItemImage (ItemId, Type, Ordinal, Sha256) VALUES ($id, $type, $ordinal, $sha) " +
+                "ON CONFLICT (ItemId, Type, Ordinal) DO UPDATE SET Sha256 = excluded.Sha256",
+            ("$id", itemId), ("$type", type.ToString()), ("$ordinal", ordinal), ("$sha", sha256));
+
+    /// <summary>Adds an image after the existing ones of its type; returns its ordinal.</summary>
+    public int AddImage(string itemId, ImageType type, string sha256)
+    {
+        using var connection = database.Open();
+        var ordinal = Convert.ToInt32(Scalar(connection, "SELECT coalesce(max(Ordinal) + 1, 0) FROM ItemImage WHERE ItemId = $id AND Type = $type",
+            ("$id", itemId), ("$type", type.ToString())));
+        Run(connection, "INSERT INTO ItemImage (ItemId, Type, Ordinal, Sha256) VALUES ($id, $type, $ordinal, $sha)",
+            ("$id", itemId), ("$type", type.ToString()), ("$ordinal", ordinal), ("$sha", sha256));
+        Changed?.Invoke();
+        return ordinal;
+    }
+
+    /// <summary>Removes one image; later images of the same type move up.</summary>
+    public void RemoveImage(string itemId, ImageType type, int ordinal)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction();
+        Run(connection, "DELETE FROM ItemImage WHERE ItemId = $id AND Type = $type AND Ordinal = $ordinal",
+            ("$id", itemId), ("$type", type.ToString()), ("$ordinal", ordinal));
+        var rest = Strings(connection, "SELECT Sha256 FROM ItemImage WHERE ItemId = $id AND Type = $type ORDER BY Ordinal",
+            ("$id", itemId), ("$type", type.ToString()));
+        Run(connection, "DELETE FROM ItemImage WHERE ItemId = $id AND Type = $type", ("$id", itemId), ("$type", type.ToString()));
+        for (var i = 0; i < rest.Count; i++)
+            Run(connection, "INSERT INTO ItemImage (ItemId, Type, Ordinal, Sha256) VALUES ($id, $type, $ordinal, $sha)",
+                ("$id", itemId), ("$type", type.ToString()), ("$ordinal", i), ("$sha", rest[i]));
+        transaction.Commit();
+        Changed?.Invoke();
+    }
+
+    // Helpers
+
+    private static ItemRecord Insert(SqliteConnection connection, ItemRecord item)
+    {
+        var order = item.SortOrder;
+        if (order < 0)
+            order = Convert.ToInt32(Scalar(connection, "SELECT coalesce(max(SortOrder) + 1, 0) FROM Item WHERE LibraryId = $library AND ParentId IS $parent",
+                ("$library", item.LibraryId), ("$parent", item.ParentId)));
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(Now());
+        var stored = item with { SortOrder = order, DateCreated = now, DateModified = now };
+        Run(connection,
+            $"INSERT INTO Item ({ItemColumns}) VALUES ($id, $library, $parent, $kind, $name, $sortName, $order, $overview, $year, " +
+            "$premiere, $rating, $community, $genres, $studios, $people, $providers, $now, $now)",
+            ("$id", stored.Id), ("$library", stored.LibraryId), ("$parent", stored.ParentId), ("$kind", stored.Kind.ToString()),
+            ("$name", stored.Name), ("$sortName", Blank(stored.SortName)), ("$order", order), ("$overview", Blank(stored.Overview)),
+            ("$year", stored.Year), ("$premiere", stored.PremiereDate?.ToUnixTimeMilliseconds()), ("$rating", Blank(stored.OfficialRating)),
+            ("$community", stored.CommunityRating), ("$genres", Json(stored.Genres)), ("$studios", Json(stored.Studios)),
+            ("$people", Json(stored.People)), ("$providers", Json(stored.ProviderIds)), ("$now", now.ToUnixTimeMilliseconds()));
+        return stored;
+    }
+
+    private static void SetFile(SqliteConnection connection, string itemId, string role, string sha256) =>
+        Run(connection, "INSERT INTO ItemFile (ItemId, Role, Sha256) VALUES ($id, $role, $sha) " +
+                        "ON CONFLICT (ItemId, Role) DO UPDATE SET Sha256 = excluded.Sha256",
+            ("$id", itemId), ("$role", role), ("$sha", sha256));
+
+    private static LibraryRecord ReadLibrary(SqliteDataReader reader) =>
+        new(reader.GetString(0), reader.GetString(1),
+            Enum.TryParse<LibraryCategory>(reader.GetString(2), out var category) ? category : LibraryCategory.Mixed, reader.GetInt32(3));
+
+    private List<ItemRecord> QueryItems(string sql, params (string Name, object? Value)[] values)
+    {
+        using var connection = database.Open();
+        using var command = Command(connection, sql, values);
+        using var reader = command.ExecuteReader();
+        var list = new List<ItemRecord>();
+        while (reader.Read())
+        {
+            list.Add(new ItemRecord(
+                reader.GetString(0), reader.GetString(1), Text(reader, 2), Enum.Parse<ItemKind>(reader.GetString(3)), reader.GetString(4),
+                Text(reader, 5), reader.GetInt32(6), Text(reader, 7), reader.IsDBNull(8) ? null : reader.GetInt32(8),
+                reader.IsDBNull(9) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(9)), Text(reader, 10),
+                reader.IsDBNull(11) ? null : reader.GetDouble(11),
+                FromJson<List<string>>(Text(reader, 12)) ?? [], FromJson<List<string>>(Text(reader, 13)) ?? [],
+                FromJson<List<PersonInfo>>(Text(reader, 14)) ?? [], FromJson<Dictionary<string, string>>(Text(reader, 15)) ?? [],
+                DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(16)), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(17))));
+        }
+        return list;
+    }
+
+    /// <summary>JSON text, or NULL for an empty list or map.</summary>
+    private static string? Json<T>(IReadOnlyCollection<T> values) =>
+        values.Count == 0 ? null : JsonSerializer.Serialize<object>(values, JsonOptions);
+
+    private static T? FromJson<T>(string? json) where T : class
+    {
+        if (string.IsNullOrEmpty(json))
+            return null;
+        try
+        {
+            return JsonSerializer.Deserialize<T>(json, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? Blank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+
+    private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    private void Execute(string sql, params (string Name, object? Value)[] values)
+    {
+        using var connection = database.Open();
+        if (Run(connection, sql, values) > 0)
+            Changed?.Invoke();
+    }
+
+    private static int Run(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
+    {
+        using var command = Command(connection, sql, values);
+        return command.ExecuteNonQuery();
+    }
+
+    private static object? Scalar(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
+    {
+        using var command = Command(connection, sql, values);
+        return command.ExecuteScalar();
+    }
+
+    private static List<string> Strings(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
+    {
+        using var command = Command(connection, sql, values);
+        using var reader = command.ExecuteReader();
+        var list = new List<string>();
+        while (reader.Read())
+            list.Add(reader.GetString(0));
+        return list;
+    }
+
+    private static SqliteCommand Command(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
+    {
+        var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in values)
+            command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return command;
+    }
+
+    private static string? Text(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+}

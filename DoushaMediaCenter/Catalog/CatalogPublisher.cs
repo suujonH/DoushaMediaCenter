@@ -10,6 +10,16 @@ public sealed class CatalogPublisher(ResourceDatabase database, JsonSettings<Pip
 {
     public static string CatalogPath => Path.Combine(AppContext.BaseDirectory, "catalog.db");
 
+    /// <summary>The libraries of resource.db with image bytes read from the image cache.</summary>
+    public CatalogLibraries LoadLibraries()
+    {
+        var store = new LibraryStore(database);
+        var images = new MediaLibrary.ImageImporter(database, Http);
+        return new CatalogLibraries(store.ListLibraries(), store.ListAllItems(), store.ListFiles(), store.ListImages(), images.Read);
+    }
+
+    private static readonly HttpClient Http = new();
+
     /// <summary>Returns a short result for the user; throws with a readable message on failure.</summary>
     public async Task<string> PublishAsync(CancellationToken cancellationToken = default)
     {
@@ -20,7 +30,7 @@ public sealed class CatalogPublisher(ResourceDatabase database, JsonSettings<Pip
         var entries = await Task.Run(() =>
         {
             var list = CatalogWriter.EntriesFrom(transcodes.ListOutputs(), media.LoadChapters, m => Log.Warning("Publish", m));
-            CatalogWriter.Write(CatalogPath, list, version, DateTimeOffset.UtcNow, publish.MediaBaseUrl);
+            CatalogWriter.Write(CatalogPath, list, version, DateTimeOffset.UtcNow, publish.MediaBaseUrl, LoadLibraries());
             return list;
         }, cancellationToken);
         Log.Info("Publish", $"Wrote catalog version {version} with {entries.Count} video(s) to {CatalogPath}");

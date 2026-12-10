@@ -146,6 +146,27 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         return list;
     }
 
+    /// <summary>Records an image decoded in-process (e.g. a downloaded poster), without ffprobe.</summary>
+    public void SaveImage(string sha256, string format, int width, int height, int bitDepth, bool hasAlpha, int frameCount)
+    {
+        using var connection = database.Open();
+        Run(connection, Upsert("ImageInfo", ["Sha256"], ["Format", "Width", "Height", "BitDepth", "HasAlpha", "FrameCount"],
+                "$sha256, $format, $width, $height, $depth, $alpha, $frames"),
+            ("$sha256", sha256), ("$format", format), ("$width", width), ("$height", height), ("$depth", bitDepth),
+            ("$alpha", hasAlpha ? 1 : 0), ("$frames", frameCount));
+    }
+
+    /// <summary>Width and height of a recorded image; null if it has no ImageInfo row.</summary>
+    public (int Width, int Height)? GetImageSize(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Width, Height FROM ImageInfo WHERE Sha256 = $sha256";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? (reader.GetInt32(0), reader.GetInt32(1)) : null;
+    }
+
     /// <summary>Sets the whole-file cover of a video if none is chosen yet.</summary>
     public void SetDefaultCover(string video, string image)
     {

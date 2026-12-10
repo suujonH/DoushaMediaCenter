@@ -14,6 +14,7 @@ public static class SettingsPages
         new("转码预设", () => new PresetSettingsView()),
         new("音频", () => new AudioSettingsView()),
         new("分发 Worker", () => new DispatchSettingsView()),
+        new("刮削", () => new ScrapeSettingsView()),
         new("发布", () => new PublishSettingsView()),
         new("MCP", () => new Mcp.McpSettingsView()),
     ];

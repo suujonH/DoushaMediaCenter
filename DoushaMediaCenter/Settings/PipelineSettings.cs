@@ -24,6 +24,8 @@ public sealed class PipelineSettings
 
     public PublishSettings Publish { get; set; } = new();
 
+    public ScrapeSettings Scraping { get; set; } = new();
+
     /// <summary>The default preset, or the first one; a built-in default if the list is empty.</summary>
     public TranscodePreset FindPreset(string? name) =>
         Presets.FirstOrDefault(p => p.Name == name) ?? Presets.FirstOrDefault(p => p.Name == DefaultPreset)
@@ -146,6 +148,63 @@ public sealed class PublishSettings
 
     /// <summary>Sequence number of the last published catalog.</summary>
     public long CatalogVersion { get; set; }
+}
+
+/// <summary>刮削: metadata sources for 添加媒体.</summary>
+public sealed class ScrapeSettings
+{
+    /// <summary>Metadata language as a BCP 47 tag (zh-CN, ja-JP); empty = the system UI language.</summary>
+    public string? Language { get; set; }
+
+    /// <summary>TMDb API key (v3) or API read access token (v4, starts with "eyJ").</summary>
+    [JsonConverter(typeof(ProtectedStringConverter))]
+    public string? TmdbApiKey { get; set; }
+
+    /// <summary>Optional TMDb API base, e.g. a proxy; empty = https://api.themoviedb.org/3.</summary>
+    public string? TmdbApiUrl { get; set; }
+
+    /// <summary>Optional TMDb image base; empty = https://image.tmdb.org/t/p/original.</summary>
+    public string? TmdbImageUrl { get; set; }
+
+    /// <summary>The user's MetaTube server, e.g. http://nas:8080.</summary>
+    public string? MetaTubeUrl { get; set; }
+
+    [JsonConverter(typeof(ProtectedStringConverter))]
+    public string? MetaTubeToken { get; set; }
+
+    /// <summary>MetaTube movie providers offered in 添加媒体 (empty = all the server lists).</summary>
+    public List<string> MetaTubeProviders { get; set; } = [];
+
+    /// <summary>Provider key last used in 添加媒体, preselected next time.</summary>
+    public string? LastProvider { get; set; }
+
+    [JsonIgnore]
+    public string EffectiveLanguage =>
+        string.IsNullOrWhiteSpace(Language) ? SystemLanguage() : Language.Trim();
+
+    /// <summary>The UI culture as language-REGION (zh-CN); a neutral culture gets its usual region.</summary>
+    public static string SystemLanguage()
+    {
+        var culture = System.Globalization.CultureInfo.CurrentUICulture;
+        if (culture.Name.Length == 0)
+            return "en-US";
+        if (!culture.IsNeutralCulture && culture.Name.Contains('-'))
+        {
+            // zh-Hans-CN style names: keep language and region only.
+            var parts = culture.Name.Split('-');
+            return $"{parts[0]}-{parts[^1]}";
+        }
+        try
+        {
+            var specific = System.Globalization.CultureInfo.CreateSpecificCulture(culture.Name);
+            var parts = specific.Name.Split('-');
+            return parts.Length > 1 ? $"{parts[0]}-{parts[^1]}" : specific.Name;
+        }
+        catch (System.Globalization.CultureNotFoundException)
+        {
+            return culture.Name;
+        }
+    }
 }
 
 /// <summary>

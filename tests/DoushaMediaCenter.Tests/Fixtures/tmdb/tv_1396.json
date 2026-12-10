@@ -1,0 +1,12 @@
+{"id":1396,"name":"绝命毒师","original_name":"Breaking Bad","overview":"一位高中化学老师被诊断出肺癌。","first_air_date":"2008-01-20","poster_path":"/ggFHVNu6YYI5L9pCfOacjizRGt.jpg","backdrop_path":"/tsRy63Mu5cu8etL1X7ZLyf7UP1M.jpg","vote_average":8.9,"vote_count":13000,
+"genres":[{"id":18,"name":"剧情"},{"id":80,"name":"犯罪"}],
+"networks":[{"id":174,"name":"AMC"}],
+"production_companies":[{"id":11073,"name":"Sony Pictures Television Studios"},{"id":174,"name":"AMC"}],
+"seasons":[
+{"id":3577,"season_number":0,"episode_count":0,"name":"特别篇"},
+{"id":3572,"season_number":1,"episode_count":2,"name":"第 1 季"},
+{"id":3573,"season_number":2,"episode_count":2,"name":"第 2 季"}],
+"credits":{"cast":[{"name":"Bryan Cranston","character":"Walter White","order":0}],"crew":[{"name":"Vince Gilligan","job":"Writer"}]},
+"content_ratings":{"results":[{"iso_3166_1":"US","rating":"TV-MA"},{"iso_3166_1":"DE","rating":"16"}]},
+"external_ids":{"imdb_id":"tt0903747","tvdb_id":81189},
+"images":{"backdrops":[{"file_path":"/tsRy63Mu5cu8etL1X7ZLyf7UP1M.jpg"}],"logos":[{"file_path":"/bb_logo.png","iso_639_1":"en"}]}}

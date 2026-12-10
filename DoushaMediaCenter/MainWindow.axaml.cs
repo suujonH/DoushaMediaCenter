@@ -42,6 +42,7 @@ public partial class MainWindow : ChromeWindow
             MainDockLayout.CreatePanel(MainDockLayout.LogId, "日志", new LogPanel()),
             MainDockLayout.CreatePanel(MainDockLayout.TranscodeId, "转码", new TranscodePanel(App.Current.Transcode)),
             MainDockLayout.CreatePanel(MainDockLayout.WorkersId, "Worker", new WorkersPanel(App.Current.Transcode)),
+            MainDockLayout.CreatePanel(MainDockLayout.LibraryId, "媒体库", new LibraryPanel(App.Current.Libraries)),
         }.ToDictionary(d => d.Id);
 
         var saved = App.Current.Layout.Value;
@@ -60,6 +61,7 @@ public partial class MainWindow : ChromeWindow
         layoutController.Register(panels[MainDockLayout.LogId], "工具", "日志");
         layoutController.Register(panels[MainDockLayout.TranscodeId], "转码", "转码列表");
         layoutController.Register(panels[MainDockLayout.WorkersId], "转码", "Worker");
+        layoutController.Register(panels[MainDockLayout.LibraryId], "媒体库", "媒体库");
         layoutController.Attach();
         layoutController.Populate(LayoutMenu);
         // A hidden player should not keep playing.

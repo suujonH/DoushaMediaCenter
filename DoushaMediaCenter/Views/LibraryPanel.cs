@@ -1,0 +1,498 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Templates;
+using Avalonia.Data;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.MediaLibrary;
+
+namespace DoushaMediaCenter.Views;
+
+/// <summary>
+/// 媒体库 panel: Library › Collection › Session › items as a tree. Drag to reorder or move; double-click edits.
+/// </summary>
+public sealed class LibraryPanel : UserControl
+{
+    private static readonly DataFormat<string> NodeFormat = DataFormat.CreateInProcessFormat<string>("dousha-library-node");
+
+    private readonly LibraryService _service;
+    private readonly TreeView _tree;
+    private readonly TextBlock _empty;
+    private readonly TextBlock _summary;
+    private readonly ObservableCollection<LibraryNode> _roots = [];
+    private readonly HashSet<string> _expanded = [];
+    // Libraries seen before; a library shown for the first time starts expanded.
+    private readonly HashSet<string> _knownLibraries = [];
+    private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    private PointerPressedEventArgs? _pressed;
+    private Point _pressedAt;
+    private LibraryNode? _pressedNode;
+
+    public LibraryPanel() : this(App.Current.Libraries)
+    {
+    }
+
+    public LibraryPanel(LibraryService service)
+    {
+        _service = service;
+        _tree = new TreeView { ItemsSource = _roots, Background = Brushes.Transparent, SelectionMode = SelectionMode.Single };
+        _tree.ItemTemplate = new FuncTreeDataTemplate<LibraryNode>((node, _) => NodeView(node), node => node.Children);
+        _tree.Styles.Add(new Style(x => x.OfType<TreeViewItem>())
+        {
+            Setters = { new Setter(TreeViewItem.IsExpandedProperty, new ReflectionBinding(nameof(LibraryNode.IsExpanded)) { Mode = BindingMode.TwoWay }) },
+        });
+        _tree.DoubleTapped += (_, e) =>
+        {
+            if (NodeAt(e.Source) is { Item: not null } node)
+                Edit(node);
+        };
+        _tree.ContextMenu = BuildContextMenu();
+        DragDrop.SetAllowDrop(_tree, true);
+        _tree.AddHandler(PointerPressedEvent, OnPointerPressed, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        _tree.AddHandler(PointerMovedEvent, OnPointerMoved, handledEventsToo: true);
+        _tree.AddHandler(PointerReleasedEvent, (_, _) => _pressed = null, handledEventsToo: true);
+        _tree.AddHandler(DragDrop.DragOverEvent, OnDragOver);
+        _tree.AddHandler(DragDrop.DropEvent, OnDrop);
+
+        var newLibrary = ToolButton("新建库", "新建媒体库");
+        newLibrary.Click += async (_, _) => await NewLibraryAsync();
+        var add = ToolButton("添加媒体…", "选择文件并刮削信息，加入所选位置（也可以把文件拖到这里）");
+        add.Click += (_, _) => AddMedia(Selected, null);
+        var edit = ToolButton("编辑…", "编辑所选项目的信息、图片和子项目顺序");
+        edit.Click += (_, _) =>
+        {
+            if (Selected is { } node)
+                Edit(node);
+        };
+        var delete = ToolButton("删除", "删除所选库或项目（文件本身保留）");
+        delete.Click += async (_, _) => await DeleteAsync(Selected);
+
+        _empty = new TextBlock
+        {
+            Text = "还没有媒体库。点“新建库”开始。", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Opacity = 0.6,
+        };
+        _summary = new TextBlock { Margin = new Thickness(10, 4), FontSize = 11, Opacity = 0.7 };
+
+        var toolbar = new Border
+        {
+            Padding = new Thickness(8, 6),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = new WrapPanel { ItemSpacing = 6, LineSpacing = 6, Children = { newLibrary, add, edit, delete } },
+        };
+        toolbar.Bind(Border.BorderBrushProperty, toolbar.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
+        var root = new DockPanel();
+        DockPanel.SetDock(toolbar, Avalonia.Controls.Dock.Top);
+        DockPanel.SetDock(_summary, Avalonia.Controls.Dock.Bottom);
+        root.Children.Add(toolbar);
+        root.Children.Add(_summary);
+        root.Children.Add(new Panel { Children = { _empty, _tree } });
+        Content = root;
+
+        // Files dropped from Explorer open 添加媒体 at the drop target.
+        _refresh.Tick += (_, _) =>
+        {
+            _refresh.Stop();
+            Reload();
+        };
+        service.Store.Changed += () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_refresh.IsEnabled)
+                _refresh.Start();
+        });
+        App.Current.Transcode.Store.Changed += () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_refresh.IsEnabled)
+                _refresh.Start();
+        });
+        Reload();
+    }
+
+    private LibraryNode? Selected => _tree.SelectedItem as LibraryNode;
+
+    private static Button ToolButton(string text, string tip)
+    {
+        var button = new Button { Content = text, Padding = new Thickness(10, 3), FontSize = 12 };
+        ToolTip.SetTip(button, tip);
+        return button;
+    }
+
+    private static Control NodeView(LibraryNode node)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var tag = new Border
+        {
+            Padding = new Thickness(4, 0), CornerRadius = new CornerRadius(3), VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = node.Tag, FontSize = 10 },
+        };
+        tag.Bind(Border.BackgroundProperty, tag.GetResourceObservable("SystemControlBackgroundBaseLowBrush"));
+        panel.Children.Add(tag);
+        panel.Children.Add(new TextBlock { Text = node.Title, FontWeight = node.Library != null ? FontWeight.SemiBold : FontWeight.Normal });
+        if (node.Detail != null)
+            panel.Children.Add(new TextBlock { Text = node.Detail, Opacity = 0.55, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+        return panel;
+    }
+
+    /// <summary>Rebuilds the tree from the database, keeping expanded nodes and the selection.</summary>
+    public void Reload()
+    {
+        var selectedKey = Selected?.Key;
+        foreach (var node in Flatten(_roots))
+        {
+            if (node.IsExpanded)
+                _expanded.Add(node.Key);
+            else
+                _expanded.Remove(node.Key);
+        }
+        IReadOnlyList<LibraryRecord> libraries;
+        IReadOnlyList<ItemRecord> items;
+        Dictionary<string, string> sources;
+        HashSet<string> transcoded;
+        try
+        {
+            libraries = _service.Store.ListLibraries();
+            items = _service.Store.ListAllItems();
+            sources = _service.Store.ListFiles().Where(f => f.Role == LibraryStore.SourceRole).ToDictionary(f => f.ItemId, f => f.Sha256);
+            transcoded = App.Current.Transcode.Store.ListOutputs().Select(o => o.Sha256).ToHashSet();
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException e)
+        {
+            _summary.Text = "读取媒体库失败：" + e.Message;
+            return;
+        }
+
+        var byParent = items.ToLookup(i => (i.LibraryId, i.ParentId));
+        _roots.Clear();
+        foreach (var library in libraries)
+        {
+            var isNew = _knownLibraries.Add(library.Id);
+            var node = new LibraryNode(library, null, null) { IsExpanded = _expanded.Contains(library.Id) || isNew };
+            AddChildren(node, library.Id, null, byParent, sources, transcoded);
+            _roots.Add(node);
+        }
+        _empty.IsVisible = _roots.Count == 0;
+        var videos = items.Count(i => i.Kind == ItemKind.Video);
+        var pending = items.Count(i => i.Kind == ItemKind.Video && !(sources.TryGetValue(i.Id, out var s) && transcoded.Contains(s)));
+        _summary.Text = $"{libraries.Count} 个库 · {items.Count} 个项目 · {videos} 个视频" + (pending > 0 ? $"（{pending} 个未转码，发布时跳过）" : "");
+        if (selectedKey != null && Flatten(_roots).FirstOrDefault(n => n.Key == selectedKey) is { } again)
+            _tree.SelectedItem = again;
+    }
+
+    private void AddChildren(LibraryNode parent, string libraryId, string? parentId, ILookup<(string, string?), ItemRecord> byParent,
+        Dictionary<string, string> sources, HashSet<string> transcoded)
+    {
+        foreach (var item in byParent[(libraryId, parentId)])
+        {
+            string? detail = null;
+            if (item.Kind is ItemKind.Video or ItemKind.Audio)
+                detail = !sources.TryGetValue(item.Id, out var sha) ? "无文件" : transcoded.Contains(sha) ? null : "未转码";
+            if (item.Year is { } year && item.Kind is ItemKind.Collection or ItemKind.Video)
+                detail = detail == null ? year.ToString() : $"{year} · {detail}";
+            var node = new LibraryNode(null, item, detail) { IsExpanded = _expanded.Contains(item.Id) };
+            AddChildren(node, libraryId, item.Id, byParent, sources, transcoded);
+            parent.Children.Add(node);
+        }
+    }
+
+    private static IEnumerable<LibraryNode> Flatten(IEnumerable<LibraryNode> nodes) =>
+        nodes.SelectMany(n => new[] { n }.Concat(Flatten(n.Children)));
+
+    private LibraryNode? NodeAt(object? source) =>
+        (source as Visual)?.FindAncestorOfType<TreeViewItem>(includeSelf: true)?.DataContext as LibraryNode;
+
+    // Commands
+
+    private ContextMenu BuildContextMenu()
+    {
+        var menu = new ContextMenu();
+        MenuItem Item(string header, Action<LibraryNode?> action)
+        {
+            var item = new MenuItem { Header = header };
+            item.Click += (_, _) => action(Selected);
+            menu.Items.Add(item);
+            return item;
+        }
+        var add = Item("添加媒体到此处…", n => AddMedia(n, null));
+        var newCollection = Item("新建合集…", n => _ = NewContainerAsync(n, ItemKind.Collection));
+        var newSession = Item("新建分组…", n => _ = NewContainerAsync(n, ItemKind.Session));
+        menu.Items.Add(new Separator());
+        var edit = Item("编辑…", n =>
+        {
+            if (n != null)
+                Edit(n);
+        });
+        var rename = Item("重命名…", n => _ = RenameAsync(n));
+        var up = Item("上移", n => Shift(n, -1));
+        var down = Item("下移", n => Shift(n, 1));
+        menu.Items.Add(new Separator());
+        var delete = Item("删除", n => _ = DeleteAsync(n));
+        menu.Opening += (_, _) =>
+        {
+            var n = Selected;
+            var container = n?.Library != null || n?.Item?.IsContainer == true;
+            add.IsEnabled = container || n == null;
+            newCollection.IsEnabled = newSession.IsEnabled = container;
+            edit.IsEnabled = up.IsEnabled = down.IsEnabled = rename.IsEnabled = delete.IsEnabled = n != null;
+        };
+        return menu;
+    }
+
+    private async Task NewLibraryAsync()
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        var dialog = new NamePromptDialog("新建媒体库", "新媒体库", LibraryCategory.Video);
+        if (!await dialog.ShowDialog<bool>(owner))
+            return;
+        Run(() =>
+        {
+            var library = _service.Store.CreateLibrary(dialog.NameText, dialog.Category);
+            _expanded.Add(library.Id);
+        });
+    }
+
+    private async Task NewContainerAsync(LibraryNode? at, ItemKind kind)
+    {
+        if (at == null || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        var dialog = new NamePromptDialog(kind == ItemKind.Collection ? "新建合集" : "新建分组", kind == ItemKind.Collection ? "新合集" : "新分组");
+        if (!await dialog.ShowDialog<bool>(owner))
+            return;
+        var (libraryId, parentId) = Location(at);
+        _expanded.Add(at.Key);
+        Run(() => _service.Store.CreateItem(ItemRecord.New(libraryId, parentId, kind, dialog.NameText) with { SortOrder = -1 }));
+    }
+
+    private async Task RenameAsync(LibraryNode? node)
+    {
+        if (node == null || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        var dialog = new NamePromptDialog("重命名", node.Title, node.Library?.Category);
+        if (!await dialog.ShowDialog<bool>(owner))
+            return;
+        if (node.Library is { } library)
+            Run(() => _service.Store.UpdateLibrary(library.Id, dialog.NameText, dialog.Category));
+        else if (node.Item is { } item)
+            Run(() => _service.Store.UpdateItem(item with { Name = dialog.NameText }));
+    }
+
+    private async Task DeleteAsync(LibraryNode? node)
+    {
+        if (node == null || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        var what = node.Library != null ? $"媒体库“{node.Title}”及其中所有项目" : $"“{node.Title}”" + (node.Children.Count > 0 ? "及其子项目" : "");
+        if (!await new ConfirmDialog("删除", $"删除{what}？文件本身和转码结果不会被删除。").ShowDialog<bool>(owner))
+            return;
+        Run(() =>
+        {
+            if (node.Library is { } library)
+                _service.Store.DeleteLibrary(library.Id);
+            else if (node.Item is { } item)
+                _service.Store.DeleteItem(item.Id);
+        });
+    }
+
+    private void Shift(LibraryNode? node, int delta)
+    {
+        if (node == null)
+            return;
+        var siblings = SiblingsOf(node);
+        var index = siblings.IndexOf(node);
+        var target = index + delta;
+        if (index < 0 || target < 0 || target >= siblings.Count)
+            return;
+        var ids = siblings.Select(s => s.Key).ToList();
+        ids.RemoveAt(index);
+        ids.Insert(target, node.Key);
+        Run(() =>
+        {
+            if (node.Library != null)
+                _service.Store.ReorderLibraries(ids);
+            else
+                _service.Store.ReorderItems(ids);
+        });
+    }
+
+    private IList<LibraryNode> SiblingsOf(LibraryNode node) =>
+        node.Library != null ? _roots : Flatten(_roots).FirstOrDefault(p => p.Children.Contains(node))?.Children ?? (IList<LibraryNode>)[];
+
+    /// <summary>Library and parent item that new children of <paramref name="node"/> go to.</summary>
+    private static (string LibraryId, string? ParentId) Location(LibraryNode node) =>
+        node.Library is { } library ? (library.Id, null) : (node.Item!.LibraryId, node.Item.Id);
+
+    private void AddMedia(LibraryNode? at, IReadOnlyList<string>? paths)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        // Media goes into the selected container, or next to the selected item.
+        string? libraryId = null, parentId = null;
+        if (at != null)
+        {
+            if (at.Library != null || at.Item!.IsContainer)
+                (libraryId, parentId) = Location(at);
+            else
+                (libraryId, parentId) = (at.Item.LibraryId, at.Item.ParentId);
+        }
+        var window = new AddMediaWindow(_service, libraryId, parentId, paths);
+        window.Show(owner);
+    }
+
+    private void Edit(LibraryNode node)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        if (node.Library != null)
+        {
+            _ = RenameAsync(node);
+            return;
+        }
+        ItemEditorWindow.Open(_service, node.Item!.Id, owner);
+    }
+
+    /// <summary>Runs a store write, reporting errors in the status line.</summary>
+    private void Run(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException)
+        {
+            _summary.Text = e.Message;
+            Log.Error("Library", e.Message);
+        }
+    }
+
+    // Drag and drop
+
+    private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(_tree).Properties.IsLeftButtonPressed)
+            return;
+        _pressed = e;
+        _pressedAt = e.GetPosition(_tree);
+        _pressedNode = NodeAt(e.Source);
+    }
+
+    private async void OnPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_pressed == null || _pressedNode == null || !e.GetCurrentPoint(_tree).Properties.IsLeftButtonPressed)
+            return;
+        var delta = e.GetPosition(_tree) - _pressedAt;
+        if (Math.Abs(delta.X) + Math.Abs(delta.Y) < 8)
+            return;
+        var pressed = _pressed;
+        _pressed = null;
+        var data = new DataTransfer();
+        data.Add(DataTransferItem.Create(NodeFormat, _pressedNode.Key));
+        await DragDrop.DoDragDropAsync(pressed, data, DragDropEffects.Move);
+    }
+
+    private enum DropPlace
+    {
+        Before,
+        Into,
+        After,
+    }
+
+    /// <summary>Where a drop at this point would go; null if not allowed.</summary>
+    private (LibraryNode Target, DropPlace Place)? DropTarget(DragEventArgs e, LibraryNode dragged)
+    {
+        if (NodeAt(e.Source) is not { } target || target == dragged)
+            return null;
+        var container = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>(includeSelf: true);
+        var header = container?.GetVisualDescendants().OfType<Control>().FirstOrDefault(c => c.Name == "PART_Header") ?? (Control?)container;
+        var y = header != null ? e.GetPosition(header).Y / Math.Max(1, header.Bounds.Height) : 0.5;
+        if (dragged.Library != null)
+            return target.Library != null ? (target, y < 0.5 ? DropPlace.Before : DropPlace.After) : null;
+        // Never into its own subtree.
+        if (Flatten([dragged]).Contains(target))
+            return null;
+        var canHold = target.Library != null || target.Item!.IsContainer;
+        if (canHold && (target.Library != null || y is > 0.25 and < 0.75))
+            return (target, DropPlace.Into);
+        return (target, y < 0.5 ? DropPlace.Before : DropPlace.After);
+    }
+
+    private LibraryNode? Dragged(DragEventArgs e) =>
+        e.DataTransfer.TryGetValue(NodeFormat) is { } key ? Flatten(_roots).FirstOrDefault(n => n.Key == key) : null;
+
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        if (e.DataTransfer.Contains(DataFormat.File))
+        {
+            e.DragEffects = NodeAt(e.Source) != null || _roots.Count > 0 ? DragDropEffects.Copy : DragDropEffects.None;
+            return;
+        }
+        e.DragEffects = Dragged(e) is { } dragged && DropTarget(e, dragged) != null ? DragDropEffects.Move : DragDropEffects.None;
+    }
+
+    private void OnDrop(object? sender, DragEventArgs e)
+    {
+        if (e.DataTransfer.TryGetFiles() is { } files)
+        {
+            var paths = files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
+            if (paths.Count > 0)
+                AddMedia(NodeAt(e.Source) ?? Selected, paths);
+            return;
+        }
+        if (Dragged(e) is not { } dragged || DropTarget(e, dragged) is not var (target, place))
+            return;
+        if (dragged.Library != null)
+        {
+            var ids = _roots.Where(r => r != dragged).Select(r => r.Key).ToList();
+            var at = ids.IndexOf(target.Key) + (place == DropPlace.After ? 1 : 0);
+            ids.Insert(at, dragged.Key);
+            Run(() => _service.Store.ReorderLibraries(ids));
+            return;
+        }
+        if (place == DropPlace.Into)
+        {
+            var (libraryId, parentId) = Location(target);
+            target.IsExpanded = true;
+            Run(() => _service.Store.MoveItem(dragged.Key, libraryId, parentId, int.MaxValue));
+            return;
+        }
+        var siblings = SiblingsOf(target).Where(s => s != dragged).ToList();
+        var index = siblings.IndexOf(target) + (place == DropPlace.After ? 1 : 0);
+        var item = target.Item!;
+        Run(() => _service.Store.MoveItem(dragged.Key, item.LibraryId, item.ParentId, index));
+    }
+}
+
+/// <summary>A library or item in the tree.</summary>
+public sealed class LibraryNode(LibraryRecord? library, ItemRecord? item, string? detail) : INotifyPropertyChanged
+{
+    private bool _isExpanded;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public LibraryRecord? Library { get; } = library;
+    public ItemRecord? Item { get; } = item;
+    public string Key => Library?.Id ?? Item!.Id;
+    public string Title => Library?.Name ?? Item!.Name;
+    public string? Detail { get; } = detail;
+    public string Tag => Library != null ? CategoryChoice.All.First(c => c.Value == Library.Category).Name + "库" : ItemKindNames.Of(Item!.Kind);
+    public ObservableCollection<LibraryNode> Children { get; } = [];
+
+    public bool IsExpanded
+    {
+        get => _isExpanded;
+        set
+        {
+            if (_isExpanded == value)
+                return;
+            _isExpanded = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsExpanded)));
+        }
+    }
+}

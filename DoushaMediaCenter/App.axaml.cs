@@ -7,6 +7,7 @@ using DoushaMediaCenter.Dispatch;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Mcp;
+using DoushaMediaCenter.MediaLibrary;
 using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Theming;
@@ -41,6 +42,7 @@ public partial class App : Application
         DispatchService = new DispatchService(Transcode.Store, () => Pipeline.Value.Dispatch, new S3DispatchStorage(Pipeline, Transcode));
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
+        Libraries = new LibraryService(Database, Pipeline);
         Publisher = new CatalogPublisher(Database, Pipeline);
         Mcp = new McpHost(this);
     }
@@ -68,6 +70,8 @@ public partial class App : Application
     public DispatchService DispatchService { get; }
 
     public DispatchServer Dispatch { get; }
+
+    public LibraryService Libraries { get; }
 
     public CatalogPublisher Publisher { get; }
 
