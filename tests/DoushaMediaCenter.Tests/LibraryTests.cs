@@ -124,6 +124,19 @@ public sealed class LibraryTests : IDisposable
         Assert.Equal(result.Root.Id, again.Root.Id);
         Assert.Equal(["试播集", "猫在袋子里", "第 3 集"], service.Store.ListChildren(library.Id, season.Id).Select(e => e.Name));
         Assert.Contains(handler.Requests, r => r.Contains("poster"));
+
+        // After the user reorders seasons, a later episode still finds its season by provider id.
+        service.Store.ReorderItems([season.Id]);
+        var e4 = new MediaFile(_db.AddVideo(), "y.mkv", "video/x-matroska");
+        await service.AddSeriesAsync(library.Id, null, Series(), [new EpisodeFile(e4, 1, 4)]);
+        Assert.Single(service.Store.ListChildren(library.Id, result.Root.Id));
+
+        // A movie collection with the same TMDb id is not mistaken for the series.
+        var other = service.Store.CreateLibrary("混合", LibraryCategory.Mixed);
+        var movie = await service.AddWorkAsync(other.Id, null, new ScrapedMetadata("1396", "某电影", ProviderIds: new Dictionary<string, string> { ["Tmdb"] = "1396" }),
+            [new MediaFile(_db.AddVideo(), "a.mkv", "video/x-matroska"), new MediaFile(_db.AddVideo(), "b.mkv", "video/x-matroska")]);
+        var show = await service.AddSeriesAsync(other.Id, null, Series(), [new EpisodeFile(new MediaFile(_db.AddVideo(), "z.mkv", "video/x-matroska"), 1, 1)]);
+        Assert.NotEqual(movie.Root.Id, show.Root.Id);
     }
 
     [Fact]

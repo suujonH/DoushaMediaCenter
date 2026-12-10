@@ -145,7 +145,9 @@ public sealed class LibraryService
     {
         var warnings = new List<string>();
         var created = new List<ItemRecord>();
-        var collection = FindExisting(libraryId, series.ProviderIdMap, ItemKind.Collection, null);
+        // Only a collection that already holds seasons (or nothing) is a series; TMDb movie and TV ids overlap.
+        var collection = FindExisting(libraryId, series.ProviderIdMap, ItemKind.Collection, null,
+            c => Store.ListChildren(libraryId, c.Id).All(child => child.Kind != ItemKind.Video));
         if (collection == null)
         {
             collection = Store.CreateItem(Apply(ItemRecord.New(libraryId, parentId, ItemKind.Collection, series.Title), series) with { SortOrder = -1 });
@@ -157,7 +159,12 @@ public sealed class LibraryService
         foreach (var group in files.Where(f => f.File.Kind == ItemKind.Video).GroupBy(f => f.Season).OrderBy(g => g.Key))
         {
             var seasonData = series.Seasons?.FirstOrDefault(s => s.Number == group.Key);
-            var session = existing.FirstOrDefault(i => i.ParentId == collection.Id && i.Kind == ItemKind.Session && i.SortOrder == group.Key);
+            var seasonName = string.IsNullOrWhiteSpace(seasonData?.Metadata.Title) ? SeasonName(group.Key) : seasonData.Metadata.Title;
+            var seasonIds = seasonData?.Metadata.ProviderIdMap ?? new Dictionary<string, string>();
+            // Match by the season's own provider id, else by name; sort orders change when the user reorders.
+            var sessions = existing.Where(i => i.ParentId == collection.Id && i.Kind == ItemKind.Session).ToList();
+            var session = sessions.FirstOrDefault(i => seasonIds.Count > 0 && seasonIds.All(p => i.ProviderIds.TryGetValue(p.Key, out var v) && v == p.Value))
+                          ?? sessions.FirstOrDefault(i => i.Name == seasonName);
             if (session == null)
             {
                 var meta = seasonData?.Metadata ?? new ScrapedMetadata("", SeasonName(group.Key));
@@ -200,7 +207,7 @@ public sealed class LibraryService
                     Store.SetImage(itemId, image.Type, ordinal++, sha256);
                 }
                 catch (Exception e) when (e is HttpRequestException or InvalidOperationException or InvalidDataException or IOException
-                                              or TaskCanceledException { CancellationToken.IsCancellationRequested: false })
+                                              || e is OperationCanceledException && !cancellationToken.IsCancellationRequested)
                 {
                     warnings.Add($"图片下载失败：{image.Url}（{e.Message}）");
                     Log.Warning("Scrape", $"Image download failed for {image.Url}: {e.Message}");
@@ -232,12 +239,13 @@ public sealed class LibraryService
 
     public static string SeasonName(int season) => season == 0 ? "特别篇" : $"第 {season} 季";
 
-    private ItemRecord? FindExisting(string libraryId, IReadOnlyDictionary<string, string> providerIds, ItemKind kind, string? parentId)
+    private ItemRecord? FindExisting(string libraryId, IReadOnlyDictionary<string, string> providerIds, ItemKind kind, string? parentId,
+        Func<ItemRecord, bool> accept)
     {
         foreach (var (provider, id) in providerIds)
         {
             var match = Store.FindByProviderId(provider, id)
-                .FirstOrDefault(i => i.LibraryId == libraryId && i.Kind == kind && (parentId == null || i.ParentId == parentId));
+                .FirstOrDefault(i => i.LibraryId == libraryId && i.Kind == kind && (parentId == null || i.ParentId == parentId) && accept(i));
             if (match != null)
                 return match;
         }

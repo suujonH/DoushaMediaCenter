@@ -81,7 +81,7 @@ public sealed class ItemEditorWindow : ChromeWindow
             var edit = Small("编辑…", () =>
             {
                 if (_children.SelectedItem is ItemRecord child)
-                    new ItemEditorWindow(_service, child.Id).Show(this);
+                    Open(_service, child.Id, this);
             });
             panel.Children.Add(Line(up, down, byName, addFiles, edit, remove));
             panel.Children.Add(_children);
@@ -103,6 +103,13 @@ public sealed class ItemEditorWindow : ChromeWindow
         Content = root;
 
         Reload();
+    }
+
+    /// <summary>Shows the editor unless the item was deleted meanwhile.</summary>
+    public static void Open(LibraryService service, string itemId, Window owner)
+    {
+        if (service.Store.GetItem(itemId) != null)
+            new ItemEditorWindow(service, itemId).Show(owner);
     }
 
     private void Reload()

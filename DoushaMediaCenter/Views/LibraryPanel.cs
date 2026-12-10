@@ -174,7 +174,8 @@ public sealed class LibraryPanel : UserControl
         _roots.Clear();
         foreach (var library in libraries)
         {
-            var node = new LibraryNode(library, null, null) { IsExpanded = _expanded.Contains(library.Id) || _knownLibraries.Add(library.Id) };
+            var isNew = _knownLibraries.Add(library.Id);
+            var node = new LibraryNode(library, null, null) { IsExpanded = _expanded.Contains(library.Id) || isNew };
             AddChildren(node, library.Id, null, byParent, sources, transcoded);
             _roots.Add(node);
         }
@@ -354,7 +355,7 @@ public sealed class LibraryPanel : UserControl
             _ = RenameAsync(node);
             return;
         }
-        new ItemEditorWindow(_service, node.Item!.Id).Show(owner);
+        ItemEditorWindow.Open(_service, node.Item!.Id, owner);
     }
 
     /// <summary>Runs a store write, reporting errors in the status line.</summary>

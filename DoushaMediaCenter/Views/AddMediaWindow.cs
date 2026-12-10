@@ -46,6 +46,8 @@ public sealed class AddMediaWindow : ChromeWindow
     private ScrapedMetadata? _scraped;
     private CancellationTokenSource? _busy;
     private bool _prefilled;
+    private bool _loadingSites;
+    private bool _siteChosen;
 
     /// <param name="paths">Files to add and preselect (e.g. dropped on the library panel).</param>
     /// <param name="preselect">SHA-256 of listed files to select, e.g. jobs chosen in the transcode list.</param>
@@ -90,6 +92,7 @@ public sealed class AddMediaWindow : ChromeWindow
         // Right: target, mode, search, results, editor.
         _auto.IsCheckedChanged += (_, _) => UpdateMode();
         _site.SelectionChanged += (_, _) => OnSiteChanged();
+        _site.DropDownClosed += (_, _) => _siteChosen = true;
         _shape.ItemsSource = ShapeChoice.All;
         _shape.SelectedIndex = 0;
         _shape.SelectionChanged += (_, _) => UpdateEpisodes();
@@ -174,12 +177,12 @@ public sealed class AddMediaWindow : ChromeWindow
         Content = grid;
 
         LoadTargets(libraryId, parentId);
+        LoadSites();
         if (preselect is { Count: > 0 })
             _showAdded.IsChecked = true;
         LoadCandidates();
         foreach (var row in _files.Where(r => preselect?.Contains(r.File.Sha256) == true))
             _fileList.SelectedItems?.Add(row);
-        LoadSites();
         UpdateMode();
         Closed += (_, _) => _busy?.Cancel();
         if (paths is { Count: > 0 })
@@ -224,7 +227,8 @@ public sealed class AddMediaWindow : ChromeWindow
     /// <summary>Records the files (hash, probe) if needed, adds them to the list and selects them.</summary>
     private async Task AddPathsAsync(IReadOnlyList<string> paths)
     {
-        var files = paths.SelectMany(p => Directory.Exists(p) ? Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories) : [p])
+        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+        var files = paths.SelectMany(p => Directory.Exists(p) ? Directory.EnumerateFiles(p, "*", options) : [p])
             .Where(File.Exists).ToList();
         var done = 0;
         foreach (var path in files)
@@ -283,10 +287,23 @@ public sealed class AddMediaWindow : ChromeWindow
 
     private void LoadSites()
     {
-        var current = (_site.SelectedItem as SiteChoice)?.Key ?? _service.Settings.LastProvider;
+        var current = (_site.SelectedItem as SiteChoice)?.Key;
+        // Until the user picks a site, the last used one wins once it is available (MetaTube loads later).
+        var wanted = _siteChosen ? current : _service.Settings.LastProvider ?? current;
         var sites = _service.Providers.Select(p => new SiteChoice(p.Key, p.Name)).ToList();
-        _site.ItemsSource = sites;
-        _site.SelectedItem = sites.FirstOrDefault(s => s.Key == current) ?? sites.FirstOrDefault();
+        var next = sites.FirstOrDefault(s => s.Key == wanted) ?? sites.FirstOrDefault(s => s.Key == current) ?? sites.FirstOrDefault();
+        _loadingSites = true;
+        try
+        {
+            _site.ItemsSource = sites;
+            _site.SelectedItem = next;
+        }
+        finally
+        {
+            _loadingSites = false;
+        }
+        if (next?.Key != current)
+            OnSiteChanged();
     }
 
     private async Task LoadMetaTubeSitesAsync()
@@ -311,6 +328,8 @@ public sealed class AddMediaWindow : ChromeWindow
 
     private void OnSiteChanged()
     {
+        if (_loadingSites)
+            return;
         _results.ItemsSource = null;
         UpdateEpisodes();
         if (Provider is { } p && p.Key.StartsWith("MetaTube:") && SelectedFiles().FirstOrDefault()?.Parsed.Code is { } code)
@@ -351,7 +370,10 @@ public sealed class AddMediaWindow : ChromeWindow
             if (results.Count > 0)
                 _results.SelectedIndex = 0;
         }
-        catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception e)
         {
             _status.Text = "搜索失败：" + e.Message;
         }
@@ -374,7 +396,10 @@ public sealed class AddMediaWindow : ChromeWindow
             UpdateEpisodes();
             _status.Text = $"{provider.Name}：{metadata.Title}" + (metadata.Seasons is { Count: > 0 } s ? $"（{s.Count} 季）" : "");
         }
-        catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception e)
         {
             _status.Text = "获取失败：" + e.Message;
         }
