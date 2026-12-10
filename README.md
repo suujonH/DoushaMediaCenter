@@ -1,0 +1,32 @@
+# DoushaMediaCenter
+
+DoushaMedia 的 Windows 桌面管理端（.NET 10 + Avalonia）。总体设计见 `ARCHITECTURE.md`。
+
+## MCP
+
+MediaCenter 内置 MCP 服务，供 AI Agent 查询文件与媒体信息、推算/入队转码、查看任务与 Worker、生成并发布 catalog.db。
+
+- 默认开启，只监听本机：`http://127.0.0.1:8781/mcp`（Streamable HTTP）。
+- 设置 › MCP：开关、状态、“复制配置”（生成下面的 `.mcp.json`）；端口与访问令牌在“高级”里。
+- 无窗口模式：`DoushaMediaCenter.exe --mcp-stdio`，供以子进程方式启动 MCP 的 Agent 使用。
+- `cancel_job`、`publish_catalog` 需要传 `confirm=true`；`get_settings` 不返回任何密钥。
+
+```json
+{
+  "mcpServers": {
+    "doushamedia": {
+      "type": "http",
+      "url": "http://127.0.0.1:8781/mcp",
+      "headers": { "Authorization": "Bearer <令牌，未设置则删去 headers>" }
+    },
+    "doushamedia-stdio": {
+      "type": "stdio",
+      "command": "C:\\path\\to\\DoushaMediaCenter.exe",
+      "args": ["--mcp-stdio"]
+    }
+  }
+}
+```
+
+工具：`list_files`、`get_file`、`find_orphans`、`add_files`、`list_tasks`、`get_task`、`list_presets`、`plan_transcode`、`queue_transcode`、`list_jobs`、`get_job`、`retry_job`、`cancel_job`、`list_workers`、`export_catalog`、`publish_catalog`、`get_settings`。
+资源：`doushamedia://architecture`（设计文档）、`doushamedia://schema`（resource.db 结构）。

@@ -6,6 +6,7 @@ using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Dispatch;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Mcp;
 using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Theming;
@@ -41,6 +42,7 @@ public partial class App : Application
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
         Publisher = new CatalogPublisher(Database, Pipeline);
+        Mcp = new McpHost(this);
     }
 
     public static new App Current => (App)Application.Current!;
@@ -69,6 +71,8 @@ public partial class App : Application
 
     public CatalogPublisher Publisher { get; }
 
+    public McpHost Mcp { get; }
+
     /// <summary>Dispatch server state shown in Settings, e.g. "运行中：http://0.0.0.0:8780".</summary>
     public string DispatchStatus { get; private set; } = "未启动";
 
@@ -91,8 +95,18 @@ public partial class App : Application
         using (Database.Open())
         {
         }
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { Args: var args } headless && McpHost.IsStdioMode(args))
+        {
+            // Agent-spawned: serve MCP over stdin/stdout with no window (and no servers), exit when the client leaves.
+            Log.Info("App", $"MCP stdio mode, database {Database.FilePath}");
+            _ = Mcp.RunStdioAsync().ContinueWith(_ => Avalonia.Threading.Dispatcher.UIThread.Post(() => headless.Shutdown()), TaskScheduler.Default);
+            base.OnFrameworkInitializationCompleted();
+            return;
+        }
+
         Theme.Load();
         _ = Dispatch.ApplyAsync();
+        _ = Mcp.Server.ApplyAsync();
         Log.Info("App", $"Started, database {Database.FilePath}");
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -100,6 +114,7 @@ public partial class App : Application
             desktop.MainWindow = new MainWindow(desktop.Args?.FirstOrDefault());
             // Let workers see a clean stop rather than a dropped connection.
             desktop.Exit += (_, _) => Dispatch.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
+            desktop.Exit += (_, _) => Mcp.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
         }
 
         base.OnFrameworkInitializationCompleted();
