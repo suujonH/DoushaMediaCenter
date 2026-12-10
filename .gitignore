@@ -481,5 +481,6 @@ $RECYCLE.BIN/
 # Vim temporary swap files
 *.swp
 
-# Native libraries fetched locally (libmpv)
-/lib/
+# Native libraries fetched by lib/fetch-libmpv.ps1
+/lib/*
+!/lib/fetch-libmpv.ps1

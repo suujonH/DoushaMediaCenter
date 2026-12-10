@@ -20,7 +20,7 @@
     <PackageReference Include="Dock.Model.Avalonia" Version="12.2.0" />
   </ItemGroup>
 
-  <!-- libmpv is not committed; place it in <repo>/lib to run locally. -->
+  <!-- libmpv is not committed; run lib/fetch-libmpv.ps1 to fetch it. -->
   <ItemGroup>
     <None Include="..\lib\libmpv-2.dll" Condition="Exists('..\lib\libmpv-2.dll')" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
