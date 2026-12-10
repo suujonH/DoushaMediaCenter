@@ -12,6 +12,7 @@ public static class MainDockLayout
     public const string DocumentsId = "Documents";
     public const string TasksId = "Tasks";
     public const string LogId = "Log";
+    public const string MetadataId = "Metadata";
 
     public static IRootDock Create(Factory factory, object playerContent)
     {
@@ -41,6 +42,15 @@ public static class MainDockLayout
         root.DefaultDockable = documents;
         return root;
     }
+
+    /// <summary>Metadata of the current video; opened from the Layout menu.</summary>
+    public static IDockable CreateMetadata(object content) => new Document
+    {
+        Id = MetadataId,
+        Title = "元数据",
+        Content = content,
+        CanClose = true,
+    };
 
     /// <summary>The log panel; opened from the Layout menu.</summary>
     public static IDockable CreateLog(object content) => new Document

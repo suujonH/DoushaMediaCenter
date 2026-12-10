@@ -1,0 +1,26 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:playback="using:DoushaMediaCenter.Playback"
+             x:Class="DoushaMediaCenter.Views.MetadataPanel">
+    <!-- Nothing at all is shown while no video is loaded. -->
+    <ScrollViewer>
+        <ItemsControl x:Name="Entries" Grid.IsSharedSizeScope="True" Margin="0,4">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="playback:MetadataEntry">
+                    <Border Padding="12,6" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                            BorderThickness="0,0,0,1">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="Name" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding Name}" Margin="0,0,24,0" MaxWidth="240" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                            <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" />
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+    </ScrollViewer>
+</UserControl>

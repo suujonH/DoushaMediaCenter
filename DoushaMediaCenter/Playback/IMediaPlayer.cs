@@ -29,4 +29,11 @@ public sealed record PlaybackState(
     TimeSpan Duration)
 {
     public static readonly PlaybackState Empty = new(null, false, true, TimeSpan.Zero, TimeSpan.Zero);
+
+    /// <summary>
+    /// Descriptive tags of the loaded file (title, artist, comment, ...), in file order; not technical stream data.
+    /// </summary>
+    public IReadOnlyList<MetadataEntry> Metadata { get; init; } = [];
 }
+
+public sealed record MetadataEntry(string Name, string Value);

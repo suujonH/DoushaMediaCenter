@@ -36,6 +36,7 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
         LibMpv.mpv_observe_property(_mpv, 0, "time-pos", MpvFormat.Double);
         LibMpv.mpv_observe_property(_mpv, 0, "duration", MpvFormat.Double);
         LibMpv.mpv_observe_property(_mpv, 0, "path", MpvFormat.String);
+        LibMpv.mpv_observe_property(_mpv, 0, "metadata", MpvFormat.Node);
 
         _eventThread = new Thread(EventLoop) { IsBackground = true, Name = "mpv events" };
         _eventThread.Start();
@@ -122,7 +123,7 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
                     var end = (MpvEventEndFile*)ev->Data;
                     Logging.Log.Write(end->Reason == 4 ? Logging.LogLevel.Warning : Logging.LogLevel.Info, "Player",
                         end->Reason == 4 ? $"Playback ended: {LibMpv.ErrorString(end->Error)}" : $"Playback ended (reason {end->Reason})");
-                    Update(_state with { IsLoaded = false, Position = TimeSpan.Zero, Duration = TimeSpan.Zero });
+                    Update(_state with { IsLoaded = false, Position = TimeSpan.Zero, Duration = TimeSpan.Zero, Metadata = [] });
                     break;
                 case MpvEventId.PropertyChange:
                     OnPropertyChange((MpvEventProperty*)ev->Data);
@@ -142,6 +143,7 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
             "time-pos" => state with { Position = hasValue ? FromSeconds(*(double*)prop->Data) : TimeSpan.Zero },
             "duration" => state with { Duration = hasValue ? FromSeconds(*(double*)prop->Data) : TimeSpan.Zero },
             "path" => state with { Path = hasValue ? Marshal.PtrToStringUTF8(*(nint*)prop->Data) : null },
+            "metadata" => state with { Metadata = hasValue ? ReadMetadata((MpvNode*)prop->Data) : [] },
             _ => state,
         };
         Update(state);
@@ -180,6 +182,25 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
             for (var i = 0; i < args.Length; i++)
                 Marshal.FreeCoTaskMem(native[i]);
         }
+    }
+
+    /// <summary>Reads mpv's "metadata" node: a map of tag name to string value.</summary>
+    private static IReadOnlyList<MetadataEntry> ReadMetadata(MpvNode* node)
+    {
+        if (node->Format != MpvFormat.NodeMap || node->List == null)
+            return [];
+        var list = node->List;
+        var entries = new List<MetadataEntry>(list->Count);
+        for (var i = 0; i < list->Count; i++)
+        {
+            var value = list->Values[i];
+            if (value.Format != MpvFormat.String)
+                continue;
+            entries.Add(new MetadataEntry(
+                Marshal.PtrToStringUTF8((nint)list->Keys[i]) ?? "",
+                Marshal.PtrToStringUTF8((nint)value.String) ?? ""));
+        }
+        return entries;
     }
 
     private static string Seconds(TimeSpan t) => t.TotalSeconds.ToString("0.######", CultureInfo.InvariantCulture);

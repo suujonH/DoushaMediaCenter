@@ -39,6 +39,7 @@ public partial class MainWindow : ChromeWindow
         var documents = (IDock)factory.FindDockable(layout, d => d.Id == MainDockLayout.DocumentsId)!;
         var layoutController = new LayoutController(factory, layout, documents);
         layoutController.Register(playerDockable, "Media", "播放器");
+        layoutController.Register(MainDockLayout.CreateMetadata(new MetadataPanel(_player)), "Media", "元数据");
         layoutController.Register(MainDockLayout.CreateTasks(new TasksPanel(App.Current.Tasks)), "Tools", "任务中心");
         layoutController.Register(MainDockLayout.CreateLog(new LogPanel()), "Tools", "Log");
         layoutController.Attach();

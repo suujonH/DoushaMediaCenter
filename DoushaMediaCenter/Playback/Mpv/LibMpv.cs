@@ -62,6 +62,9 @@ internal enum MpvFormat
     Int64 = 4,
     Double = 5,
     Node = 6,
+    NodeArray = 7,
+    NodeMap = 8,
+    ByteArray = 9,
 }
 
 internal enum MpvEventId
@@ -106,6 +109,25 @@ internal struct MpvEventEndFile
 {
     public int Reason; // 0 eof, 2 stop, 3 quit, 4 error, 5 redirect
     public int Error;
+}
+
+[StructLayout(LayoutKind.Explicit)]
+internal unsafe struct MpvNode
+{
+    [FieldOffset(0)] public byte* String;
+    [FieldOffset(0)] public int Flag;
+    [FieldOffset(0)] public long Int64;
+    [FieldOffset(0)] public double Double;
+    [FieldOffset(0)] public MpvNodeList* List;
+    [FieldOffset(8)] public MpvFormat Format;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct MpvNodeList
+{
+    public int Count;
+    public MpvNode* Values;
+    public byte** Keys;
 }
 
 [StructLayout(LayoutKind.Sequential)]
