@@ -5,16 +5,17 @@ using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Library;
 
-/// <summary>Computes a file's SHA-256 and records it in the File table.</summary>
-public sealed class HashFileTask(string path, FileStore files) : TrackedTask(TaskKind.Hash, Path.GetFileName(path))
+/// <summary>Computes a file's SHA-256 and records it in File.</summary>
+public sealed class HashFileTask(MetadataGroup job) : TrackedTask(TaskKind.Hash, "计算 SHA-256")
 {
-    public string FilePath => path;
+    private readonly long _size = new FileInfo(job.FilePath).Length;
 
-    /// <summary>Set once the task has completed.</summary>
-    public string? Sha256 { get; private set; }
+    public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Disk(job.FilePath)];
+    public override double Weight => _size;
 
     protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
     {
+        var path = job.FilePath;
         var info = new FileInfo(path);
         var total = info.Length;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -36,9 +37,9 @@ public sealed class HashFileTask(string path, FileStore files) : TrackedTask(Tas
         }
 
         var sha256 = Convert.ToHexStringLower(hash.GetHashAndReset());
-        Sha256 = sha256;
-        files.Upsert(new FileRecord(sha256, total, new DateTimeOffset(info.LastWriteTimeUtc)));
-        progress.Report(1, $"{Size.Format(total)} · SHA-256 {sha256[..12]}…");
+        job.Store.Files.Upsert(new FileRecord(sha256, total, new DateTimeOffset(info.LastWriteTimeUtc)));
+        job.Sha256 = sha256;
+        progress.Report(1, $"{Size.Format(total)} · {sha256[..12]}…");
     }
 }
 

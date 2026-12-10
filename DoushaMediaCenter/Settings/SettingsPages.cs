@@ -9,5 +9,6 @@ public static class SettingsPages
     [
         new("Global", () => new GlobalSettingsView()),
         new("Log", () => new LogSettingsView()),
+        new("Tasks", () => new TaskSettingsView()),
     ];
 }

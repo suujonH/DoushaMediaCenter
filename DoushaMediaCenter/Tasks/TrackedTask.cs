@@ -6,8 +6,11 @@ namespace DoushaMediaCenter.Tasks;
 
 public enum TaskKind
 {
+    Metadata,
     Hash,
     Probe,
+    BitRate,
+    Save,
     Upload,
     Scrape,
     Download,
@@ -22,11 +25,22 @@ public enum TaskState
     Completed,
     Failed,
     Canceled,
+
+    /// <summary>Not run because a task it depends on failed or was canceled.</summary>
+    Skipped,
+}
+
+public enum TaskPriority
+{
+    Normal,
+    High,
 }
 
 /// <summary>
-/// A unit of background work shown in the task center. Subclasses implement <see cref="ExecuteAsync"/>;
-/// <see cref="TaskCenter"/> owns scheduling and state transitions. Properties change on the UI thread only.
+/// A unit of background work shown in the task center. Leaf tasks implement <see cref="ExecuteAsync"/> and declare
+/// the resource pools they need (<see cref="Pools"/>) and the sibling tasks they wait for (<see cref="DependsOn"/>);
+/// a <see cref="TaskGroup"/> only aggregates its children. <see cref="SlotScheduler"/> owns scheduling and state
+/// transitions. Bindable properties change on the UI thread only.
 /// </summary>
 public abstract class TrackedTask : INotifyPropertyChanged
 {
@@ -36,6 +50,8 @@ public abstract class TrackedTask : INotifyPropertyChanged
     private double? _progress;
     private string? _message;
     private string? _error;
+    private string? _waitReason;
+    private readonly List<TrackedTask> _dependsOn = [];
     private readonly TaskCompletionSource<TaskState> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     protected TrackedTask(TaskKind kind, string title)
@@ -51,18 +67,34 @@ public abstract class TrackedTask : INotifyPropertyChanged
     public TaskKind Kind { get; }
     public string Title { get; }
     public DateTimeOffset CreatedAt { get; }
+    public TaskPriority Priority { get; init; }
+
+    /// <summary>The group this task belongs to, or null for a top-level task.</summary>
+    public TaskGroup? Parent { get; internal set; }
+
+    /// <summary>Names of the resource pools (see <see cref="ResourcePools"/>) held while running; all or none.</summary>
+    public virtual IReadOnlyList<string> Pools => [];
+
+    /// <summary>Tasks that must complete first. Set before the task is submitted.</summary>
+    public IReadOnlyList<TrackedTask> DependsOn => _dependsOn;
+
+    /// <summary>Relative amount of work, used to weight the progress of the parent group (e.g. bytes read).</summary>
+    public virtual double Weight => 1;
 
     public TaskState State { get => _state; private set => Set(ref _state, value, nameof(IsActive)); }
     public DateTimeOffset? StartedAt { get => _startedAt; private set => Set(ref _startedAt, value); }
     public DateTimeOffset? EndedAt { get => _endedAt; private set => Set(ref _endedAt, value, nameof(Duration)); }
 
     /// <summary>0..1, or null while the amount of work is unknown.</summary>
-    public double? Progress { get => _progress; private set => Set(ref _progress, value, nameof(HasProgress)); }
+    public double? Progress { get => _progress; protected set => Set(ref _progress, value, nameof(HasProgress)); }
 
     /// <summary>Live status text, e.g. "1.2 GB / 6.9 GB · 850 MB/s".</summary>
-    public string? Message { get => _message; private set => Set(ref _message, value); }
+    public string? Message { get => _message; protected set => Set(ref _message, value); }
 
     public string? Error { get => _error; private set => Set(ref _error, value); }
+
+    /// <summary>Why a queued task has not started, e.g. "等待：编码 1/1". Null otherwise.</summary>
+    public string? WaitReason { get => _waitReason; private set => Set(ref _waitReason, value); }
 
     public bool HasProgress => _progress.HasValue;
     public bool IsActive => _state is TaskState.Queued or TaskState.Running;
@@ -73,7 +105,20 @@ public abstract class TrackedTask : INotifyPropertyChanged
 
     internal CancellationTokenSource Cancellation { get; } = new();
 
+    /// <summary>Scheduler bookkeeping; guarded by the scheduler's lock, independent of the UI-thread properties.</summary>
+    internal TaskState ScheduledState { get; set; }
+    internal long Sequence { get; set; }
+    internal DateTime? ReadySince { get; set; }
+    internal string? PendingWaitReason { get; set; }
+
     public void Cancel() => Cancellation.Cancel();
+
+    /// <summary>Adds a task that must complete before this one starts.</summary>
+    public TrackedTask After(params TrackedTask[] tasks)
+    {
+        _dependsOn.AddRange(tasks);
+        return this;
+    }
 
     /// <summary>Runs on a thread-pool thread; report through <paramref name="progress"/>, honour the token.</summary>
     protected internal abstract Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken);
@@ -81,7 +126,8 @@ public abstract class TrackedTask : INotifyPropertyChanged
     internal void MarkRunning() => Dispatcher.UIThread.Post(() =>
     {
         State = TaskState.Running;
-        StartedAt = DateTimeOffset.Now;
+        StartedAt ??= DateTimeOffset.Now;
+        WaitReason = null;
     });
 
     internal void MarkFinished(TaskState state, string? error = null) => Dispatcher.UIThread.Post(() =>
@@ -89,9 +135,16 @@ public abstract class TrackedTask : INotifyPropertyChanged
         State = state;
         EndedAt = DateTimeOffset.Now;
         Error = error;
+        WaitReason = null;
         if (state == TaskState.Completed)
             Progress = 1;
         _completion.TrySetResult(state);
+    });
+
+    internal void ShowWaitReason(string? reason) => Dispatcher.UIThread.Post(() =>
+    {
+        if (State == TaskState.Queued)
+            WaitReason = reason;
     });
 
     internal void ApplyProgress(double? progress, string? message)
@@ -103,7 +156,7 @@ public abstract class TrackedTask : INotifyPropertyChanged
         Message = message;
     }
 
-    private void Set<T>(ref T field, T value, string? alsoChanged = null, [CallerMemberName] string? name = null)
+    protected void Set<T>(ref T field, T value, string? alsoChanged = null, [CallerMemberName] string? name = null)
     {
         if (EqualityComparer<T>.Default.Equals(field, value))
             return;

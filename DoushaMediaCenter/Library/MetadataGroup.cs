@@ -1,0 +1,38 @@
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Tasks;
+
+namespace DoushaMediaCenter.Library;
+
+/// <summary>
+/// "获取元数据" for one local file. Children: hash (skipped when File already has a row with the same size and last-write time) and probe at
+/// once; the probe then adds a bit-rate measurement per stream lacking one, and a save step that waits for all of
+/// them. Children share their results through this group.
+/// </summary>
+public sealed class MetadataGroup : TaskGroup
+{
+    public MetadataGroup(string path, string? cachedSha256, Stores stores) : base(TaskKind.Metadata, System.IO.Path.GetFileName(path))
+    {
+        FilePath = path;
+        Sha256 = cachedSha256;
+        Store = stores;
+        Hash = cachedSha256 == null ? Add(new HashFileTask(this)) : null;
+        Add(new ProbeMediaTask(this));
+    }
+
+    public sealed record Stores(FileStore Files, MediaInfoStore MediaInfo);
+
+    public string FilePath { get; }
+    public Stores Store { get; }
+
+    /// <summary>Null until the hash task completes, unless taken from the cache.</summary>
+    public string? Sha256 { get; set; }
+
+    /// <summary>The hash task, or null when the cached hash is used.</summary>
+    public HashFileTask? Hash { get; }
+
+    /// <summary>Set by the probe; bit-rate tasks fill in missing bit rates before saving.</summary>
+    public MediaProbeResult? Probe { get; set; }
+
+    /// <summary>Measured bit rates by stream index, filled by the bit-rate tasks (thread-pool threads).</summary>
+    public System.Collections.Concurrent.ConcurrentDictionary<int, long> MeasuredBitRates { get; } = new();
+}

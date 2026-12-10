@@ -4,6 +4,61 @@
              xmlns:views="using:DoushaMediaCenter.Views"
              x:Class="DoushaMediaCenter.Views.TasksPanel"
              x:DataType="tasks:TaskCenter">
+    <UserControl.Styles>
+        <Style Selector="ToggleButton.expander">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="6" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+        </Style>
+        <!-- The theme paints checked/hovered toggles with the accent; keep the chevron plain. -->
+        <Style Selector="ToggleButton.expander:checked /template/ ContentPresenter#PART_ContentPresenter, ToggleButton.expander:pointerover /template/ ContentPresenter#PART_ContentPresenter, ToggleButton.expander:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseHighBrush}" />
+        </Style>
+        <Style Selector="ToggleButton.expander:checked Path">
+            <Setter Property="RenderTransform" Value="rotate(90deg)" />
+        </Style>
+    </UserControl.Styles>
+    <UserControl.Resources>
+        <DataTemplate x:Key="ChildTemplate" x:DataType="tasks:TrackedTask">
+            <Grid Margin="0,3" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Border Padding="4,0" CornerRadius="3" VerticalAlignment="Center"
+                            Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+                        <TextBlock Text="{Binding Kind, Converter={x:Static views:TasksPanel.KindText}}" FontSize="10" />
+                    </Border>
+                    <TextBlock Text="{Binding Title}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                    <TextBlock Text="{Binding State, Converter={x:Static views:TasksPanel.StateText}}"
+                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                               VerticalAlignment="Center" FontSize="11" />
+                    <Button Content="取消" Padding="6,0" FontSize="11" IsVisible="{Binding IsActive}"
+                            Command="{Binding $parent[views:TasksPanel].CancelCommand}"
+                            CommandParameter="{Binding}" />
+                </StackPanel>
+                <ProgressBar Grid.Row="1" Grid.ColumnSpan="2" Margin="0,3,0,2" Maximum="1" MinHeight="2" Height="2"
+                             Value="{Binding Progress, TargetNullValue=0}"
+                             IsIndeterminate="{Binding !HasProgress}"
+                             IsVisible="{Binding State, Converter={x:Static views:TasksPanel.IsRunning}}" />
+                <TextBlock Grid.Row="2" Grid.ColumnSpan="2" FontSize="11" TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                           Text="{Binding Message}"
+                           IsVisible="{Binding WaitReason, Converter={x:Static ObjectConverters.IsNull}}" />
+                <TextBlock Grid.Row="2" Grid.ColumnSpan="2" FontSize="11" TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                           Text="{Binding WaitReason}"
+                           IsVisible="{Binding WaitReason, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                <TextBlock Grid.Row="2" Grid.ColumnSpan="2" FontSize="11" TextWrapping="Wrap"
+                           Foreground="#E5484D" Text="{Binding Error}"
+                           IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                <TextBlock Grid.Row="3" Grid.ColumnSpan="2" FontSize="10"
+                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                           Text="{Binding Duration, Converter={x:Static views:TasksPanel.DurationText}}" />
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
     <DockPanel>
         <Border DockPanel.Dock="Top" Padding="8,6"
                 BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1">
@@ -14,8 +69,61 @@
                        Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
             <ScrollViewer>
                 <ItemsControl ItemsSource="{Binding Tasks}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="tasks:TrackedTask">
+                    <ItemsControl.DataTemplates>
+                        <!-- TaskGroup must come first: templates are matched in order -->
+                        <DataTemplate DataType="tasks:TaskGroup" x:DataType="tasks:TaskGroup">
+                            <Border Padding="12,8" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                                    BorderThickness="0,0,0,1">
+                                <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+                                    <ToggleButton x:Name="Expander" Classes="expander" VerticalAlignment="Center">
+                                        <Path Data="M 0,0 L 5,4 L 0,8 Z" Fill="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                                              Width="5" Height="8" Stretch="Fill" />
+                                    </ToggleButton>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                        <Border Padding="5,0" CornerRadius="3" VerticalAlignment="Center"
+                                                Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+                                            <TextBlock Text="{Binding Kind, Converter={x:Static views:TasksPanel.KindText}}" FontSize="11" />
+                                        </Border>
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="{Binding State, Converter={x:Static views:TasksPanel.StateText}}"
+                                                   Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                                                   VerticalAlignment="Center" FontSize="12" />
+                                        <Button Content="取消" Padding="8,1" FontSize="12" IsVisible="{Binding IsActive}"
+                                                Command="{Binding $parent[views:TasksPanel].CancelCommand}"
+                                                CommandParameter="{Binding}" />
+                                    </StackPanel>
+                                    <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" Margin="0,6,0,4" Maximum="1" MinHeight="4"
+                                                 Value="{Binding Progress, TargetNullValue=0}"
+                                                 IsIndeterminate="{Binding !HasProgress}" IsVisible="{Binding IsActive}" />
+                                    <TextBlock Grid.Row="2" Grid.ColumnSpan="3" FontSize="12" TextTrimming="CharacterEllipsis"
+                                               Text="{Binding Message}"
+                                               IsVisible="{Binding WaitReason, Converter={x:Static ObjectConverters.IsNull}}" />
+                                    <TextBlock Grid.Row="2" Grid.ColumnSpan="3" FontSize="12" TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                                               Text="{Binding WaitReason}"
+                                               IsVisible="{Binding WaitReason, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                    <TextBlock Grid.Row="2" Grid.ColumnSpan="3" FontSize="12" TextWrapping="Wrap"
+                                               Foreground="#E5484D" Text="{Binding Error}"
+                                               IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                    <TextBlock Grid.Row="3" Grid.ColumnSpan="3" FontSize="11" Margin="0,2,0,0"
+                                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}">
+                                        <TextBlock.Text>
+                                            <MultiBinding Converter="{x:Static views:TasksPanel.TimeText}">
+                                                <Binding Path="CreatedAt" />
+                                                <Binding Path="StartedAt" />
+                                                <Binding Path="EndedAt" />
+                                            </MultiBinding>
+                                        </TextBlock.Text>
+                                    </TextBlock>
+                                    <ItemsControl Grid.Row="4" Grid.ColumnSpan="3" Margin="20,6,0,0" ItemsSource="{Binding Children}"
+                                                  ItemTemplate="{StaticResource ChildTemplate}"
+                                                  IsVisible="{Binding IsChecked, ElementName=Expander, FallbackValue=False}" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                        <DataTemplate DataType="tasks:TrackedTask" x:DataType="tasks:TrackedTask">
                             <Border Padding="12,8" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                                     BorderThickness="0,0,0,1">
                                 <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
@@ -38,7 +146,12 @@
                                                  Value="{Binding Progress, TargetNullValue=0}"
                                                  IsIndeterminate="{Binding !HasProgress}" IsVisible="{Binding IsActive}" />
                                     <TextBlock Grid.Row="2" Grid.ColumnSpan="2" FontSize="12" TextTrimming="CharacterEllipsis"
-                                               Text="{Binding Message}" />
+                                               Text="{Binding Message}"
+                                               IsVisible="{Binding WaitReason, Converter={x:Static ObjectConverters.IsNull}}" />
+                                    <TextBlock Grid.Row="2" Grid.ColumnSpan="2" FontSize="12" TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                                               Text="{Binding WaitReason}"
+                                               IsVisible="{Binding WaitReason, Converter={x:Static ObjectConverters.IsNotNull}}" />
                                     <TextBlock Grid.Row="2" Grid.ColumnSpan="2" FontSize="12" TextWrapping="Wrap"
                                                Foreground="#E5484D" Text="{Binding Error}"
                                                IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}" />
@@ -55,7 +168,7 @@
                                 </Grid>
                             </Border>
                         </DataTemplate>
-                    </ItemsControl.ItemTemplate>
+                    </ItemsControl.DataTemplates>
                 </ItemsControl>
             </ScrollViewer>
         </Panel>

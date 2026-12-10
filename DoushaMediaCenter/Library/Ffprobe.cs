@@ -4,16 +4,26 @@ using System.Text.Json;
 
 namespace DoushaMediaCenter.Library;
 
+/// <param name="StreamIndex">Index in the file, for ffprobe/ffmpeg stream selection; not stored.</param>
 public sealed record VideoStreamInfo(
-    int StreamIndex, string? Codec, string? Profile, string? PixelFormat, int? Width,
-    int? Height, int? FrameRateNum, int? FrameRateDen, long? BitRate, int? Rotation, bool IsImage, bool IsDefault,
-    string? Language, string? Title);
+    int StreamIndex, string? Codec, string? Profile, string? PixelFormat, int? Width, int? Height, int? FrameRateNum,
+    int? FrameRateDen, long? BitRate, int? Rotation, string? Language, string? Title);
 
+/// <param name="TrackIndex">0-based among the file's audio streams (ffmpeg's a:N).</param>
 public sealed record AudioStreamInfo(
-    int StreamIndex, string? Codec, string? Profile, int? SampleRate, int? Channels,
+    int StreamIndex, int TrackIndex, string? Codec, string? Profile, int? SampleRate, int? Channels,
     string? ChannelLayout, long? BitRate, bool IsDefault, string? Language, string? Title);
 
-public sealed record MediaProbeResult(IReadOnlyList<VideoStreamInfo> Video, IReadOnlyList<AudioStreamInfo> Audio);
+/// <summary>A still picture stored as a stream, e.g. cover art.</summary>
+public sealed record CoverInfo(int StreamIndex, int CoverIndex, string? Codec, int? Width, int? Height, string? Title);
+
+/// <param name="Video">The main video stream (the default one, else the first), or null for audio-only files.</param>
+/// <param name="Container">ffprobe's demuxer name, e.g. "matroska,webm".</param>
+/// <param name="Duration">Container duration in seconds, if known.</param>
+/// <param name="BitRate">Overall bit rate of the file, if known.</param>
+public sealed record MediaProbeResult(
+    VideoStreamInfo? Video, IReadOnlyList<AudioStreamInfo> Audio, IReadOnlyList<CoverInfo> Covers,
+    string? Container, double? Duration, long? BitRate);
 
 /// <summary>Reads stream information with ffprobe (next to the executable, else on PATH).</summary>
 public static class Ffprobe
@@ -25,7 +35,7 @@ public static class Ffprobe
     {
         var start = new ProcessStartInfo(Locate())
         {
-            ArgumentList = { "-v", "error", "-print_format", "json", "-show_streams", path },
+            ArgumentList = { "-v", "error", "-print_format", "json", "-show_streams", "-show_format", path },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
@@ -70,13 +80,17 @@ public static class Ffprobe
 
     private static MediaProbeResult Parse(string json)
     {
-        var video = new List<VideoStreamInfo>();
+        var video = new List<(VideoStreamInfo Info, bool IsDefault)>();
         var audio = new List<AudioStreamInfo>();
+        var covers = new List<CoverInfo>();
         using var doc = JsonDocument.Parse(json);
-        if (!doc.RootElement.TryGetProperty("streams", out var streams))
-            return new MediaProbeResult(video, audio);
+        var format = doc.RootElement.TryGetProperty("format", out var f) ? f : default;
+        var duration = Str(format, "duration") is { } d ? ParseSeconds(d) : null;
+        var streams = doc.RootElement.TryGetProperty("streams", out var list) && list.ValueKind == JsonValueKind.Array
+            ? list.EnumerateArray().ToList()
+            : [];
 
-        foreach (var s in streams.EnumerateArray())
+        foreach (var s in streams)
         {
             var index = Int(s, "index") ?? 0;
             var tags = s.TryGetProperty("tags", out var t) ? t : default;
@@ -88,19 +102,97 @@ public static class Ffprobe
             var isDefault = Flag(s, "default");
             switch (Str(s, "codec_type"))
             {
+                case "video" when Flag(s, "attached_pic") || Flag(s, "still_image"):
+                    // Matroska names cover attachments by file name; ID3 pictures carry their type as a comment.
+                    covers.Add(new CoverInfo(index, covers.Count, Str(s, "codec_name"), Int(s, "width"), Int(s, "height"),
+                        title ?? Str(tags, "filename") ?? Str(tags, "comment")));
+                    break;
                 case "video":
                     var (num, den) = Rate(Str(s, "avg_frame_rate")) ?? Rate(Str(s, "r_frame_rate")) ?? (null, null);
-                    video.Add(new VideoStreamInfo(index, Str(s, "codec_name"), Str(s, "profile"), Str(s, "pix_fmt"), Int(s, "width"), Int(s, "height"), num, den, bitRate,
-                        Rotation(s, tags), Flag(s, "attached_pic") || Flag(s, "still_image"), isDefault, language, title));
+                    video.Add((new VideoStreamInfo(index, Str(s, "codec_name"), Str(s, "profile"), Str(s, "pix_fmt"),
+                        Int(s, "width"), Int(s, "height"), num, den, bitRate, Rotation(s, tags), language, title), isDefault));
                     break;
                 case "audio":
-                    audio.Add(new AudioStreamInfo(index, Str(s, "codec_name"), Str(s, "profile"), Int(s, "sample_rate"), Int(s, "channels"), Str(s, "channel_layout"),
-                        bitRate, isDefault, language, title));
+                    audio.Add(new AudioStreamInfo(index, audio.Count, Str(s, "codec_name"), Str(s, "profile"),
+                        Int(s, "sample_rate"), Int(s, "channels"), Str(s, "channel_layout"), bitRate, isDefault, language, title));
                     break;
             }
         }
-        return new MediaProbeResult(video, audio);
+        // One video stream per file is recorded: the default one, else the first.
+        var main = video.FirstOrDefault(v => v.IsDefault).Info ?? video.FirstOrDefault().Info;
+        return new MediaProbeResult(main, audio, covers, Str(format, "format_name"), duration, Long(format, "bit_rate"));
     }
+
+    /// <summary>
+    /// Average bit rate of one stream from its packets: total size × 8 / time span. Reads the whole file, so it is
+    /// slow on large files; <paramref name="onProgress"/> gets 0..1 when <paramref name="duration"/> is known.
+    /// </summary>
+    public static async Task<long> MeasureBitRateAsync(string path, int streamIndex, double? duration,
+        Action<double?> onProgress, CancellationToken cancellationToken)
+    {
+        var start = new ProcessStartInfo(Locate())
+        {
+            ArgumentList =
+            {
+                "-v", "error", "-select_streams", streamIndex.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "-show_entries", "packet=pts_time,duration_time,size", "-of", "compact=p=0", path,
+            },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
+        var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        long bytes = 0;
+        double? first = null, end = null;
+        try
+        {
+            while (await process.StandardOutput.ReadLineAsync(cancellationToken) is { } line)
+            {
+                double? pts = null, length = null;
+                foreach (var field in line.Split('|'))
+                {
+                    var eq = field.IndexOf('=');
+                    if (eq < 0)
+                        continue;
+                    var value = field[(eq + 1)..];
+                    switch (field[..eq])
+                    {
+                        case "size" when long.TryParse(value, out var size): bytes += size; break;
+                        case "pts_time": pts = ParseSeconds(value); break;
+                        case "duration_time": length = ParseSeconds(value); break;
+                    }
+                }
+                if (pts is not { } p)
+                    continue;
+                first = first is { } f ? Math.Min(f, p) : p;
+                end = Math.Max(end ?? p, p + (length ?? 0));
+                if (duration is > 0)
+                    onProgress(Math.Clamp((p - first.Value) / duration.Value, 0, 1));
+            }
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            throw;
+        }
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"ffprobe failed: {(await error).Trim()}");
+
+        // Packet timestamps give the stream's own span; fall back to the container duration.
+        var span = first is { } a && end is { } b && b > a ? b - a : duration ?? 0;
+        if (bytes == 0 || span <= 0)
+            throw new InvalidOperationException("No packets or duration to measure the bit rate from");
+        return (long)Math.Round(bytes * 8 / span);
+    }
+
+    private static double? ParseSeconds(string text) =>
+        double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v)
+            ? v
+            : null;
 
     /// <summary>"24000/1001" → (24000, 1001); "0/0" (unknown) → null.</summary>
     private static (int?, int?)? Rate(string? text)

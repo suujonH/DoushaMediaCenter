@@ -19,15 +19,20 @@ public sealed class FileStore(ResourceDatabase database)
         command.ExecuteNonQuery();
     }
 
-    /// <summary>True if a row has this size and last-write time; a cheap "already recorded" check before hashing.</summary>
-    public bool Exists(long size, DateTimeOffset lastModified)
+    /// <summary>
+    /// The hash of the only recorded file with this size and last-write time (ms), letting an unchanged file skip
+    /// hashing. Null if none or several match.
+    /// </summary>
+    public string? FindHash(long size, DateTimeOffset lastModified)
     {
         using var connection = database.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT 1 FROM File WHERE Size = $size AND LastModified = $lastModified LIMIT 1";
+        command.CommandText = "SELECT Sha256 FROM File WHERE Size = $size AND LastModified = $lastModified LIMIT 2";
         command.Parameters.AddWithValue("$size", size);
         command.Parameters.AddWithValue("$lastModified", lastModified.ToUnixTimeMilliseconds());
-        return command.ExecuteScalar() != null;
+        using var reader = command.ExecuteReader();
+        var hash = reader.Read() ? reader.GetString(0) : null;
+        return hash != null && !reader.Read() ? hash : null;
     }
 
     public FileRecord? Find(string sha256)

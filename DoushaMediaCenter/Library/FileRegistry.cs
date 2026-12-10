@@ -4,42 +4,41 @@ using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Library;
 
-/// <summary>
-/// Records local files in the File table: new files are hashed, then probed for their streams, as tasks in the
-/// task center.
-/// </summary>
-public sealed class FileRegistry(FileStore files, MediaInfoStore mediaInfo, TaskCenter tasks)
+/// <summary>Records local files: each new or changed file gets a "获取元数据" task group in the task center.</summary>
+public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
 {
+    private readonly MetadataGroup.Stores _stores =
+        new(new FileStore(database), new MediaInfoStore(database));
+
     /// <summary>
-    /// Queues a hash task per file. Files already recorded (same size and last-write time) and files already
-    /// being hashed are skipped, so they never show up as tasks.
+    /// Queues metadata work per file. A File row with the same size and last-write time supplies the hash without
+    /// rehashing; a file whose hash and streams are both known gets no task at all.
     /// </summary>
     public async Task RegisterAllAsync(IEnumerable<string> paths)
     {
-        foreach (var path in paths)
+        foreach (var path in paths.Select(Path.GetFullPath))
         {
-            if (tasks.Tasks.OfType<HashFileTask>().Any(t => t.IsActive && string.Equals(t.FilePath, path, StringComparison.OrdinalIgnoreCase)))
+            if (tasks.Tasks.OfType<MetadataGroup>().Any(t => t.IsActive && string.Equals(t.FilePath, path, StringComparison.OrdinalIgnoreCase)))
                 continue;
             try
             {
                 var info = new FileInfo(path);
-                var known = await Task.Run(() => files.Exists(info.Length, new DateTimeOffset(info.LastWriteTimeUtc)));
-                if (known)
+                if (!info.Exists)
+                    continue;
+                var cached = await Task.Run(() => _stores.Files.FindHash(info.Length, new DateTimeOffset(info.LastWriteTimeUtc)));
+                if (cached != null && await Task.Run(() => _stores.MediaInfo.Has(cached)))
+                {
                     Log.Debug("Files", $"Already recorded, skipped: {path}");
-                else
-                    _ = HashThenProbeAsync(path);
+                    continue;
+                }
+                if (cached != null)
+                    Log.Debug("Files", $"Hash taken from cache: {path}");
+                tasks.Enqueue(new MetadataGroup(path, cached, _stores));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             {
                 Log.Warning("Files", $"Could not check {path}: {e.Message}");
             }
         }
-    }
-
-    private async Task HashThenProbeAsync(string path)
-    {
-        var hash = tasks.Enqueue(new HashFileTask(path, files));
-        if (await hash.Completion == TaskState.Completed && hash.Sha256 is { } sha256)
-            tasks.Enqueue(new ProbeMediaTask(path, sha256, mediaInfo));
     }
 }

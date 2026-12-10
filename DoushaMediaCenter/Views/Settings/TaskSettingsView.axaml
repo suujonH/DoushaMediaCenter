@@ -1,0 +1,12 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:DoushaMediaCenter.Controls"
+             x:Class="DoushaMediaCenter.Views.Settings.TaskSettingsView">
+    <StackPanel Spacing="8">
+        <controls:SettingItem Header="同时传输数">
+            <NumericUpDown x:Name="MaxTransfers" Minimum="1" Maximum="10" Increment="1" FormatString="0"
+                           MinWidth="140" />
+        </controls:SettingItem>
+        <TextBlock Text="上传和下载合计的同时进行数" FontSize="12" Opacity="0.6" />
+    </StackPanel>
+</UserControl>

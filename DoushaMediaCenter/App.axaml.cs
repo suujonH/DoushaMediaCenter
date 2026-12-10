@@ -28,7 +28,8 @@ public partial class App : Application
         Theme = new ThemeManager(UiSettings);
         Layout = new JsonSettings<LayoutSettings>(LayoutSettings.FileName);
         Tasks = new TaskCenter();
-        Files = new FileRegistry(new FileStore(Database), new MediaInfoStore(Database), Tasks);
+        Tasks.Scheduler.SetCapacity(ResourcePools.Transfer, AppSettings.Value.MaxTransfers);
+        Files = new FileRegistry(Database, Tasks);
     }
 
     public static new App Current => (App)Application.Current!;

@@ -1,30 +1,40 @@
-using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Library;
 
-/// <summary>Reads a file's video/audio streams with ffprobe and records them in MediaInfo/AudioInfo.</summary>
-public sealed class ProbeMediaTask(string path, string sha256, MediaInfoStore store)
-    : TrackedTask(TaskKind.Probe, Path.GetFileName(path))
+/// <summary>
+/// Reads the file's streams with ffprobe (header only, fast). For media files it adds a bit-rate measurement for
+/// each stream the file does not declare one for, and the save step after them.
+/// </summary>
+public sealed class ProbeMediaTask(MetadataGroup job) : TrackedTask(TaskKind.Probe, "读取流信息")
 {
+    public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Ffprobe];
+
     protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
     {
-        progress.Report(null, "读取流信息…");
-        var result = await Ffprobe.ProbeAsync(path, cancellationToken);
+        progress.Report(null, "读取中…");
+        var result = await Ffprobe.ProbeAsync(job.FilePath, cancellationToken);
         if (result == null)
         {
             // Not an error: e.g. a script or document dropped by accident.
-            Log.Info("Probe", $"Not a media file: {path}");
+            Log.Info("Probe", $"Not a media file: {job.FilePath}");
             progress.Report(1, "不是音视频文件");
             return;
         }
+        job.Probe = result;
 
-        store.Replace(sha256, result);
-        var parts = result.Video.Where(v => !v.IsImage).Select(v =>
-                $"{v.Codec} {v.Width}×{v.Height}" +
-                (v.FrameRateNum is { } num && v.FrameRateDen is { } den ? $" {(double)num / den:0.###} fps" : ""))
-            .Concat(result.Audio.Select(a => $"{a.Codec} {a.ChannelLayout ?? $"{a.Channels} ch"}"));
-        progress.Report(1, string.Join(" · ", parts) is { Length: > 0 } text ? text : "没有音视频流");
+        var measure = new[] { result.Video }.Where(v => v is { BitRate: null }).Select(v => (v!.StreamIndex, Name: "视频"))
+            .Concat(result.Audio.Where(a => a.BitRate == null).Select(a => (a.StreamIndex, Name: $"音轨 {a.TrackIndex}")))
+            .Select(s => (TrackedTask)job.Add(new MeasureBitRateTask(job, s.StreamIndex, s.Name)))
+            .ToList();
+        var save = new SaveMediaInfoTask(job);
+        if (job.Hash != null)
+            save.After(job.Hash);
+        save.After([.. measure]);
+        job.Add(save);
+
+        progress.Report(1, $"{(result.Video != null ? 1 : 0)} 视频 · {result.Audio.Count} 音频 · {result.Covers.Count} 封面" +
+                           (measure.Count > 0 ? $" · {measure.Count} 条流需计算码率" : ""));
     }
 }

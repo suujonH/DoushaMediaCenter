@@ -15,13 +15,17 @@ public partial class TasksPanel : UserControl
         TaskState.Completed => "已完成",
         TaskState.Failed => "失败",
         TaskState.Canceled => "已取消",
+        TaskState.Skipped => "已跳过",
         _ => state.ToString(),
     });
 
     public static readonly IValueConverter KindText = new FuncValueConverter<TaskKind, string>(kind => kind switch
     {
+        TaskKind.Metadata => "元数据",
         TaskKind.Hash => "SHA-256",
         TaskKind.Probe => "流信息",
+        TaskKind.BitRate => "码率",
+        TaskKind.Save => "保存",
         TaskKind.Upload => "上传",
         TaskKind.Scrape => "刮削",
         TaskKind.Download => "下载",
@@ -29,6 +33,11 @@ public partial class TasksPanel : UserControl
         TaskKind.Encode => "编码",
         _ => kind.ToString(),
     });
+
+    public static readonly IValueConverter IsRunning = new FuncValueConverter<TaskState, bool>(state => state == TaskState.Running);
+
+    public static readonly IValueConverter DurationText = new FuncValueConverter<TimeSpan?, string>(d =>
+        d is { } span ? $"用时 {FormatDuration(span)}" : "");
 
     /// <summary>Values: CreatedAt, StartedAt, EndedAt.</summary>
     public static readonly IMultiValueConverter TimeText = new FuncMultiValueConverter<object?, string>(values =>

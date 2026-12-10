@@ -1,4 +1,5 @@
 using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Settings;
 
@@ -12,4 +13,7 @@ public sealed class AppSettings
 
     /// <summary>Most log lines kept in memory; older ones are dropped.</summary>
     public int MaxLogLines { get; set; } = 1000;
+
+    /// <summary>Most uploads and downloads running at the same time, combined.</summary>
+    public int MaxTransfers { get; set; } = ResourcePools.DefaultTransfers;
 }
