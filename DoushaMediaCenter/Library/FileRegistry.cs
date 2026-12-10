@@ -22,9 +22,10 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
 
     /// <summary>
     /// Records one file like <see cref="RegisterAllAsync"/> and waits until its info is saved. Returns the file's
-    /// hash, or null if it is missing, unreadable or its metadata task failed.
+    /// hash, or null if it is missing, unreadable or its metadata task failed (or, with <paramref name="requireVideo"/>,
+    /// it has no video stream).
     /// </summary>
-    public async Task<string?> EnsureRecordedAsync(string path)
+    public async Task<string?> EnsureRecordedAsync(string path, bool requireVideo = true)
     {
         var started = await StartAsync(path);
         if (started is not (var sha256, var group))
@@ -32,7 +33,7 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
         if (group == null)
             return sha256;
         var state = await group.Completion;
-        return state == TaskState.Completed && group.Probe?.Video != null ? group.Sha256 : null;
+        return state == TaskState.Completed && (!requireVideo || group.Probe?.Video != null) ? group.Sha256 : null;
     }
 
     /// <summary>(hash, null) if already recorded; (null or cached hash, group) if a metadata task runs; null on errors.</summary>

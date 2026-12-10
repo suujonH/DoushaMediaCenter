@@ -85,6 +85,12 @@ public partial class TranscodePanel : UserControl
                 await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, text);
         };
         JobMenu.Opening += (_, _) => FillPresetMenu();
+        LibraryItem.Click += (_, _) =>
+        {
+            var shas = SelectedRows().Select(r => r.Record.Sha256).ToHashSet();
+            if (shas.Count > 0 && TopLevel.GetTopLevel(this) is Window owner)
+                new AddMediaWindow(App.Current.Libraries, null, null, preselect: shas).Show(owner);
+        };
 
         AddHandler(DragDrop.DragOverEvent, (_, e) =>
             e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None);
@@ -180,6 +186,7 @@ public partial class TranscodePanel : UserControl
         CancelItem.IsEnabled = SelectedRows().Any(r => !r.Record.IsFinished);
         RemoveItem.IsEnabled = SelectedRows().Any(r => r.Record.IsFinished);
         CopyErrorItem.IsEnabled = SelectedRows().Any(r => r.Error != null);
+        LibraryItem.IsEnabled = SelectedRows().Count > 0;
     }
 
     private List<JobRow> SelectedRows() => Jobs.SelectedItems?.OfType<JobRow>().ToList() ?? [];

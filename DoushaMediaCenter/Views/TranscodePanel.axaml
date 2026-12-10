@@ -31,6 +31,7 @@
                         <MenuItem x:Name="PresetItem" Header="更改预设" />
                         <MenuItem x:Name="RetryItem" Header="重试" />
                         <MenuItem x:Name="CancelItem" Header="取消" />
+                        <MenuItem x:Name="LibraryItem" Header="加入媒体库…" />
                         <Separator />
                         <MenuItem x:Name="CopyErrorItem" Header="复制错误信息" />
                         <MenuItem x:Name="RemoveItem" Header="从列表移除" />
