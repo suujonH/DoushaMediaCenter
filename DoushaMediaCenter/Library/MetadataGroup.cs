@@ -33,6 +33,9 @@ public sealed class MetadataGroup : TaskGroup
     /// <summary>Set by the probe; bit-rate tasks fill in missing bit rates before saving.</summary>
     public MediaProbeResult? Probe { get; set; }
 
+    /// <summary>Set by the video stream analysis.</summary>
+    public bool? IsVariableFrameRate { get; set; }
+
     /// <summary>Measured bit rates by stream index, filled by the bit-rate tasks (thread-pool threads).</summary>
     public System.Collections.Concurrent.ConcurrentDictionary<int, long> MeasuredBitRates { get; } = new();
 }

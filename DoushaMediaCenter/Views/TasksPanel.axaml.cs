@@ -25,6 +25,7 @@ public partial class TasksPanel : UserControl
         TaskKind.Hash => "SHA-256",
         TaskKind.Probe => "流信息",
         TaskKind.BitRate => "码率",
+        TaskKind.Analyze => "分析",
         TaskKind.Save => "保存",
         TaskKind.Upload => "上传",
         TaskKind.Scrape => "刮削",

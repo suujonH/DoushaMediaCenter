@@ -36,12 +36,13 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         {
             Run(connection,
                 "INSERT INTO MediaInfo (Sha256, Container, Duration, TotalBitRate, Codec, Profile, PixelFormat, Width, Height, FrameRateNum, FrameRateDen, " +
-                "BitRate, Rotation, Language, Title) VALUES ($sha256, $container, $duration, $total, $codec, $profile, $pixfmt, $width, " +
-                "$height, $fpsNum, $fpsDen, $bitrate, $rotation, $lang, $title)",
+                "IsVariableFrameRate, BitRate, Rotation, Language, Title) VALUES ($sha256, $container, $duration, $total, $codec, $profile, $pixfmt, $width, " +
+                "$height, $fpsNum, $fpsDen, $vfr, $bitrate, $rotation, $lang, $title)",
                 ("$sha256", sha256), ("$container", result.Container),
                 ("$duration", result.Duration is { } seconds ? (long)Math.Round(seconds * 1000) : null),
                 ("$total", result.BitRate), ("$codec", v?.Codec), ("$profile", v?.Profile), ("$pixfmt", v?.PixelFormat),
                 ("$width", v?.Width), ("$height", v?.Height), ("$fpsNum", v?.FrameRateNum), ("$fpsDen", v?.FrameRateDen),
+                ("$vfr", v?.IsVariableFrameRate is { } vfr ? vfr ? 1 : 0 : null),
                 ("$bitrate", v?.BitRate), ("$rotation", v == null ? null : v.Rotation ?? 0), ("$lang", v?.Language),
                 ("$title", v?.Title));
         }

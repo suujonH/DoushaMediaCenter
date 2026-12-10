@@ -10,6 +10,7 @@ public enum TaskKind
     Hash,
     Probe,
     BitRate,
+    Analyze,
     Save,
     Upload,
     Scrape,

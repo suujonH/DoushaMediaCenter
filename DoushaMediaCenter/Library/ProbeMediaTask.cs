@@ -24,9 +24,11 @@ public sealed class ProbeMediaTask(MetadataGroup job) : TrackedTask(TaskKind.Pro
         }
         job.Probe = result;
 
-        var measure = new[] { result.Video }.Where(v => v is { BitRate: null }).Select(v => (v!.StreamIndex, Name: "视频"))
-            .Concat(result.Audio.Where(a => a.BitRate == null).Select(a => (a.StreamIndex, Name: $"音轨 {a.TrackIndex}")))
-            .Select(s => (TrackedTask)job.Add(new MeasureBitRateTask(job, s.StreamIndex, s.Name)))
+        // The video stream is always read frame by frame (variable frame rate check); audio only to fill a bit rate.
+        var measure = new[] { result.Video }.OfType<VideoStreamInfo>()
+            .Select(v => (v.StreamIndex, IsVideo: true, Title: "分析视频帧"))
+            .Concat(result.Audio.Where(a => a.BitRate == null).Select(a => (a.StreamIndex, IsVideo: false, Title: $"计算码率 · 音轨 {a.TrackIndex}")))
+            .Select(s => (TrackedTask)job.Add(new AnalyzeStreamTask(job, s.StreamIndex, s.IsVideo, s.Title)))
             .ToList();
         var save = new SaveMediaInfoTask(job);
         if (job.Hash != null)
@@ -35,6 +37,6 @@ public sealed class ProbeMediaTask(MetadataGroup job) : TrackedTask(TaskKind.Pro
         job.Add(save);
 
         progress.Report(1, $"{(result.Video != null ? 1 : 0)} 视频 · {result.Audio.Count} 音频 · {result.Covers.Count} 封面" +
-                           (measure.Count > 0 ? $" · {measure.Count} 条流需计算码率" : ""));
+                           (measure.Count > 0 ? $" · {measure.Count} 条流需读取数据包" : ""));
     }
 }

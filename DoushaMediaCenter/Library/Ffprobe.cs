@@ -7,7 +7,7 @@ namespace DoushaMediaCenter.Library;
 /// <param name="StreamIndex">Index in the file, for ffprobe/ffmpeg stream selection; not stored.</param>
 public sealed record VideoStreamInfo(
     int StreamIndex, string? Codec, string? Profile, string? PixelFormat, int? Width, int? Height, int? FrameRateNum,
-    int? FrameRateDen, long? BitRate, int? Rotation, string? Language, string? Title);
+    int? FrameRateDen, long? BitRate, int? Rotation, string? Language, string? Title, bool? IsVariableFrameRate = null);
 
 /// <param name="TrackIndex">0-based among the file's audio streams (ffmpeg's a:N).</param>
 public sealed record AudioStreamInfo(
@@ -21,6 +21,9 @@ public sealed record CoverInfo(int StreamIndex, int CoverIndex, string? Codec, i
 /// <param name="Container">ffprobe's demuxer name, e.g. "matroska,webm".</param>
 /// <param name="Duration">Container duration in seconds, if known.</param>
 /// <param name="BitRate">Overall bit rate of the file, if known.</param>
+/// <summary>Result of reading all packets of a stream.</summary>
+public sealed record StreamAnalysis(long BitRate, bool IsVariableFrameRate);
+
 public sealed record MediaProbeResult(
     VideoStreamInfo? Video, IReadOnlyList<AudioStreamInfo> Audio, IReadOnlyList<CoverInfo> Covers,
     string? Container, double? Duration, long? BitRate);
@@ -124,18 +127,19 @@ public static class Ffprobe
     }
 
     /// <summary>
-    /// Average bit rate of one stream from its packets: total size × 8 / time span. Reads the whole file, so it is
-    /// slow on large files; <paramref name="onProgress"/> gets 0..1 when <paramref name="duration"/> is known.
+    /// Reads every packet of one stream: average bit rate = total size × 8 / time span, and (when
+    /// <paramref name="checkFrameRate"/>) whether frame timing varies. Reads the whole file, so it is slow on large
+    /// files; <paramref name="onProgress"/> gets 0..1 when <paramref name="duration"/> is known.
     /// </summary>
-    public static async Task<long> MeasureBitRateAsync(string path, int streamIndex, double? duration,
-        Action<double?> onProgress, CancellationToken cancellationToken)
+    public static async Task<StreamAnalysis> AnalyzeStreamAsync(string path, int streamIndex, bool checkFrameRate,
+        double? duration, Action<double?> onProgress, CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo(Locate())
         {
             ArgumentList =
             {
                 "-v", "error", "-select_streams", streamIndex.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                "-show_entries", "packet=pts_time,duration_time,size", "-of", "compact=p=0", path,
+                "-show_entries", "packet=pts,pts_time,duration_time,size", "-of", "compact=p=0", path,
             },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -147,6 +151,7 @@ public static class Ffprobe
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         long bytes = 0;
         double? first = null, end = null;
+        var ticks = new List<long>();
         try
         {
             while (await process.StandardOutput.ReadLineAsync(cancellationToken) is { } line)
@@ -161,6 +166,7 @@ public static class Ffprobe
                     switch (field[..eq])
                     {
                         case "size" when long.TryParse(value, out var size): bytes += size; break;
+                        case "pts" when checkFrameRate && long.TryParse(value, out var tick): ticks.Add(tick); break;
                         case "pts_time": pts = ParseSeconds(value); break;
                         case "duration_time": length = ParseSeconds(value); break;
                     }
@@ -186,7 +192,27 @@ public static class Ffprobe
         var span = first is { } a && end is { } b && b > a ? b - a : duration ?? 0;
         if (bytes == 0 || span <= 0)
             throw new InvalidOperationException("No packets or duration to measure the bit rate from");
-        return (long)Math.Round(bytes * 8 / span);
+        return new StreamAnalysis((long)Math.Round(bytes * 8 / span), checkFrameRate && IsVariable(ticks));
+    }
+
+    /// <summary>
+    /// True if frame intervals differ. Timestamps are sorted into presentation order (B-frames are stored out of
+    /// order); intervals may differ by one tick of the time base, which is rounding (e.g. 23.976 fps in a 1 ms
+    /// time base alternates 41/42 ms). Anything more, a single dropped frame included, counts as variable.
+    /// </summary>
+    private static bool IsVariable(List<long> ticks)
+    {
+        if (ticks.Count < 3)
+            return false;
+        ticks.Sort();
+        long min = long.MaxValue, max = long.MinValue;
+        for (var i = 1; i < ticks.Count; i++)
+        {
+            var interval = ticks[i] - ticks[i - 1];
+            min = Math.Min(min, interval);
+            max = Math.Max(max, interval);
+        }
+        return max - min > 1;
     }
 
     private static double? ParseSeconds(string text) =>
