@@ -375,19 +375,34 @@ public static class Ffprobe
     /// order); intervals may differ by one tick of the time base, which is rounding (e.g. 23.976 fps in a 1 ms
     /// time base alternates 41/42 ms). Anything more, a single dropped frame included, counts as variable.
     /// </summary>
+    /// <summary>
+    /// Frame by frame: variable when an interval is not a whole multiple (±1 tick) of the usual one. Whole multiples
+    /// are dropped frames (common in broadcast recordings) and only count when they exceed 1% of the frames.
+    /// </summary>
     private static bool IsVariable(List<long> ticks)
     {
         if (ticks.Count < 3)
             return false;
         ticks.Sort();
-        long min = long.MaxValue, max = long.MinValue;
+        var intervals = new Dictionary<long, int>();
         for (var i = 1; i < ticks.Count; i++)
         {
             var interval = ticks[i] - ticks[i - 1];
-            min = Math.Min(min, interval);
-            max = Math.Max(max, interval);
+            intervals[interval] = intervals.GetValueOrDefault(interval) + 1;
         }
-        return max - min > 1;
+        var usual = intervals.MaxBy(p => p.Value).Key;
+        if (usual <= 0)
+            return true;
+        var gaps = 0;
+        foreach (var (interval, count) in intervals)
+        {
+            var multiple = (long)Math.Round((double)interval / usual);
+            if (multiple < 1 || Math.Abs(interval - multiple * usual) > multiple)
+                return true;
+            if (multiple > 1)
+                gaps += count;
+        }
+        return gaps > (ticks.Count - 1) / 100;
     }
 
     private static double? ParseSeconds(string text) =>
