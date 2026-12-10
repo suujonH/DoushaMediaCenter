@@ -53,9 +53,9 @@ public sealed class TestDatabase : IDisposable
         }
     }
 
-    private static string Locate()
+    internal static string Locate()
     {
-        var local = Path.Combine(AppContext.BaseDirectory, ResourceDatabase.FileName);
+        var local = Path.Combine(AppContext.BaseDirectory, "schema", ResourceDatabase.FileName);
         if (File.Exists(local))
             return local;
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)

@@ -41,7 +41,8 @@
 
   <!-- Schema and seed data live in this file; the app opens it but never creates it. -->
   <ItemGroup>
-    <None Include="resource.db" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Schema template; the live database next to the exe is created and upgraded from it at start. -->
+    <None Include="resource.db" Link="schema\resource.db" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- libmpv is not committed; run lib/fetch-libmpv.ps1 to fetch it. -->

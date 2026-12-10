@@ -28,7 +28,7 @@ public partial class App : Application
         AppSettings = new JsonSettings<AppSettings>(Settings.AppSettings.FileName);
         Log.MinimumLevel = AppSettings.Value.LogLevel;
         Log.MaxEntries = AppSettings.Value.MaxLogLines;
-        Database = new ResourceDatabase(Path.Combine(AppContext.BaseDirectory, ResourceDatabase.FileName));
+        Database = ResourceDatabase.Prepare(AppContext.BaseDirectory);
         UiSettings = new JsonSettings<UiSettings>(Settings.UiSettings.FileName);
         Theme = new ThemeManager(UiSettings);
         Layout = new JsonSettings<LayoutSettings>(LayoutSettings.FileName);
