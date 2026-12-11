@@ -195,8 +195,23 @@ public sealed class LibraryService
     }
 
     /// <summary>
-    /// Gives each video without a Primary image a frame from 10 % into the video (at most 5 minutes in), read from the
-    /// local copy or the NAS archive. Best effort: a missing file or ffmpeg error only logs.
+    /// Pictures embedded in the item's video (its cover first), which the user may pick as images. They are referenced
+    /// as they are; a picture the user uploads instead is not linked to the video.
+    /// </summary>
+    public IReadOnlyList<string> VideoPictures(string itemId)
+    {
+        if (Store.GetSource(itemId) is not { } sha)
+            return [];
+        var media = new MediaInfoStore(_database);
+        var files = new FileStore(_database);
+        var cover = media.CoverSha(sha);
+        return new[] { cover }.Concat(files.ListChildren(sha, DerivationKind.Extract))
+            .OfType<string>().Distinct().Where(p => Images.PathOf(p) is { } path && File.Exists(path)).ToList();
+    }
+
+    /// <summary>
+    /// Gives each video without a Primary image its embedded cover, else its first frame (read from the local copy or
+    /// the NAS archive). Best effort: a missing file or ffmpeg error only logs. The user can change it later.
     /// </summary>
     public async Task AddFrameImagesAsync(IEnumerable<ItemRecord> items, IProgress<string>? progress = null, CancellationToken cancellationToken = default)
     {
@@ -204,14 +219,19 @@ public sealed class LibraryService
         {
             if (Store.ListImages(item.Id).Any(i => i.Type == ImageType.Primary) || Store.GetSource(item.Id) is not { } sha)
                 continue;
-            var (path, durationMs) = LocateVideo(sha);
+            if (VideoPictures(item.Id) is [var cover, ..])
+            {
+                Store.SetImage(item.Id, ImageType.Primary, 0, cover);
+                continue;
+            }
+            var (path, _) = LocateVideo(sha);
             if (path == null)
                 continue;
             var output = Path.Combine(Path.GetTempPath(), $"dmc-frame-{Guid.NewGuid():N}.jpg");
             try
             {
                 progress?.Report($"截取画面：{item.Name}");
-                await Library.Ffmpeg.GrabFrameAsync(path, Math.Min(durationMs / 1000.0 * 0.1, 300), output, cancellationToken);
+                await Library.Ffmpeg.GrabFrameAsync(path, 0, output, cancellationToken);
                 var image = Images.Import(await File.ReadAllBytesAsync(output, cancellationToken), imported: false, output);
                 Store.SetImage(item.Id, ImageType.Primary, 0, image);
             }

@@ -89,6 +89,21 @@ public sealed class FileStore(ResourceDatabase database)
         command.ExecuteNonQuery();
     }
 
+    /// <summary>Children of one kind, e.g. the pictures extracted from a video.</summary>
+    public IReadOnlyList<string> ListChildren(string parent, DerivationKind kind)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Child FROM FileDerivation WHERE Parent = $parent AND Kind = $kind ORDER BY Child";
+        command.Parameters.AddWithValue("$parent", parent);
+        command.Parameters.AddWithValue("$kind", kind.ToString());
+        using var reader = command.ExecuteReader();
+        var list = new List<string>();
+        while (reader.Read())
+            list.Add(reader.GetString(0));
+        return list;
+    }
+
     /// <summary>Removes the links to children of one kind (before making them again); the files themselves stay.</summary>
     public void RemoveDerivations(string parent, DerivationKind kind)
     {

@@ -255,6 +255,16 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         return reader.Read() ? (reader.GetInt32(0), reader.GetInt32(1)) : null;
     }
 
+    /// <summary>Hash of the video's cover picture, if it has one.</summary>
+    public string? CoverSha(string video)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Cover FROM MediaInfo WHERE Sha256 = $video";
+        command.Parameters.AddWithValue("$video", video);
+        return command.ExecuteScalar() as string;
+    }
+
     /// <summary>Cached image file of the video's cover, if it has one.</summary>
     public string? CoverPath(string video)
     {

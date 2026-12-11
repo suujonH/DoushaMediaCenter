@@ -51,7 +51,10 @@ public sealed class ItemEditorWindow : ChromeWindow
         panel.Children.Add(Header("图片"));
         var upload = new Button { Content = "上传图片…", Padding = new Thickness(10, 3) };
         upload.Click += async (_, _) => await UploadAsync(ImageTypes[Math.Max(0, _newImageType.SelectedIndex)], null);
-        panel.Children.Add(Line(new TextBlock { Text = "类型", VerticalAlignment = VerticalAlignment.Center }, _newImageType, upload));
+        var fromVideo = new Button { Content = "使用视频内图片…", Padding = new Thickness(10, 3) };
+        fromVideo.Click += (_, _) => ShowVideoPictures(fromVideo);
+        fromVideo.IsVisible = !_item.IsContainer && _service.VideoPictures(_itemId).Count > 0;
+        panel.Children.Add(Line(new TextBlock { Text = "类型", VerticalAlignment = VerticalAlignment.Center }, _newImageType, upload, fromVideo));
         panel.Children.Add(_images);
 
         if (!_item.IsContainer)
@@ -208,6 +211,39 @@ public sealed class ItemEditorWindow : ChromeWindow
             }
         }
         Reload();
+    }
+
+    /// <summary>Lists the video's embedded pictures; picking one references it as an image of the chosen type.</summary>
+    private void ShowVideoPictures(Control anchor)
+    {
+        var type = ImageTypes[Math.Max(0, _newImageType.SelectedIndex)];
+        var pictures = _service.VideoPictures(_itemId);
+        var list = new WrapPanel { MaxWidth = 560 };
+        var flyout = new Flyout { Content = list, Placement = PlacementMode.BottomEdgeAlignedLeft };
+        var media = new MediaInfoStore(App.Current.Database);
+        for (var i = 0; i < pictures.Count; i++)
+        {
+            var sha = pictures[i];
+            var picture = new Image { Height = 120, MaxWidth = 200, Stretch = Stretch.Uniform };
+            _ = LoadAsync(picture, _service.Images.PathOf(sha));
+            var size = media.GetImageSize(sha) is { } s ? $" · {s.Width}×{s.Height}" : "";
+            var button = new Button
+            {
+                Margin = new Thickness(4),
+                Content = new StackPanel { Spacing = 4, Children = { picture, new TextBlock { Text = (i == 0 ? "封面" : $"图片 {i + 1}") + size, FontSize = 12 } } },
+            };
+            button.Click += (_, _) =>
+            {
+                flyout.Hide();
+                if (type == ImageType.Primary && _service.Store.ListImages(_itemId).Any(im => im.Type == ImageType.Primary))
+                    _service.Store.SetImage(_itemId, type, 0, sha);
+                else
+                    _service.Store.AddImage(_itemId, type, sha);
+                Reload();
+            };
+            list.Children.Add(button);
+        }
+        flyout.ShowAt(anchor);
     }
 
     // Source file

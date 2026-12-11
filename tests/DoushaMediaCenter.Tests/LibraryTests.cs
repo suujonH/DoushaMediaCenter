@@ -155,6 +155,26 @@ public sealed class LibraryTests : IDisposable
         Assert.Equal(["Part1", "Part2"], service.Store.ListChildren(library.Id, multi.Root.Id).Select(i => i.Name));
     }
 
+    [Fact]
+    public async Task Video_cover_becomes_the_default_poster_and_can_be_picked()
+    {
+        var (service, _) = Service();
+        var library = service.Store.CreateLibrary("电影", LibraryCategory.Video);
+        var video = _db.AddVideo();
+        var cover = service.Images.Import(Png(600, 900), imported: false, "cover.png");
+        var still = service.Images.Import(Png(1920, 1080), imported: false, "still.png");
+        var files = new FileStore(_db.Database);
+        files.AddDerivation(video, cover, DerivationKind.Extract);
+        files.AddDerivation(video, still, DerivationKind.Extract);
+        new MediaInfoStore(_db.Database).SetDefaultCover(video, cover);
+
+        var work = await service.AddWorkAsync(library.Id, null, new ScrapedMetadata("x", "有封面"), [new MediaFile(video, "a.mkv", "video/x-matroska")]);
+
+        Assert.Equal(cover, service.VideoPictures(work.Root.Id)[0]);
+        Assert.Equal(2, service.VideoPictures(work.Root.Id).Count);
+        Assert.Equal(cover, service.Store.ListImages(work.Root.Id).Single(i => i.Type == ImageType.Primary).Sha256);
+    }
+
     private static TranscodeOutputRecord Output(string sha, string fileName) => new(sha, "job",
         JsonSerializer.Serialize(new
         {
