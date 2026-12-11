@@ -74,15 +74,20 @@ internal sealed class LibraryWriter(SqliteConnection connection, IReadOnlyList<C
 
     private void WriteItem(ItemRecord item)
     {
+        // A playable item also carries its file's publisher (as a studio) and tags.
+        var file = item.Kind is ItemKind.Video or ItemKind.Audio && _sources.TryGetValue(item.Id, out var sha)
+            && _entries.TryGetValue(sha, out var e) ? e : null;
+        IReadOnlyCollection<string> studios = file == null ? item.Studios
+            : item.Studios.Concat(file.Studios).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         CatalogWriter.Run(connection,
             "INSERT INTO Item (Id, LibraryId, ParentId, Kind, Name, SortName, SortOrder, Overview, Year, PremiereDate, OfficialRating, " +
-            "CommunityRating, Genres, Studios, People, ProviderIds, DateCreated, DateModified) VALUES ($id, $library, $parent, $kind, " +
-            "$name, $sortName, $order, $overview, $year, $premiere, $rating, $community, $genres, $studios, $people, $providers, $created, $modified)",
+            "CommunityRating, Genres, Studios, People, ProviderIds, Extra, DateCreated, DateModified) VALUES ($id, $library, $parent, $kind, " +
+            "$name, $sortName, $order, $overview, $year, $premiere, $rating, $community, $genres, $studios, $people, $providers, $extra, $created, $modified)",
             ("$id", item.Id), ("$library", item.LibraryId), ("$parent", item.ParentId), ("$kind", item.Kind.ToString()), ("$name", item.Name),
             ("$sortName", item.SortName ?? item.Name.ToLowerInvariant()), ("$order", item.SortOrder), ("$overview", item.Overview),
             ("$year", item.Year), ("$premiere", item.PremiereDate?.ToUnixTimeMilliseconds()), ("$rating", item.OfficialRating),
-            ("$community", item.CommunityRating), ("$genres", Json(item.Genres)), ("$studios", Json(item.Studios)),
-            ("$people", Json(item.People)), ("$providers", Json(item.ProviderIds)),
+            ("$community", item.CommunityRating), ("$genres", Json(item.Genres)), ("$studios", Json(studios)),
+            ("$people", Json(item.People)), ("$providers", Json(item.ProviderIds)), ("$extra", Json(file?.Extra ?? [])),
             ("$created", item.DateCreated.ToUnixTimeMilliseconds()), ("$modified", item.DateModified.ToUnixTimeMilliseconds()));
 
         if (item.Kind is ItemKind.Video or ItemKind.Audio && _entries.TryGetValue(_sources[item.Id], out var entry))
@@ -120,5 +125,5 @@ internal sealed class LibraryWriter(SqliteConnection connection, IReadOnlyList<C
         return id;
     }
 
-    private static string? Json<T>(IReadOnlyCollection<T> values) => values.Count == 0 ? null : JsonSerializer.Serialize<object>(values, JsonOptions);
+    internal static string? Json<T>(IReadOnlyCollection<T> values) => values.Count == 0 ? null : JsonSerializer.Serialize<object>(values, JsonOptions);
 }

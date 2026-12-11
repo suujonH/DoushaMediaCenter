@@ -22,7 +22,17 @@ public sealed record ManifestSubtitle(int TrackIndex, string Format, string? Lan
 
 /// <summary>One finished video for the catalog.</summary>
 public sealed record CatalogEntry(string Sha256, string Name, Manifest Manifest, DateTimeOffset Created,
-    IReadOnlyList<(long Start, string? Title)> Chapters);
+    IReadOnlyList<(long Start, string? Title)> Chapters)
+{
+    /// <summary>Publisher of the file (Item.Studios).</summary>
+    public IReadOnlyList<string> Studios { get; init; } = [];
+
+    /// <summary>File tags shown on the item (Item.Extra): 发行商 and what the user set in 额外数据.</summary>
+    public IReadOnlyList<CatalogField> Extra { get; init; } = [];
+}
+
+/// <summary>One Item.Extra entry: display name and value.</summary>
+public sealed record CatalogField(string Name, string Value);
 
 /// <summary>
 /// Creates catalog.db (ARCHITECTURE §6), the backend's read-only database. Unlike resource.db this file is made by code.
@@ -30,7 +40,7 @@ public sealed record CatalogEntry(string Sha256, string Name, Manifest Manifest,
 /// </summary>
 public static class CatalogWriter
 {
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
 
     public const string DefaultLibraryName = "未分类";
 
@@ -62,6 +72,7 @@ public static class CatalogWriter
             Studios      TEXT,
             People       TEXT,
             ProviderIds  TEXT,
+            Extra        TEXT,
             DateCreated  INTEGER NOT NULL,
             DateModified INTEGER NOT NULL
         ) WITHOUT ROWID;
@@ -178,11 +189,25 @@ public static class CatalogWriter
     }
 
     /// <summary>
-    /// Applies the user's metadata edits (MediaEdit) to an entry: track language/title/default, and the file title as
-    /// the name used when the video is in no library.
+    /// Applies the user's metadata edits (MediaEdit) to an entry: track language/title/default, the file title as
+    /// the name used when the video is in no library, and the file tags: 发行商 (edited, else probed) becomes the
+    /// studio; it and every other tag the user set (not title, not deleted) go into Extra.
     /// </summary>
-    public static CatalogEntry ApplyEdits(CatalogEntry entry, IReadOnlyDictionary<Data.MediaField, string> edits)
+    public static CatalogEntry ApplyEdits(CatalogEntry entry, IReadOnlyDictionary<Data.MediaField, string> edits,
+        IReadOnlyDictionary<string, string>? probedTags = null)
     {
+        var tags = new List<CatalogField>();
+        var publisher = edits.TryGetValue(new Data.MediaField("file", 0, "publisher"), out var p) ? p
+            : probedTags?.GetValueOrDefault("publisher")?.Trim();
+        if (!string.IsNullOrEmpty(publisher))
+            tags.Add(new CatalogField(Data.MediaInfoStore.TagName("publisher"), publisher));
+        foreach (var (field, value) in edits.Where(e => e.Key.Stream == "file").OrderBy(e => e.Key.Field, StringComparer.Ordinal))
+        {
+            if (value.Length > 0 && !string.Equals(field.Field, "title", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(field.Field, "publisher", StringComparison.OrdinalIgnoreCase))
+                tags.Add(new CatalogField(Data.MediaInfoStore.TagName(field.Field), value));
+        }
+        entry = entry with { Studios = string.IsNullOrEmpty(publisher) ? [] : [publisher], Extra = tags };
         if (edits.Count == 0)
             return entry;
         string? Get(string stream, int track, string field) =>
@@ -264,10 +289,11 @@ public static class CatalogWriter
         var itemId = StableId("item", entry.Sha256);
         var created = entry.Created.ToUnixTimeMilliseconds();
         Run(connection,
-            "INSERT INTO Item (Id, LibraryId, ParentId, Kind, Name, SortName, SortOrder, DateCreated, DateModified) " +
-            "VALUES ($id, $library, NULL, 'Video', $name, $sort, $order, $created, $created)",
+            "INSERT INTO Item (Id, LibraryId, ParentId, Kind, Name, SortName, SortOrder, Studios, Extra, DateCreated, DateModified) " +
+            "VALUES ($id, $library, NULL, 'Video', $name, $sort, $order, $studios, $extra, $created, $created)",
             ("$id", itemId), ("$library", libraryId), ("$name", entry.Name), ("$sort", entry.Name.ToLowerInvariant()),
-            ("$order", order), ("$created", created));
+            ("$order", order), ("$studios", LibraryWriter.Json(entry.Studios)), ("$extra", LibraryWriter.Json(entry.Extra)),
+            ("$created", created));
         WriteMedia(connection, itemId, entry);
     }
 

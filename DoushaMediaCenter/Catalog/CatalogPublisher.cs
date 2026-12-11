@@ -31,7 +31,7 @@ public sealed class CatalogPublisher(ResourceDatabase database, JsonSettings<Pip
         {
             var edits = new MediaEditStore(database);
             var list = CatalogWriter.EntriesFrom(transcodes.ListOutputs(), media.LoadChapters, m => Log.Warning("Publish", m))
-                .Select(e => CatalogWriter.ApplyEdits(e, edits.Load(e.Sha256))).ToList();
+                .Select(e => CatalogWriter.ApplyEdits(e, edits.Load(e.Sha256), media.FileTags(e.Sha256))).ToList();
             CatalogWriter.Write(CatalogPath, list, version, DateTimeOffset.UtcNow, publish.MediaBaseUrl, LoadLibraries());
             return list;
         }, cancellationToken);

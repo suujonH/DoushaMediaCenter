@@ -296,6 +296,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         entries.InsertRange(videoHeader, moved);
 
         // 额外数据: probed tags (known ones first), then tags only the user added, then a row to add one.
+        var extraHeader = entries.Count;
         entries.Add(new Playback.MetadataEntry("额外数据", "", IsHeader: true, CanAdd: true));
         var keys = KnownTags.Select(t => t.Key).Where(k => AlwaysShownTags.Contains(k) || tags.ContainsKey(k)
                 || edits.ContainsKey(new MediaField("file", 0, k)))
@@ -314,7 +315,28 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 continue;
             Editable(TagName(key), field, tags.GetValueOrDefault(key), removable: !fixedTag);
         }
+        entries[extraHeader] = entries[extraHeader] with { CanClear = entries.Skip(extraHeader + 1).Any(e => e.Value.Length > 0) };
         return entries;
+    }
+
+    /// <summary>The file's probed container tags (title, publisher…), keys case-insensitive.</summary>
+    public IReadOnlyDictionary<string, string> FileTags(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Tags FROM MediaInfo WHERE Sha256 = $sha256";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        if (command.ExecuteScalar() is not string json)
+            return new Dictionary<string, string>();
+        try
+        {
+            return new Dictionary<string, string>(JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? [],
+                StringComparer.OrdinalIgnoreCase);
+        }
+        catch (JsonException)
+        {
+            return new Dictionary<string, string>();
+        }
     }
 
     /// <summary>Chapters as (start ms, title tag) in order.</summary>

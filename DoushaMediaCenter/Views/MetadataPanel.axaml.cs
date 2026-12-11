@@ -37,6 +37,8 @@ public partial class MetadataPanel : UserControl
         {
             if (e.Source is Button { Name: "AddButton" })
                 StartAdding();
+            else if (e.Source is Button { Name: "ClearButton" })
+                ClearTags();
             else if (e.Source is Button { Name: "RemoveButton", DataContext: MetadataEntry { Removable: true } entry } && _save != null)
             {
                 // A field only the user added goes away; one from the source is hidden by an empty value.
@@ -117,6 +119,20 @@ public partial class MetadataPanel : UserControl
             return;
         var probed = entry.Original ?? entry.Value;
         _save(entry.EditKey!, text == probed ? null : text);
+        Reload();
+    }
+
+    /// <summary>
+    /// Empties every 额外数据 field: one only the user set goes away, one from the source is blanked (title, publisher
+    /// and comment stay as empty rows, the others are hidden).
+    /// </summary>
+    private void ClearTags()
+    {
+        if (_save == null || Entries.ItemsSource is not IEnumerable<MetadataEntry> rows)
+            return;
+        foreach (var row in rows.Where(r => r.EditKey?.StartsWith("file:", StringComparison.Ordinal) == true && r.Value.Length > 0).ToList())
+            _save(row.EditKey!, (row.Original ?? row.Value).Length > 0 ? "" : null);
+        _adding = false;
         Reload();
     }
 

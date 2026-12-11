@@ -17,6 +17,13 @@
                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                     <PathIcon Width="10" Height="10" Data="M11,3 H13 V11 H21 V13 H13 V21 H11 V13 H3 V11 H11 Z" />
                                 </Button>
+                                <!-- "×" clears every field of the group; disabled when all are empty. -->
+                                <Button x:Name="ClearButton" DockPanel.Dock="Right" IsVisible="{Binding CanAdd}" IsEnabled="{Binding CanClear}"
+                                        ToolTip.Tip="全部清空" ToolTip.ShowOnDisabled="False"
+                                        Classes="add" Padding="0" Width="22" Height="22" CornerRadius="11" Margin="0,0,2,0"
+                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                                    <PathIcon Width="10" Height="10" Data="M5.4,4 L12,10.6 L18.6,4 L20,5.4 L13.4,12 L20,18.6 L18.6,20 L12,13.4 L5.4,20 L4,18.6 L10.6,12 L4,5.4 Z" />
+                                </Button>
                                 <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"
                                            Foreground="{DynamicResource SystemControlForegroundAccentBrush}" />
                             </DockPanel>
@@ -86,6 +93,12 @@
                 </Style>
                 <Style Selector="Button.add">
                     <Setter Property="Background" Value="Transparent" />
+                </Style>
+                <Style Selector="Button.add:disabled /template/ ContentPresenter#PART_ContentPresenter">
+                    <Setter Property="Background" Value="Transparent" />
+                </Style>
+                <Style Selector="Button.add:disabled">
+                    <Setter Property="Opacity" Value="0.3" />
                 </Style>
                 <Style Selector="TextBox.inline:pointerover /template/ Border#PART_BorderElement">
                     <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseLowBrush}" />

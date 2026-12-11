@@ -45,10 +45,11 @@ public sealed record PlaybackState(
 /// <param name="Original">The probed value when the user changed it; null if unchanged.</param>
 /// <param name="IsAddRow">The row for adding a field of the user's own (name + value).</param>
 /// <param name="CanAdd">A group header with a "+" for adding a field of the user's own.</param>
+/// <param name="CanClear">A group header whose "×" clears its fields; false = there is nothing to clear.</param>
 /// <param name="Removable">A tag the user can delete (not one of the fixed ones such as 标题).</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
-    bool Removable = false)
+    bool Removable = false, bool CanClear = false)
 {
     public bool IsEditable => EditKey != null;
     public bool IsEdited => Original != null;

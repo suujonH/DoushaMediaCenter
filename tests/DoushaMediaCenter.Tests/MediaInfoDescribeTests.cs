@@ -56,6 +56,7 @@ public class MediaInfoDescribeTests
         var tagRows = store.Describe(sha);
         Assert.True(tagRows.Single(e => e.EditKey == "file:0:出品年份").Removable);
         Assert.False(tagRows.Single(e => e.EditKey == "file:0:title").Removable);
+        Assert.True(tagRows.Single(e => e.Name == "额外数据").CanClear);
         edits.Set(sha, new MediaField("file", 0, "出品年份"), "");
         Assert.DoesNotContain(store.Describe(sha), e => e.EditKey == "file:0:出品年份");
         edits.Set(sha, new MediaField("file", 0, "title"), "");
@@ -82,6 +83,44 @@ public class MediaInfoDescribeTests
         Assert.Equal(("chi", "国语", true), (edited.Manifest.Audio![0].Language, edited.Manifest.Audio[0].Title, edited.Manifest.Audio[0].IsDefault));
         Assert.Equal("eng", edited.Manifest.Subtitles![0].Language);
         Assert.Equal("封神第一部", edited.Name);
+    }
+
+    [Fact]
+    public void PublisherAndUserTagsArePublished()
+    {
+        var manifest = new Manifest("j", "s", 1000, [], [], [], null);
+        var entry = new CatalogEntry("s", "clip", manifest, DateTimeOffset.UnixEpoch, []);
+        var probed = new Dictionary<string, string> { ["publisher"] = "华夏", ["encoder"] = "x" };
+        var edits = new Dictionary<MediaField, string>
+        {
+            [new MediaField("file", 0, "title")] = "封神",
+            [new MediaField("file", 0, "出品年份")] = "2023",
+            [new MediaField("file", 0, "artist")] = "",
+        };
+        var published = CatalogWriter.ApplyEdits(entry, edits, probed);
+        Assert.Equal(["华夏"], published.Studios);
+        Assert.Equal([new CatalogField("发行商", "华夏"), new CatalogField("出品年份", "2023")], published.Extra);
+
+        edits[new MediaField("file", 0, "publisher")] = "";
+        Assert.Empty(CatalogWriter.ApplyEdits(entry, edits, probed).Studios);
+
+        var path = Path.Combine(Path.GetTempPath(), $"catalog-{Guid.NewGuid():N}.db");
+        try
+        {
+            CatalogWriter.Write(path, [published], 1, DateTimeOffset.UnixEpoch, null);
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT Studios, Extra FROM Item";
+            using var reader = command.ExecuteReader();
+            Assert.True(reader.Read());
+            Assert.Equal("[\"华夏\"]", reader.GetString(0));
+            Assert.Contains("\"出品年份\"", reader.GetString(1));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

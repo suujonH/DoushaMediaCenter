@@ -68,14 +68,14 @@ public sealed class CatalogWriterTests : IDisposable
         var path = Path.Combine(_dir, "catalog.db");
         CatalogWriter.Write(path, [], 1, DateTimeOffset.UtcNow, null);
         using var c = Open(path);
-        Assert.Equal(1L, Scalar(c, "PRAGMA user_version"));
+        Assert.Equal(2L, Scalar(c, "PRAGMA user_version"));
 
         var expected = new Dictionary<string, string[]>
         {
             ["CatalogInfo"] = ["Key", "Value"],
             ["Library"] = ["Id", "Name", "Category", "SortOrder"],
             ["Item"] = ["Id", "LibraryId", "ParentId", "Kind", "Name", "SortName", "SortOrder", "Overview", "Year", "PremiereDate",
-                "OfficialRating", "CommunityRating", "Genres", "Studios", "People", "ProviderIds", "DateCreated", "DateModified"],
+                "OfficialRating", "CommunityRating", "Genres", "Studios", "People", "ProviderIds", "Extra", "DateCreated", "DateModified"],
             ["Media"] = ["ItemId", "SourceSha256", "Duration", "StoragePrefix", "BitrateKey"],
             ["VideoRendition"] = ["ItemId", "RenditionId", "Codec", "Codecs", "Width", "Height", "FrameRate", "BitRate", "PeakBitRate", "Key", "PlaylistKey"],
             ["AudioTrack"] = ["ItemId", "TrackIndex", "Codec", "Codecs", "Channels", "BitRate", "Language", "Title", "IsDefault", "Key", "PlaylistKey"],
