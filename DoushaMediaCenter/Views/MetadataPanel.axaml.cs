@@ -80,8 +80,8 @@ public partial class MetadataPanel : UserControl
                 ToggleKind(kind);
             else if (e.Source is Button { Name: "PinButton", DataContext: MetadataEntry { CanPin: true } pinned })
                 TogglePin(pinned);
-            else if (e.Source is Button { Name: "ActiveButton" or "AllButton" } filter)
-                SetActiveOnly(filter.Name == "ActiveButton");
+            else if (e.Source is Button { Name: "ActiveButton" or "AllButton", DataContext: MetadataEntry { ShowTrackFilter: true } title } filter)
+                SetActiveOnly(title.Name == "字幕", filter.Name == "ActiveButton");
             else if (e.Source is Button { Name: "ClearButton" })
                 ClearTags();
             else if (e.Source is Button { Name: "RemoveButton", DataContext: MetadataEntry { Removable: true } entry } && _save != null)
@@ -184,13 +184,16 @@ public partial class MetadataPanel : UserControl
         Reload();
     }
 
-    /// <summary>Active: only the audio and subtitle tracks that play are listed; ALL: every track. Part of the layout.</summary>
-    private void SetActiveOnly(bool on)
+    /// <summary>Active: only the audio track (or subtitles) that play are listed; ALL: every one. Part of the layout.</summary>
+    private void SetActiveOnly(bool subtitles, bool on)
     {
         var layout = App.Current.Layout;
-        if (layout.Value.MetadataActiveTracks == on)
+        if ((subtitles ? layout.Value.MetadataActiveSubtitles : layout.Value.MetadataActiveTracks) == on)
             return;
-        layout.Value.MetadataActiveTracks = on;
+        if (subtitles)
+            layout.Value.MetadataActiveSubtitles = on;
+        else
+            layout.Value.MetadataActiveTracks = on;
         layout.Save();
         Reload();
     }
@@ -415,18 +418,20 @@ public partial class MetadataPanel : UserControl
         return rows;
     }
 
-    /// <summary>Preview: pins on the fields of 文件 and 视频, the Active / ALL state, and with Active only the tracks that play.</summary>
+    /// <summary>Preview: pins on the fields of 文件 and 视频, the Active / ALL states, and with Active only the tracks that play.</summary>
     private static IReadOnlyList<MetadataEntry> PreviewExtras(IReadOnlyList<MetadataEntry> rows)
     {
         var pinned = App.Current.AppSettings.Value.PinnedMetadata;
-        var activeOnly = App.Current.Layout.Value.MetadataActiveTracks;
+        var layout = App.Current.Layout.Value;
         var playing = rows.Where(r => r is { IsTrackChoice: true, IsPlaying: true }).Select(r => r.Group!.Key).ToHashSet();
+        bool Hidden(string? key) => key != null && !playing.Contains(key)
+            && (layout.MetadataActiveTracks && key.StartsWith("audio:") || layout.MetadataActiveSubtitles && key.StartsWith("subtitle:"));
         return rows
-            .Where(r => !activeOnly || r.Group?.Key is not { } key || !(key.StartsWith("audio:") || key.StartsWith("subtitle:"))
-                        || playing.Contains(key))
+            .Where(r => !Hidden(r.Group?.Key))
             .Select(r => r switch
             {
-                { IsHeader: true, ShowTrackFilter: true } => r with { ActiveOnly = activeOnly },
+                { IsHeader: true, ShowTrackFilter: true } =>
+                    r with { ActiveOnly = r.Name == "字幕" ? layout.MetadataActiveSubtitles : layout.MetadataActiveTracks },
                 { IsHeader: false, Section.Key: "section:文件" or "section:视频" } => r with { CanPin = true, IsPinned = pinned.Contains(r.PinKey) },
                 _ => r,
             }).ToList();

@@ -68,7 +68,7 @@ public sealed record ChapterMark(TimeSpan Start, string? Title);
 /// <param name="TrackKind">Preview: a track head row ("audio"/"subtitle") with a radio button choosing what plays.</param>
 /// <param name="IsPlaying">Preview: the track is the one playing.</param>
 /// <param name="CanPin">Preview: a field of 文件 or 视频 with a pin; a pinned one (<paramref name="IsPinned"/>) shows while its group is folded.</param>
-/// <param name="ShowTrackFilter">Preview: the 音频 title, with Active / ALL (only the tracks that play, or all of them).</param>
+/// <param name="ShowTrackFilter">Preview: the 音频 or 字幕 title, with Active / ALL (only the tracks that play, or all of them).</param>
 /// <param name="IsKindOn">Preview: sound (audio rows) or subtitles (subtitle rows) are switched on.</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
