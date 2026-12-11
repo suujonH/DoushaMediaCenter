@@ -9,7 +9,8 @@
                 <DataTemplate x:DataType="playback:MetadataEntry">
                     <Panel>
                         <!-- Group title: 文件 / 视频 / 音频 / 额外数据 -->
-                        <Border IsVisible="{Binding IsHeader}" Padding="12,10,8,4">
+                        <Border IsVisible="{Binding IsHeader}" Padding="12,6,8,6"
+                                Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
                             <DockPanel>
                                 <!-- "+" adds a field of the user's own to this group. -->
                                 <Button x:Name="AddButton" DockPanel.Dock="Right" IsVisible="{Binding CanAdd}" ToolTip.Tip="添加"
@@ -24,7 +25,7 @@
                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                     <PathIcon Width="10" Height="10" Data="M5.4,4 L12,10.6 L18.6,4 L20,5.4 L13.4,12 L20,18.6 L18.6,20 L12,13.4 L5.4,20 L4,18.6 L10.6,12 L4,5.4 Z" />
                                 </Button>
-                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"
+                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
                                            Foreground="{DynamicResource SystemControlForegroundAccentBrush}" />
                             </DockPanel>
                         </Border>
@@ -75,7 +76,7 @@
                                     </Button>
                                     <!-- Names are in the normal text colour; a fixed field the file does not have is grey italics. -->
                                     <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis" Padding="0,0,3,0"
-                                               Classes.missing="{Binding IsMissing}" Classes.secondary="{Binding IsNotDefault}"
+                                               Classes.missing="{Binding IsMissing}"
                                                Classes.dropped="{Binding IsDropped}" Classes.fold="{Binding IsGroupHead}" />
                                 </StackPanel>
                                 <!-- Read-only values are grey; editable ones keep the normal text colour. -->
@@ -129,10 +130,6 @@
                     <Setter Property="MaxHeight" Value="0" />
                     <Setter Property="Opacity" Value="0" />
                     <Setter Property="IsHitTestVisible" Value="False" />
-                </Style>
-                <!-- A track that is not default: italic name. -->
-                <Style Selector="TextBlock.secondary">
-                    <Setter Property="FontStyle" Value="Italic" />
                 </Style>
                 <!-- A track left out of the output, and its rows, fade. -->
                 <Style Selector=":is(Control).dropped">

@@ -161,7 +161,21 @@ public sealed class MediaInfoStore(ResourceDatabase database)
     /// The recorded media info as rows grouped under 文件 / 视频 / 音频 / 额外数据. 额外数据 holds the file's tags
     /// (title, publisher… and any the user adds); fields the user can edit are marked. Empty if never analyzed.
     /// </summary>
-    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null)
+    /// <param name="preview">Read-only rows of what the file itself has: the user's edits (output settings) are not
+    /// applied and nothing can be edited.</param>
+    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null, bool preview = false)
+    {
+        var rows = DescribeRows(sha256, fileName, preview);
+        return preview
+            ? rows.Select(e => e with
+            {
+                EditKey = null, Original = null, KeepKey = null, Removable = false, CanAdd = false, CanClear = false,
+                Warning = null, IsDropped = false,
+            }).ToList()
+            : rows;
+    }
+
+    private List<Playback.MetadataEntry> DescribeRows(string sha256, string? fileName, bool preview)
     {
         var entries = new List<Playback.MetadataEntry>();
         Playback.MetadataGroup? group = null;  // rows added while set fold under its head row
@@ -172,7 +186,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             if (!string.IsNullOrWhiteSpace(value))
                 entries.Add(new Playback.MetadataEntry(name, value, Group: group, IsDropped: dropped, Warning: dropped ? null : warning));
         }
-        var edits = new MediaEditStore(database).Load(sha256);
+        var edits = preview ? new Dictionary<MediaField, string>() : new MediaEditStore(database).Load(sha256);
         // probed null = the file has no such field (its name is then shown in grey italics, unless the user set it).
         // check: for output settings (codec, bit rate…), what the transcode cannot do with the edited value.
         // checkAlways: check the value even when it is the probed one (the source itself has what the output cannot keep).

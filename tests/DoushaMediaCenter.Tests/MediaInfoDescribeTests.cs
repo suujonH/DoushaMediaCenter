@@ -206,6 +206,19 @@ public class MediaInfoDescribeTests
     }
 
     [Fact]
+    public void PreviewShowsTheFileAsItIsAndEditsNothing()
+    {
+        using var db = new TestDatabase();
+        var sha = db.AddVideo();
+        new MediaEditStore(db.Database).Set(sha, new MediaField("audio", 0, "language"), "chi");
+        new MediaEditStore(db.Database).Set(sha, new MediaField("audio", 0, "keep"), "0");
+        var rows = new MediaInfoStore(db.Database).Describe(sha, preview: true);
+        Assert.All(rows, e => Assert.False(e.IsEditable || e.CanDrop || e.CanAdd || e.IsDropped));
+        Assert.Equal("", rows.Single(e => e.Name == "音轨 1").Value);  // the edit to chi is not shown
+        Assert.True(rows.Single(e => e.Name == "发行商").IsMissing);  // grey italic, as the file has none
+    }
+
+    [Fact]
     public void UnknownFileHasNoRows()
     {
         using var db = new TestDatabase();

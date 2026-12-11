@@ -27,6 +27,8 @@
             <ListBox x:Name="Jobs" SelectionMode="Multiple" Background="Transparent">
                 <ListBox.ContextMenu>
                     <ContextMenu x:Name="JobMenu">
+                        <MenuItem x:Name="SettingsItem" Header="转码设置…" />
+                        <Separator />
                         <MenuItem x:Name="ConfirmItem" Header="确认编码" />
                         <MenuItem x:Name="PresetItem" Header="更改预设" />
                         <MenuItem x:Name="RetryItem" Header="重试" />

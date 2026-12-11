@@ -97,6 +97,12 @@ public partial class TranscodePanel : UserControl
                 await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, text);
         };
         JobMenu.Opening += (_, _) => FillPresetMenu();
+        // Output settings of the video under the pointer (the last one selected).
+        SettingsItem.Click += (_, _) =>
+        {
+            if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
+                new TranscodeSettingsWindow(row.Record).Show(owner);
+        };
         LibraryItem.Click += (_, _) =>
         {
             var shas = SelectedRows().Select(r => r.Record.Sha256).ToHashSet();
@@ -205,6 +211,7 @@ public partial class TranscodePanel : UserControl
         }
         var editable = SelectedRows().Any(r => r.State is JobState.Pending or JobState.Failed or JobState.Canceled);
         PresetItem.IsEnabled = editable;
+        SettingsItem.IsEnabled = SelectedRows().Any();
         ConfirmItem.IsEnabled = SelectedRows().Any(r => r.State == JobState.Pending);
         RetryItem.IsEnabled = SelectedRows().Any(r => r.State is JobState.Failed or JobState.Canceled);
         CancelItem.IsEnabled = SelectedRows().Any(r => !r.Record.IsFinished);

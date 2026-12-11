@@ -28,7 +28,8 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
             .FirstOrDefault(p => p != null && File.Exists(p));
     }
 
-    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null) => _media.Describe(sha256, fileName);
+    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null, bool preview = false) =>
+        _media.Describe(sha256, fileName, preview);
 
     /// <summary>Stores a metadata edit (null = back to the probed value). Applied when shown and when published.</summary>
     public void SetMetadata(string sha256, string key, string? value)
