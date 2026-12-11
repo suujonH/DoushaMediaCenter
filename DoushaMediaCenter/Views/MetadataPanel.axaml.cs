@@ -28,6 +28,8 @@ public partial class MetadataPanel : UserControl
     private Action<TimeSpan>? _seek;
     private Action<Playback.TrackChoice>? _tracksChanged;
     private int? _audio, _subtitle, _forcedSubtitle;
+    // Sound and (non-forced) subtitles switched on by the speaker and eye buttons.
+    private bool _audioOn = true, _subtitlesOn = true;
 
     public MetadataPanel() : this(null)
     {
@@ -74,6 +76,8 @@ public partial class MetadataPanel : UserControl
         {
             if (e.Source is Button { Name: "AddButton" })
                 StartAdding();
+            else if (e.Source is Button { Name: "KindButton", DataContext: MetadataEntry { IsTrackChoice: true } kind })
+                ToggleKind(kind);
             else if (e.Source is Button { Name: "ClearButton" })
                 ClearTags();
             else if (e.Source is Button { Name: "RemoveButton", DataContext: MetadataEntry { Removable: true } entry } && _save != null)
@@ -140,6 +144,7 @@ public partial class MetadataPanel : UserControl
         _expanded.Clear();
         _folded.Clear();
         _folded.UnionWith(["section:文件", "section:视频"]);
+        _audioOn = _subtitlesOn = true;
         // Defaults: the first default track of each kind (audio: else the first track); a forced subtitle is always on.
         var rows = load();
         var audio = rows.Where(r => r.TrackKind == "audio").ToList();
@@ -148,7 +153,21 @@ public partial class MetadataPanel : UserControl
         _forcedSubtitle = subtitles.FirstOrDefault(r => r.IsForced)?.TrackNumber;
         _subtitle = subtitles.FirstOrDefault(r => !r.IsForced && !r.IsNotDefault)?.TrackNumber;
         Entries.ItemsSource = LoadEntries();
-        tracksChanged(new Playback.TrackChoice(_audio, _subtitle, _forcedSubtitle));
+        tracksChanged(Choice());
+    }
+
+    /// <summary>What plays: the chosen tracks, minus sound or subtitles switched off (a forced subtitle always shows).</summary>
+    private Playback.TrackChoice Choice() =>
+        new(_audioOn ? _audio : null, _subtitlesOn ? _subtitle : null, _forcedSubtitle);
+
+    private void ToggleKind(MetadataEntry track)
+    {
+        if (track.IsAudioTrack)
+            _audioOn = !_audioOn;
+        else
+            _subtitlesOn = !_subtitlesOn;
+        _tracksChanged?.Invoke(Choice());
+        Reload();
     }
 
     private void ChooseTrack(MetadataEntry track)
@@ -157,7 +176,7 @@ public partial class MetadataPanel : UserControl
             _audio = track.TrackNumber;
         else
             _subtitle = track.TrackNumber;
-        _tracksChanged?.Invoke(new Playback.TrackChoice(_audio, _subtitle, _forcedSubtitle));
+        _tracksChanged?.Invoke(Choice());
         Reload();
     }
 
@@ -360,8 +379,8 @@ public partial class MetadataPanel : UserControl
         if (_tracksChanged != null)
             rows = rows.Select(r => r.TrackKind switch
             {
-                "audio" => r with { IsPlaying = r.TrackNumber == _audio },
-                "subtitle" => r with { IsPlaying = r.IsForced || r.TrackNumber == _subtitle },
+                "audio" => r with { IsPlaying = r.TrackNumber == _audio, IsKindOn = _audioOn },
+                "subtitle" => r with { IsPlaying = r.IsForced || r.TrackNumber == _subtitle, IsKindOn = r.IsForced || _subtitlesOn },
                 _ => r,
             }).ToList();
         foreach (var group in rows.SelectMany(r => new[] { r.Group, r.Section }).OfType<MetadataGroup>().Distinct())

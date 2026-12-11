@@ -85,6 +85,21 @@
                                     <RadioButton x:Name="TrackRadio" IsVisible="{Binding IsTrackChoice}" IsChecked="{Binding IsPlaying, Mode=OneWay}"
                                                  IsEnabled="{Binding !IsLockedOn}" Classes="track" MinWidth="0" MinHeight="0" Padding="0"
                                                  VerticalAlignment="Center" />
+                                    <!-- Preview: sound / subtitles on or off (a forced subtitle always shows). -->
+                                    <Button x:Name="KindButton" IsVisible="{Binding IsTrackChoice}" IsEnabled="{Binding !IsLockedOn}"
+                                            Classes="add kind" Classes.off="{Binding !IsKindOn}" Padding="0" Width="18" Height="18"
+                                            CornerRadius="3" VerticalAlignment="Center" HorizontalContentAlignment="Center"
+                                            VerticalContentAlignment="Center">
+                                        <Panel>
+                                            <PathIcon Width="13" Height="13" IsVisible="{Binding IsAudioTrack}"
+                                                      Data="M3,9 H7 L12,4 V20 L7,15 H3 Z M14.6,8.3 L16,6.9 A7.2,7.2 0 0 1 16,17.1 L14.6,15.7 A5.2,5.2 0 0 0 14.6,8.3 Z" />
+                                            <PathIcon Width="13" Height="13" IsVisible="{Binding IsSubtitleTrack}"
+                                                      Data="M12,5 C7,5 3.3,8.4 1.5,12 C3.3,15.6 7,19 12,19 C17,19 20.7,15.6 22.5,12 C20.7,8.4 17,5 12,5 Z M12,7 C15.5,7 18.4,9.3 20.2,12 C18.4,14.7 15.5,17 12,17 C8.5,17 5.6,14.7 3.8,12 C5.6,9.3 8.5,7 12,7 Z M12,9 A3,3 0 1 0 12,15 A3,3 0 1 0 12,9 Z" />
+                                            <!-- Off: a slash across the icon. -->
+                                            <Path Classes="slash" Data="M2,2 L22,22" Stretch="Fill" Width="14" Height="14" StrokeThickness="1.6"
+                                                  Stroke="{DynamicResource SystemControlForegroundBaseHighBrush}" />
+                                        </Panel>
+                                    </Button>
                                     <!-- A track's "*" column (forced); every track keeps its width so names line up. -->
                                     <TextBlock Text="*" Width="7" IsVisible="{Binding IsGroupHead}" Classes.blank="{Binding !IsForced}" />
                                     <!-- "−" deletes a tag the user may remove. -->
@@ -185,6 +200,15 @@
                 <Style Selector="RadioButton.track">
                     <Setter Property="Margin" Value="0,-8,0,-8" />
                     <Setter Property="RenderTransform" Value="scale(0.75)" />
+                </Style>
+                <Style Selector="Button.kind Path.slash">
+                    <Setter Property="IsVisible" Value="False" />
+                </Style>
+                <Style Selector="Button.kind.off Path.slash">
+                    <Setter Property="IsVisible" Value="True" />
+                </Style>
+                <Style Selector="Button.kind.off PathIcon">
+                    <Setter Property="Opacity" Value="0.45" />
                 </Style>
                 <!-- A chapter's time jumps the video there. -->
                 <Style Selector="TextBlock.seek">

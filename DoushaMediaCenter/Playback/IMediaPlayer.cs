@@ -67,12 +67,13 @@ public sealed record ChapterMark(TimeSpan Start, string? Title);
 /// <param name="SeekTo">A chapter row: clicking its time shows the video there.</param>
 /// <param name="TrackKind">Preview: a track head row ("audio"/"subtitle") with a radio button choosing what plays.</param>
 /// <param name="IsPlaying">Preview: the track is the one playing.</param>
+/// <param name="IsKindOn">Preview: sound (audio rows) or subtitles (subtitle rows) are switched on.</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
     bool Removable = false, bool CanClear = false, bool IsMissing = false, MetadataGroup? Group = null,
     bool IsGroupHead = false, bool IsNotDefault = false, bool IsForced = false, string? Warning = null,
     string? KeepKey = null, bool IsDropped = false, MetadataGroup? Section = null, bool ShowClear = false,
-    TimeSpan? SeekTo = null, string? TrackKind = null, int TrackNumber = 0, bool IsPlaying = false)
+    TimeSpan? SeekTo = null, string? TrackKind = null, int TrackNumber = 0, bool IsPlaying = false, bool IsKindOn = true)
 {
     /// <summary>True for a row (not the header) that sits under a foldable group title and is indented for it.</summary>
     public bool InSection => Section != null && !IsHeader;
@@ -104,6 +105,8 @@ public sealed record MetadataEntry(string Name, string Value, bool IsHeader = fa
     /// <summary>A forced subtitle is always shown: its radio button is on and cannot be changed.</summary>
     public bool IsLockedOn => TrackKind == "subtitle" && IsForced;
     public bool CanSeek => SeekTo != null;
+    public bool IsAudioTrack => TrackKind == "audio";
+    public bool IsSubtitleTrack => TrackKind == "subtitle";
 }
 
 /// <summary>A foldable set of metadata rows; folded unless the user opened it.</summary>
