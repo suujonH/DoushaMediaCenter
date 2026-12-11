@@ -34,8 +34,24 @@ public partial class GlobalSettingsView : UserControl
         }, Sections);
 
         form.Section("工作目录");
-        form.Folder("工作目录", () => storage.WorkingDirectory, v => storage.WorkingDirectory = v,
-            storage.EffectiveWorkingDirectory);
+        // Shown as it is stored, relative to the program when inside its folder; left empty, it goes back to ./temp.
+        var workBox = form.Folder("工作目录",
+            () => string.IsNullOrWhiteSpace(storage.WorkingDirectory) ? StorageSettings.DefaultWorkingDirectory : storage.WorkingDirectory,
+            v => storage.WorkingDirectory = string.IsNullOrWhiteSpace(v) ? StorageSettings.DefaultWorkingDirectory : StorageSettings.RelativeToApp(v));
+        void Normalize()
+        {
+            var shown = string.IsNullOrWhiteSpace(workBox.Text) ? StorageSettings.DefaultWorkingDirectory
+                : StorageSettings.RelativeToApp(workBox.Text.Trim());
+            if (shown != workBox.Text)
+                workBox.Text = shown;
+        }
+        workBox.LostFocus += (_, _) => Normalize();
+        // A folder picked with 浏览… arrives while the box is not focused.
+        workBox.TextChanged += (_, _) =>
+        {
+            if (!workBox.IsFocused && !string.IsNullOrWhiteSpace(workBox.Text))
+                Normalize();
+        };
         form.Tip("播放和处理优先用本地原片，没有就直接读归档目录；只有编辑需要完整下载时才放在这里");
 
         form.Section("上传");

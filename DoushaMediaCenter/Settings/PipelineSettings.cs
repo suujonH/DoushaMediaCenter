@@ -58,10 +58,12 @@ public sealed class StorageSettings
 
     /// <summary>
     /// Where the app keeps its own copies of media (e.g. files downloaded back from the NAS). Only files under this
-    /// folder are deleted after archiving; files the user dropped from elsewhere are never deleted. Null = "work" next
-    /// to the executable.
+    /// folder are deleted after archiving; files the user dropped from elsewhere are never deleted. A relative path is
+    /// relative to the executable; empty means <see cref="DefaultWorkingDirectory"/>.
     /// </summary>
-    public string? WorkingDirectory { get; set; }
+    public string? WorkingDirectory { get; set; } = DefaultWorkingDirectory;
+
+    public const string DefaultWorkingDirectory = "./temp";
 
     /// <summary>S3 distribution bucket: sources waiting for transcoding (source/&lt;sha256&gt;).</summary>
     public S3Location Distribution { get; set; } = new();
@@ -76,8 +78,16 @@ public sealed class StorageSettings
     public S3Location Media { get; set; } = new();
 
     [JsonIgnore]
-    public string EffectiveWorkingDirectory =>
-        string.IsNullOrWhiteSpace(WorkingDirectory) ? Path.Combine(AppContext.BaseDirectory, "work") : WorkingDirectory.Trim();
+    public string EffectiveWorkingDirectory => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+        string.IsNullOrWhiteSpace(WorkingDirectory) ? DefaultWorkingDirectory : WorkingDirectory.Trim()));
+
+    /// <summary>How a folder is shown and stored: relative ("./x") when it is inside the executable's folder, else as given.</summary>
+    public static string RelativeToApp(string path)
+    {
+        var full = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, path));
+        var relative = Path.GetRelativePath(AppContext.BaseDirectory, full);
+        return relative == "." ? "./" : relative.StartsWith("..") || Path.IsPathRooted(relative) ? path : "./" + relative.Replace('\\', '/');
+    }
 }
 
 /// <summary>上传: concurrency and speed limits for NAS archive copies and S3 uploads.</summary>
