@@ -151,6 +151,8 @@ public class MediaInfoDescribeTests
                    "VALUES ($sha, 0, 'subrip', 1, 0, 0, 'chi', '{\"title\":\"简体\"}')", ("$sha", sha));
         var rows = new MediaInfoStore(db.Database).Describe(sha);
         var head = rows.Single(e => e.Name == "字幕 1");
+        var names = rows.Where(e => e.IsHeader).Select(e => e.Name).ToList();
+        Assert.Equal(names.IndexOf("音频") + 1, names.IndexOf("字幕"));  // its own group, after 音频
         Assert.Equal(("chi - 简体", true), (head.Value, head.IsGroupHead));
         Assert.Equal((false, false), (head.IsNotDefault, head.IsForced));  // default, not forced
         var details = rows.Where(e => e.Group == head.Group && !e.IsGroupHead).Select(e => (e.Name, e.Value)).ToList();

@@ -297,9 +297,8 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 Add("音轨", "无");
         }
 
-        // Streams and attachments of the file go back under 文件, right before 视频.
-        var videoHeader = entries.FindIndex(e => e.IsHeader && e.Name == "视频");
-        var tail = entries.Count;
+        // 字幕 is its own group after 音频, shown only when the file has subtitles.
+        var subtitleHeader = entries.Count;
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT Format, Language, IsDefault, IsForced, Tags FROM SubtitleInfo WHERE Sha256 = $sha256 ORDER BY TrackIndex";
@@ -331,6 +330,12 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 n++;
             }
         }
+        if (entries.Count > subtitleHeader)
+            entries.Insert(subtitleHeader, new Playback.MetadataEntry("字幕", "", IsHeader: true));
+
+        // Chapters and attachments of the file go back under 文件, right before 视频.
+        var videoHeader = entries.FindIndex(e => e.IsHeader && e.Name == "视频");
+        var tail = entries.Count;
         var chapters = LoadChapters(sha256);
         if (chapters.Count > 0)
             Add("章节", $"{chapters.Count} 个");
