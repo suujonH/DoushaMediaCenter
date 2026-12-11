@@ -20,6 +20,8 @@ public partial class App : Application
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
+        // Dragging a tab shows a small tab-sized preview (not the whole panel), like VS Code.
+        Dock.Settings.DockSettings.ShowDockablePreviewOnDrag = false;
     }
 
     public App()

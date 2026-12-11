@@ -8,6 +8,7 @@
                 <ResourceInclude Source="avares://DoushaMediaCenter/Themes/ChromeWindow.axaml" />
                 <ResourceInclude Source="avares://DoushaMediaCenter/Themes/TreeComboBox.axaml" />
                 <ResourceInclude Source="avares://DoushaMediaCenter/Themes/SettingControls.axaml" />
+                <ResourceInclude Source="avares://DoushaMediaCenter/Themes/DockTarget.axaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>
