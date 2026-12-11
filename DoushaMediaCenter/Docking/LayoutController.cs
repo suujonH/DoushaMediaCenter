@@ -10,7 +10,7 @@ namespace DoushaMediaCenter.Docking;
 /// Knows every panel that can be shown in the dock layout, opens/closes them, and fills the title-bar
 /// Layout menu (Category › Panel, with a check mark in front of open panels).
 /// </summary>
-public sealed class LayoutController(IFactory factory, IRootDock root, IDock defaultDock)
+public sealed class LayoutController(IFactory factory, IRootDock root)
 {
     private static readonly Geometry CheckGeometry = Geometry.Parse("M1.5,6.5 L4.5,9.5 L10.5,2.5");
 
@@ -33,9 +33,10 @@ public sealed class LayoutController(IFactory factory, IRootDock root, IDock def
             factory.CloseDockable(dockable);
             return;
         }
-        factory.AddDockable(defaultDock, dockable);
+        var target = MainDockLayout.TargetDock(factory, root);
+        factory.AddDockable(target, dockable);
         factory.SetActiveDockable(dockable);
-        factory.SetFocusedDockable(defaultDock, dockable);
+        factory.SetFocusedDockable(target, dockable);
     }
 
     /// <summary>Wires closing events; call once after the layout is initialised.</summary>

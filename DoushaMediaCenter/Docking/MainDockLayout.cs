@@ -41,13 +41,13 @@ public static class MainDockLayout
         if (top == null)
             return null;
         var root = CreateRoot(factory, top);
-        if (factory.FindDockable(root, d => d.Id == DocumentsId) is not IDock documents)
-            return null;
-
-        foreach (var id in saved.Floating)
+        var floating = saved.Floating.Where(id => panels.ContainsKey(id) && used.Add(id)).ToList();
+        if (floating.Count > 0)
         {
-            if (panels.TryGetValue(id, out var panel) && used.Add(id))
-                documents.VisibleDockables!.Add(panel);
+            if (factory.FindDockable(root, d => d is IDocumentDock) is not IDock documents)
+                return null;
+            foreach (var id in floating)
+                documents.VisibleDockables!.Add(panels[id]);
         }
         return root;
     }
@@ -97,7 +97,7 @@ public static class MainDockLayout
             var children = node.Children.Select(c => Build(factory, c, panels, used)).OfType<IDockable>().ToList();
             if (children.Count == 0)
                 return null;
-            if (children.Count == 1 && node.Id != DocumentsId)
+            if (children.Count == 1)
                 return children[0];
 
             var split = factory.CreateProportionalDock();
@@ -118,8 +118,8 @@ public static class MainDockLayout
         {
             // Unknown or duplicate panel ids (e.g. a panel removed in a newer build) are skipped.
             var items = (node.Panels ?? []).Where(id => panels.ContainsKey(id) && used.Add(id)).Select(id => panels[id]).ToList();
-            // The main documents area always exists, even empty; other empty groups are dropped.
-            if (items.Count == 0 && node.Id != DocumentsId)
+            // Empty groups are dropped, like the layout does when their last panel leaves.
+            if (items.Count == 0)
                 return null;
             var active = items.FirstOrDefault(d => d.Id == node.Active) ?? items.FirstOrDefault();
             result = CreateDocuments(factory, node.Id ?? "", items, active);
@@ -129,16 +129,31 @@ public static class MainDockLayout
         return result;
     }
 
-    private static IDocumentDock CreateDocuments(Factory factory, string id, IList<IDockable> items, IDockable? active) =>
+    private static IDocumentDock CreateDocuments(IFactory factory, string id, IList<IDockable> items, IDockable? active) =>
         new DocumentDock
         {
             Id = id,
-            // The main area stays even when empty, so the Layout menu always has somewhere to open panels.
-            IsCollapsable = id != DocumentsId,
+            // Any group disappears once its last panel is closed or dragged away.
+            IsCollapsable = true,
             CanCreateDocument = false,
             VisibleDockables = factory.CreateList(items.ToArray()),
             ActiveDockable = active,
         };
+
+    /// <summary>
+    /// Where the Layout menu opens a panel: the first panel group in the layout, or a new one when every group has
+    /// gone (all panels closed or floating).
+    /// </summary>
+    public static IDock TargetDock(IFactory factory, IRootDock root)
+    {
+        if (factory.FindDockable(root, d => d is IDocumentDock) is IDock existing)
+            return existing;
+        var documents = CreateDocuments(factory, DocumentsId, [], null);
+        factory.AddDockable(root, documents);
+        root.ActiveDockable = documents;
+        root.DefaultDockable = documents;
+        return documents;
+    }
 
     private static IRootDock CreateRoot(Factory factory, IDockable top)
     {
