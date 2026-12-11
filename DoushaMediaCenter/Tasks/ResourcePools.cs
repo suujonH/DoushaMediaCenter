@@ -2,7 +2,7 @@ namespace DoushaMediaCenter.Tasks;
 
 /// <summary>
 /// Names and capacities of the resource pools tasks hold while running. Capacities here are fixed in code;
-/// <see cref="Transfer"/> is user-configurable (AppSettings.MaxTransfers) via <see cref="SlotScheduler.SetCapacity"/>.
+/// <see cref="Transfer"/> is user-configurable (PipelineSettings.Transfer.MaxConcurrentUploads) via <see cref="SlotScheduler.SetCapacity"/>.
 /// </summary>
 public static class ResourcePools
 {

@@ -39,6 +39,13 @@ public sealed class SlotScheduler
         Pump();
     }
 
+    /// <summary>The pool's current capacity.</summary>
+    public int GetCapacity(string pool)
+    {
+        lock (_gate)
+            return Capacity(pool);
+    }
+
     private void Admit(TrackedTask task)
     {
         task.ScheduledState = TaskState.Queued;

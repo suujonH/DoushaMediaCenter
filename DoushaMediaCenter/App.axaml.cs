@@ -31,11 +31,11 @@ public partial class App : Application
         Log.MinimumLevel = AppSettings.Value.LogLevel;
         Log.MaxEntries = AppSettings.Value.MaxLogLines;
         Database = ResourceDatabase.Prepare(AppContext.BaseDirectory);
+        Log.AttachDatabase(Database);
         UiSettings = new JsonSettings<UiSettings>(Settings.UiSettings.FileName);
         Theme = new ThemeManager(UiSettings);
         Layout = new JsonSettings<LayoutSettings>(LayoutSettings.FileName);
         Tasks = new TaskCenter();
-        Tasks.Scheduler.SetCapacity(ResourcePools.Transfer, AppSettings.Value.MaxTransfers);
         Files = new FileRegistry(Database, Tasks);
         Pipeline = new JsonSettings<PipelineSettings>(PipelineSettings.FileName);
         if (Pipeline.Value.Normalize())
@@ -106,6 +106,7 @@ public partial class App : Application
         {
             // Agent-spawned: serve MCP over stdin/stdout with no window (and no servers), exit when the client leaves.
             Log.Info("App", $"MCP stdio mode, database {Database.FilePath}");
+            headless.Exit += (_, _) => Log.Flush();
             _ = Mcp.RunStdioAsync().ContinueWith(_ => Avalonia.Threading.Dispatcher.UIThread.Post(() => headless.Shutdown()), TaskScheduler.Default);
             base.OnFrameworkInitializationCompleted();
             return;
@@ -124,6 +125,8 @@ public partial class App : Application
             // Let workers see a clean stop rather than a dropped connection.
             desktop.Exit += (_, _) => Dispatch.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
             desktop.Exit += (_, _) => Mcp.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
+            // Registered last so the shutdown messages above are persisted too.
+            desktop.Exit += (_, _) => Log.Flush();
         }
 
         base.OnFrameworkInitializationCompleted();

@@ -130,8 +130,13 @@ public sealed class UploadSourceTask(TranscodeStore store, TranscodeJobRecord jo
                 : archivePath is { } archived && File.Exists(archived) ? archived
                 : throw new FileNotFoundException("本地文件和归档副本都不存在，无法上传");
             var reporter = new StageReporter(store, job.Id, JobStage.Bucket, job.SourceSize);
+            // Reading the source from the NAS archive counts against the download limit too.
+            var fromArchive = path == archivePath;
+            long counted = 0;
             await s3.UploadAsync(path, key, (done, total) =>
             {
+                if (fromArchive)
+                    Throttle.Download.Wait(done - Interlocked.Exchange(ref counted, done), cancellationToken);
                 var fraction = total > 0 ? (double)done / total : 0;
                 var speed = done / Math.Max(reporter.Elapsed.TotalSeconds, 0.001);
                 progress.Report(fraction, $"{Archive.Size(done)} / {Archive.Size(total)} · {Archive.Size((long)speed)}/s");
@@ -207,7 +212,7 @@ public static class Archive
                     {
                         hash.AppendData(buffer, 0, read);
                         return output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                    }, (done, speed) => progress(done, total * 2, $"复制 {Size(done)} / {Size(total)} · {Size(speed)}/s"));
+                    }, (done, speed) => progress(done, total * 2, $"复制 {Size(done)} / {Size(total)} · {Size(speed)}/s"), Throttle.Upload);
                 }
                 if (Convert.ToHexStringLower(hash.GetHashAndReset()) != sha256)
                     throw new InvalidOperationException("源文件内容已改变（SHA-256 不符）");
@@ -220,7 +225,7 @@ public static class Archive
                 {
                     verify.AppendData(buffer, 0, read);
                     return ValueTask.CompletedTask;
-                }, (done, speed) => progress(total + done, total * 2, $"校验 {Size(done)} / {Size(total)} · {Size(speed)}/s"));
+                }, (done, speed) => progress(total + done, total * 2, $"校验 {Size(done)} / {Size(total)} · {Size(speed)}/s"), Throttle.Download);
                 if (Convert.ToHexStringLower(verify.GetHashAndReset()) != sha256)
                     throw new IOException("归档副本校验失败（SHA-256 不符）");
             }
@@ -234,7 +239,7 @@ public static class Archive
     }
 
     private static async Task Pump(Stream input, long total, CancellationToken cancellationToken, Func<byte[], int, ValueTask> handle,
-        Action<long, long> progress)
+        Action<long, long> progress, RateLimiter? limiter = null)
     {
         var buffer = new byte[4 << 20];
         var clock = Stopwatch.StartNew();
@@ -242,6 +247,8 @@ public static class Archive
         int read;
         while ((read = await input.ReadAsync(buffer, cancellationToken)) > 0)
         {
+            if (limiter != null)
+                await limiter.WaitAsync(read, cancellationToken);
             await handle(buffer, read);
             done += read;
             progress(done, (long)(done / Math.Max(clock.Elapsed.TotalSeconds, 0.001)));

@@ -3,6 +3,7 @@
              xmlns:controls="using:DoushaMediaCenter.Controls"
              x:Class="DoushaMediaCenter.Views.Settings.GlobalSettingsView">
     <StackPanel Spacing="8">
+        <TextBlock Text="全局" FontWeight="SemiBold" />
         <controls:SettingItem Header="主题">
             <StackPanel Orientation="Horizontal">
                 <RadioButton x:Name="SystemTheme" Theme="{StaticResource SegmentButton}" Classes="first" GroupName="Theme">
@@ -26,5 +27,7 @@
                 </RadioButton>
             </StackPanel>
         </controls:SettingItem>
+        <!-- 工作目录 and 上传 sections are built in code with SettingsForm. -->
+        <StackPanel x:Name="Sections" Spacing="8" Margin="0,4,0,0" />
     </StackPanel>
 </UserControl>

@@ -24,6 +24,19 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         return true;
     }
 
+    // Upload slots and speed limits follow the settings from the start.
+    private readonly bool _transferApplied = ApplyTransfer(settings.Value.Transfer, tasks);
+
+    private static bool ApplyTransfer(TransferSettings transfer, TaskCenter tasks)
+    {
+        tasks.Scheduler.SetCapacity(ResourcePools.Transfer, transfer.EffectiveMaxUploads);
+        Throttle.Apply(transfer);
+        return true;
+    }
+
+    /// <summary>Applies the 上传 settings (slots, speed limits) now; running transfers keep their slots.</summary>
+    public void ApplyTransferSettings() => ApplyTransfer(settings.Value.Transfer, tasks);
+
     public TranscodeStore Store { get; } = new(database);
 
     public JsonSettings<PipelineSettings> Settings => settings;
@@ -585,6 +598,7 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
     /// </summary>
     public void StartPendingWork()
     {
+        ApplyTransferSettings();
         foreach (var job in Store.List().Where(j => !j.IsFinished && j.State != JobState.Running))
         {
             var archive = job.Stage(JobStage.Archive).State;

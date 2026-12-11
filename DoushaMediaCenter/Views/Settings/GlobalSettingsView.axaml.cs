@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Theming;
 
 namespace DoushaMediaCenter.Views.Settings;
@@ -21,5 +22,31 @@ public partial class GlobalSettingsView : UserControl
         SystemTheme.IsCheckedChanged += (_, _) => { if (SystemTheme.IsChecked == true) theme.Set(ThemeMode.System); };
         LightTheme.IsCheckedChanged += (_, _) => { if (LightTheme.IsChecked == true) theme.Set(ThemeMode.Light); };
         DarkTheme.IsCheckedChanged += (_, _) => { if (DarkTheme.IsChecked == true) theme.Set(ThemeMode.Dark); };
+
+        var pipeline = App.Current.Pipeline;
+        var storage = pipeline.Value.Storage;
+        var transfer = pipeline.Value.Transfer;
+        var form = new SettingsForm(() =>
+        {
+            pipeline.Save();
+            // Re-applies slots and speed limits (StartPendingWork) and lets waiting jobs start.
+            App.Current.SettingsChanged();
+        }, Sections);
+
+        form.Section("工作目录");
+        form.Folder("工作目录", () => storage.WorkingDirectory, v => storage.WorkingDirectory = v,
+            storage.EffectiveWorkingDirectory);
+        form.Tip("播放和处理优先用本地原片，没有就直接读归档目录；只有编辑需要完整下载时才放在这里");
+
+        form.Section("上传");
+        form.Number("同时上传数量", () => transfer.MaxConcurrentUploads, v => transfer.MaxConcurrentUploads = (int)v,
+            1, TransferSettings.MaxUploadsLimit);
+        form.Tip("归档到 NAS 和上传分发桶合计");
+        form.Number("上传限速 (KB/s，0 为不限)", () => transfer.UploadLimitKBps, v => transfer.UploadLimitKBps = (int)v,
+            0, 10_000_000, 512);
+        form.Tip("所有上传合计");
+        form.Number("下载限速 (KB/s，0 为不限)", () => transfer.DownloadLimitKBps, v => transfer.DownloadLimitKBps = (int)v,
+            0, 10_000_000, 512);
+        form.Tip("本程序从 NAS 归档读回数据的速度；播放和 ffmpeg 直接读取不受限");
     }
 }

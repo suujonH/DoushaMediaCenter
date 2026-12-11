@@ -26,6 +26,8 @@ public sealed class PipelineSettings
 
     public ScrapeSettings Scraping { get; set; } = new();
 
+    public TransferSettings Transfer { get; set; } = new();
+
     /// <summary>The default preset, or the first one; a built-in default if the list is empty.</summary>
     public TranscodePreset FindPreset(string? name) =>
         Presets.FirstOrDefault(p => p.Name == name) ?? Presets.FirstOrDefault(p => p.Name == DefaultPreset)
@@ -76,6 +78,24 @@ public sealed class StorageSettings
     [JsonIgnore]
     public string EffectiveWorkingDirectory =>
         string.IsNullOrWhiteSpace(WorkingDirectory) ? Path.Combine(AppContext.BaseDirectory, "work") : WorkingDirectory.Trim();
+}
+
+/// <summary>上传: concurrency and speed limits for NAS archive copies and S3 uploads.</summary>
+public sealed class TransferSettings
+{
+    public const int MaxUploadsLimit = 8;
+
+    /// <summary>Uploads (archive copies and bucket uploads) running at once.</summary>
+    public int MaxConcurrentUploads { get; set; } = 2;
+
+    /// <summary>Total upload speed in KB/s over all uploads; 0 = unlimited.</summary>
+    public int UploadLimitKBps { get; set; }
+
+    /// <summary>Speed in KB/s of reads the app does from the NAS archive; 0 = unlimited.</summary>
+    public int DownloadLimitKBps { get; set; }
+
+    [JsonIgnore]
+    public int EffectiveMaxUploads => Math.Clamp(MaxConcurrentUploads, 1, MaxUploadsLimit);
 }
 
 public sealed class S3Location

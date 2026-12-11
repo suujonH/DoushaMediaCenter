@@ -15,12 +15,24 @@ public enum LogLevel
 public sealed record LogEntry(DateTimeOffset Time, LogLevel Level, string Source, string Message);
 
 /// <summary>
-/// Application log kept in memory for the Log panel. Callable from any thread. Entries below
-/// <see cref="MinimumLevel"/> are dropped; the oldest entries go once <see cref="MaxEntries"/> is exceeded.
+/// Application log. Callable from any thread. Entries below <see cref="MinimumLevel"/> are dropped; the rest are all
+/// persisted (see <see cref="LogWriter"/>). <see cref="Entries"/> is only the display of this run, limited to
+/// <see cref="MaxEntries"/> lines; trimming it never touches the database.
 /// </summary>
 public static class Log
 {
     private static int _maxEntries = 1000;
+
+    /// <summary>Id of this run, stored with every persisted entry.</summary>
+    public static string Session => Writer.Session;
+
+    internal static LogWriter Writer { get; } = new(Guid.NewGuid().ToString("N"));
+
+    /// <summary>Starts persisting; entries written earlier in this run are written first.</summary>
+    public static void AttachDatabase(Data.ResourceDatabase database) => Writer.Attach(database);
+
+    /// <summary>Writes what is still queued; call on exit. Later entries are shown but not persisted.</summary>
+    public static void Flush() => Writer.Flush(TimeSpan.FromSeconds(3));
 
     public static LogLevel MinimumLevel { get; set; } = LogLevel.Info;
 
@@ -34,7 +46,7 @@ public static class Log
         }
     }
 
-    /// <summary>Oldest first. UI thread only.</summary>
+    /// <summary>Display only: this run's lines, oldest first. UI thread only.</summary>
     public static ObservableCollection<LogEntry> Entries { get; } = [];
 
     public static void Debug(string source, string message) => Write(LogLevel.Debug, source, message);
@@ -48,6 +60,7 @@ public static class Log
             return;
         var entry = new LogEntry(DateTimeOffset.Now, level, source, message);
         System.Diagnostics.Debug.WriteLine($"[{level}] {source}: {message}");
+        Writer.Enqueue(entry);
         Dispatcher.UIThread.Post(() =>
         {
             Entries.Add(entry);
@@ -60,7 +73,7 @@ public static class Log
     /// <summary>Forwards Trace.TraceWarning/TraceError/... from libraries into this log.</summary>
     public static void CaptureTrace() => Trace.Listeners.Add(new Listener());
 
-    private static void Trim()
+    internal static void Trim()
     {
         while (Entries.Count > _maxEntries)
             Entries.RemoveAt(0);

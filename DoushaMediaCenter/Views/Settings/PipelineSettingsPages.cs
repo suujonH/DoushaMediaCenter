@@ -27,11 +27,6 @@ public sealed class StorageSettingsView : UserControl
         form.Tip("开：文件加入转码列表后立即上传源文件；关：确认编码时再上传，也可手动上传");
         AddBucket(form, "S3 媒体桶", "转码产物，播放端从这里读取", storage.Media);
 
-        var advanced = form.Advanced();
-        advanced.Folder("工作目录", () => storage.WorkingDirectory, v => storage.WorkingDirectory = v,
-            storage.EffectiveWorkingDirectory);
-        advanced.Tip("程序自己保存的媒体副本，确认编码后删除");
-
         Content = form.Panel;
     }
 

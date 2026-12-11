@@ -78,7 +78,13 @@ public sealed class S3Storage : ISourceBucket
             PartSize = PartSize,
             ContentType = "application/octet-stream",
         };
-        request.UploadProgressEvent += (_, e) => progress(e.TransferredBytes, e.TotalBytes);
+        // The SDK raises this as it reads each chunk to send; blocking here paces all parts together.
+        long counted = 0;
+        request.UploadProgressEvent += (_, e) =>
+        {
+            Throttle.Upload.Wait(e.TransferredBytes - Interlocked.Exchange(ref counted, e.TransferredBytes), cancellationToken);
+            progress(e.TransferredBytes, e.TotalBytes);
+        };
         await transfer.UploadAsync(request, cancellationToken);
     }
 
