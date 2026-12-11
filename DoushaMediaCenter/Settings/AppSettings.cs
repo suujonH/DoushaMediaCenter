@@ -8,4 +8,7 @@ public sealed class AppSettings
 {
     public const string FileName = "app.json";
 
+    /// <summary>Preview panel groups pinned open (e.g. "section:文件"): their rows show even while folded.</summary>
+    public List<string> PinnedMetadata { get; set; } = [];
+
 }

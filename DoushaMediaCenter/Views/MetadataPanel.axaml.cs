@@ -78,6 +78,8 @@ public partial class MetadataPanel : UserControl
                 StartAdding();
             else if (e.Source is Button { Name: "KindButton", DataContext: MetadataEntry { IsTrackChoice: true } kind })
                 ToggleKind(kind);
+            else if (e.Source is Button { Name: "PinButton", DataContext: MetadataEntry { Section: { } pinned } })
+                TogglePin(pinned);
             else if (e.Source is Button { Name: "ClearButton" })
                 ClearTags();
             else if (e.Source is Button { Name: "RemoveButton", DataContext: MetadataEntry { Removable: true } entry } && _save != null)
@@ -168,6 +170,17 @@ public partial class MetadataPanel : UserControl
             _subtitlesOn = !_subtitlesOn;
         _tracksChanged?.Invoke(Choice());
         Reload();
+    }
+
+    /// <summary>Pins a group title (or lifts the pin); kept for every video and across restarts.</summary>
+    private static void TogglePin(MetadataGroup section)
+    {
+        section.IsPinned = !section.IsPinned;
+        var settings = App.Current.AppSettings;
+        settings.Value.PinnedMetadata.Remove(section.Key);
+        if (section.IsPinned)
+            settings.Value.PinnedMetadata.Add(section.Key);
+        settings.Save();
     }
 
     private void ChooseTrack(MetadataEntry track)
@@ -385,6 +398,8 @@ public partial class MetadataPanel : UserControl
             }).ToList();
         foreach (var group in rows.SelectMany(r => new[] { r.Group, r.Section }).OfType<MetadataGroup>().Distinct())
             group.IsExpanded = group.IsSection ? !_folded.Contains(group.Key) : _expanded.Contains(group.Key);
+        foreach (var header in rows.Where(r => r is { CanPin: true, Section: not null }))
+            header.Section!.IsPinned = App.Current.AppSettings.Value.PinnedMetadata.Contains(header.Section.Key);
         return rows;
     }
 }

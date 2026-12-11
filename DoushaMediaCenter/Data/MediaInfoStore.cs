@@ -228,7 +228,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             };
             result.AddRange(section.Select(e => e switch
             {
-                { IsHeader: true } when count > 0 => e with { Value = count.ToString() },
+                { IsHeader: true } => e with { Value = count > 0 ? count.ToString() : "", CanPin = name is "文件" or "视频" },
                 { IsGroupHead: true, Group.Key: var key } when key.StartsWith("audio:") || key.StartsWith("subtitle:") =>
                     e with { TrackKind = key.Split(':')[0], TrackNumber = int.Parse(key.Split(':')[1]) },
                 _ => e,

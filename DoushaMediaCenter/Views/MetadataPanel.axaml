@@ -10,7 +10,7 @@
                 <DataTemplate x:DataType="playback:MetadataEntry">
                     <Panel>
                         <!-- Group title: 文件 / 视频 / 音频 / 额外数据 -->
-                        <Border IsVisible="{Binding IsHeader}" Padding="12,6,8,6"
+                        <Border IsVisible="{Binding IsHeader}" Padding="12,6,8,6" Classes="header"
                                 Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
                             <DockPanel>
                                 <!-- Triangle: the header folds all its rows (click anywhere on it). -->
@@ -36,8 +36,18 @@
                                 <!-- How many tracks or chapters the group has (preview). -->
                                 <TextBlock DockPanel.Dock="Right" Text="{Binding Value}" Margin="0,0,10,0" VerticalAlignment="Center"
                                            Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource SystemControlForegroundAccentBrush}" />
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource SystemControlForegroundAccentBrush}" />
+                                    <!-- Pin (文件, 视频): shown on hover or while pinned; pinned rows stay while the group is folded. -->
+                                    <Button x:Name="PinButton" IsVisible="{Binding CanPin}" Classes="add pin"
+                                            Classes.pinned="{Binding Section.IsPinned, FallbackValue=False}"
+                                            Padding="0" Width="20" Height="20" CornerRadius="3" VerticalAlignment="Center"
+                                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                                        <PathIcon Width="12" Height="12"
+                                                  Data="M8,2 H16 V4 L15,5 V10 L18,13 V15 H13 V21 L12,23 L11,21 V15 H6 V13 L9,10 V5 L8,4 Z" />
+                                    </Button>
+                                </StackPanel>
                             </DockPanel>
                         </Border>
                         <!-- New field: same columns as the rows above. -->
@@ -195,6 +205,31 @@
                 </Style>
                 <Style Selector="TextBlock.blank">
                     <Setter Property="Opacity" Value="0" />
+                </Style>
+                <!-- Pin: fades in (0.2 s) while the title is hovered, out when left; stays while pinned. Raised = tilted. -->
+                <Style Selector="Button.pin">
+                    <Setter Property="Opacity" Value="0" />
+                    <Setter Property="Transitions">
+                        <Transitions>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
+                        </Transitions>
+                    </Setter>
+                </Style>
+                <Style Selector="Border.header:pointerover Button.pin, Button.pin.pinned">
+                    <Setter Property="Opacity" Value="1" />
+                </Style>
+                <Style Selector="Button.pin PathIcon">
+                    <Setter Property="RenderTransform" Value="rotate(45deg)" />
+                    <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                    <Setter Property="Transitions">
+                        <Transitions>
+                            <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.2" />
+                        </Transitions>
+                    </Setter>
+                </Style>
+                <Style Selector="Button.pin.pinned PathIcon">
+                    <Setter Property="RenderTransform" Value="rotate(0deg)" />
+                    <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundAccentBrush}" />
                 </Style>
                 <!-- Track radio buttons: small, so track rows keep the height of the others. -->
                 <Style Selector="RadioButton.track">

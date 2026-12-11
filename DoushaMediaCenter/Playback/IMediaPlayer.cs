@@ -67,13 +67,15 @@ public sealed record ChapterMark(TimeSpan Start, string? Title);
 /// <param name="SeekTo">A chapter row: clicking its time shows the video there.</param>
 /// <param name="TrackKind">Preview: a track head row ("audio"/"subtitle") with a radio button choosing what plays.</param>
 /// <param name="IsPlaying">Preview: the track is the one playing.</param>
+/// <param name="CanPin">Preview: a group title (文件, 视频) with a pin that keeps its rows shown while folded.</param>
 /// <param name="IsKindOn">Preview: sound (audio rows) or subtitles (subtitle rows) are switched on.</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
     bool Removable = false, bool CanClear = false, bool IsMissing = false, MetadataGroup? Group = null,
     bool IsGroupHead = false, bool IsNotDefault = false, bool IsForced = false, string? Warning = null,
     string? KeepKey = null, bool IsDropped = false, MetadataGroup? Section = null, bool ShowClear = false,
-    TimeSpan? SeekTo = null, string? TrackKind = null, int TrackNumber = 0, bool IsPlaying = false, bool IsKindOn = true)
+    TimeSpan? SeekTo = null, string? TrackKind = null, int TrackNumber = 0, bool IsPlaying = false, bool IsKindOn = true,
+    bool CanPin = false)
 {
     /// <summary>True for a row (not the header) that sits under a foldable group title and is indented for it.</summary>
     public bool InSection => Section != null && !IsHeader;
@@ -134,7 +136,24 @@ public sealed class MetadataGroup(string key, bool isSection = false) : System.C
         }
     }
 
-    public bool IsCollapsed => !IsExpanded;
+    private bool _isPinned;
+
+    /// <summary>A pinned group title shows its rows even while folded.</summary>
+    public bool IsPinned
+    {
+        get => _isPinned;
+        set
+        {
+            if (_isPinned == value)
+                return;
+            _isPinned = value;
+            PropertyChanged?.Invoke(this, new(nameof(IsPinned)));
+            PropertyChanged?.Invoke(this, new(nameof(IsCollapsed)));
+        }
+    }
+
+    /// <summary>Rows hidden: folded and not pinned.</summary>
+    public bool IsCollapsed => !IsExpanded && !IsPinned;
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 }
