@@ -64,29 +64,6 @@ public partial class TranscodePanel : UserControl
         // Also tick now and then: "x 秒前" texts and worker names change without store writes.
         new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => Reload()).Start();
 
-        LoadPresets();
-        App.Current.PipelineSettingsChanged += () => Dispatcher.UIThread.Post(LoadPresets);
-        PresetPicker.SelectionChanged += (_, _) =>
-        {
-            if (PresetPicker.SelectedItem is TranscodePreset preset && service.Settings.Value.DefaultPreset != preset.Name)
-            {
-                service.Settings.Value.DefaultPreset = preset.Name;
-                service.Settings.Save();
-            }
-        };
-
-        AddButton.Click += async (_, _) => await PickAndAddAsync();
-        ConfirmButton.Click += (_, _) => ForSelected(r => r.State == JobState.Pending, service.Confirm);
-        RetryButton.Click += (_, _) => ForSelected(r => r.State is JobState.Failed or JobState.Canceled, service.Retry);
-        CancelButton.Click += (_, _) => ForSelected(r => !r.Record.IsFinished, service.Cancel);
-        RemoveButton.Click += (_, _) =>
-        {
-            var selected = SelectedRows();
-            foreach (var row in (selected.Count > 0 ? selected : _rows.ToList()).Where(r => r.Record.IsFinished))
-                service.Remove(row.Id);
-        };
-        PublishButton.Click += async (_, _) => await PublishAsync();
-
         ConfirmItem.Click += (_, _) => ForSelected(r => r.State == JobState.Pending, service.Confirm);
         RetryItem.Click += (_, _) => ForSelected(r => r.State is JobState.Failed or JobState.Canceled, service.Retry);
         CancelItem.Click += (_, _) => ForSelected(r => !r.Record.IsFinished, service.Cancel);
@@ -145,38 +122,12 @@ public partial class TranscodePanel : UserControl
         Reload();
     }
 
-    private void LoadPresets()
-    {
-        var settings = _service.Settings.Value;
-        PresetPicker.ItemsSource = settings.Presets.ToList();
-        PresetPicker.SelectedItem = settings.FindPreset(null);
-    }
-
-    private async Task PickAndAddAsync()
-    {
-        if (TopLevel.GetTopLevel(this) is not { } top)
-            return;
-        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = "选择要转码的视频",
-            AllowMultiple = true,
-            FileTypeFilter =
-            [
-                new FilePickerFileType("视频") { Patterns = VideoExtensions.Select(e => "*" + e).ToList() },
-                FilePickerFileTypes.All,
-            ],
-        });
-        var paths = files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
-        if (paths.Count == 0 || top is not Window owner)
-            return;
-        var dialog = new AddTranscodeDialog(paths.Count, _service.Settings.Value);
-        if (await dialog.ShowDialog<bool>(owner))
-            await AddAsync(paths, dialog.Preset, dialog.ConfirmNow);
-    }
-
-    /// <summary>Adds dropped files or folders with the chosen preset and selects the first one added.</summary>
+    /// <summary>
+    /// Adds dropped files or folders with the default preset and selects the first one added. Only archiving starts
+    /// by itself; 确认编码 is always the user's.
+    /// </summary>
     public Task AddDroppedAsync(IReadOnlyList<string> paths) =>
-        AddAsync(paths, _service.Settings.Value.FindPreset(null), _service.Settings.Value.ConfirmOnAdd);
+        AddAsync(paths, _service.Settings.Value.FindPreset(null), confirm: false);
 
     private async Task AddAsync(IReadOnlyList<string> paths, TranscodePreset preset, bool confirm)
     {
@@ -200,25 +151,6 @@ public partial class TranscodePanel : UserControl
             Jobs.SelectedItems?.Clear();
             Jobs.SelectedItem = first;
             Jobs.ScrollIntoView(first);
-        }
-    }
-
-    private async Task PublishAsync()
-    {
-        PublishButton.IsEnabled = false;
-        try
-        {
-            Summary.Text = "正在发布…";
-            Summary.Text = await App.Current.Publisher.PublishAsync();
-        }
-        catch (Exception e)
-        {
-            Summary.Text = "发布失败：" + e.Message;
-            Log.Error("Publish", e.Message);
-        }
-        finally
-        {
-            PublishButton.IsEnabled = true;
         }
     }
 

@@ -95,7 +95,7 @@ public sealed class TransferTests
 
         var old = JsonSerializer.Deserialize<PipelineSettings>("""{"ConfirmOnAdd":false,"Storage":{"ArchiveRoot":"\\\\nas\\a"}}""")!;
         Assert.Equal(2, old.Transfer.MaxConcurrentUploads);
-        Assert.False(old.ConfirmOnAdd);
+        Assert.Equal(@"\\nas\a", old.Storage.ArchiveRoot);  // a removed field (ConfirmOnAdd) does not stop it loading
 
         var parsed = JsonSerializer.Deserialize<PipelineSettings>("""{"Transfer":{"MaxConcurrentUploads":5,"UploadLimitKBps":300}}""")!;
         Assert.Equal(5, parsed.Transfer.MaxConcurrentUploads);

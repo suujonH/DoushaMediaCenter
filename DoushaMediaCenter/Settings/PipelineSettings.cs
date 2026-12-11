@@ -15,8 +15,6 @@ public sealed class PipelineSettings
 
     public string DefaultPreset { get; set; } = TranscodePreset.StandardName;
 
-    /// <summary>Confirm (确认编码) right after adding to the transcode list; else it is a separate click.</summary>
-    public bool ConfirmOnAdd { get; set; } = true;
 
     public AudioSettings Audio { get; set; } = new();
 

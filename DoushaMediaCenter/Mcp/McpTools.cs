@@ -172,7 +172,6 @@ public sealed class McpTools(McpBackend backend)
         return McpJson.Serialize(new
         {
             defaultPreset = pipeline.FindPreset(null).Name,
-            confirmOnAdd = pipeline.ConfirmOnAdd,
             presets = pipeline.Presets,
         });
     }
@@ -198,16 +197,16 @@ public sealed class McpTools(McpBackend backend)
     }
 
     [McpServerTool(Name = "queue_transcode")]
-    [Description("把已登记的视频加入转码列表。Add recorded videos to the transcode list. confirm=确认编码 now (the job is queued for workers once the source is in the distribution bucket); default from settings. Archiving starts on add either way.")]
+    [Description("把已登记的视频加入转码列表。Add recorded videos to the transcode list. confirm=确认编码 now (the job is queued for workers once the source is in the distribution bucket); not confirmed unless asked. Archiving starts on add either way.")]
     public async Task<string> QueueTranscode(
         [Description("文件 sha256 列表 / file hashes")] string[] sha256,
         [Description("预设名，省略则用默认预设 / preset name; default preset if omitted")] string? preset = null,
-        [Description("是否立即确认编码；省略则按设置 / confirm now; settings default if omitted")] bool? confirm = null)
+        [Description("是否立即确认编码；省略则不确认 / confirm now; not confirmed if omitted")] bool? confirm = null)
     {
         if (sha256 is not { Length: > 0 })
             throw Fail("sha256 为空 / sha256 is empty");
         var chosen = FindPreset(preset);
-        var confirmNow = confirm ?? backend.Pipeline.ConfirmOnAdd;
+        var confirmNow = confirm ?? false;
         var results = new List<object>();
         foreach (var raw in sha256)
         {

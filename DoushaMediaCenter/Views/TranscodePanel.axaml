@@ -5,25 +5,10 @@
              x:Class="DoushaMediaCenter.Views.TranscodePanel"
              DragDrop.AllowDrop="True">
     <DockPanel>
-        <Border DockPanel.Dock="Top" Padding="8,6"
-                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1">
-            <WrapPanel ItemSpacing="6" LineSpacing="6">
-                <Button x:Name="AddButton" Content="加入转码…" Padding="10,3" FontSize="12"
-                        ToolTip.Tip="选择视频文件，用所选预设加入转码列表（也可以直接把文件拖到这里）" />
-                <ComboBox x:Name="PresetPicker" MinWidth="140" FontSize="12" ToolTip.Tip="拖入文件时使用的预设" />
-                <Button x:Name="ConfirmButton" Content="确认编码" Padding="10,3" FontSize="12"
-                        ToolTip.Tip="归档到 NAS 并上传到分发桶，之后 Worker 才能领取" />
-                <Button x:Name="RetryButton" Content="重试" Padding="10,3" FontSize="12" />
-                <Button x:Name="CancelButton" Content="取消" Padding="10,3" FontSize="12" />
-                <Button x:Name="RemoveButton" Content="移除已结束" Padding="10,3" FontSize="12" />
-                <Button x:Name="PublishButton" Content="发布" Padding="10,3" FontSize="12"
-                        ToolTip.Tip="生成 catalog.db 并上传到 Backend" />
-            </WrapPanel>
-        </Border>
         <TextBlock x:Name="Summary" DockPanel.Dock="Bottom" Margin="10,4" FontSize="11"
                    Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
         <Panel>
-            <TextBlock x:Name="EmptyText" Text="把视频文件拖到这里，或点“加入转码…”" HorizontalAlignment="Center"
+            <TextBlock x:Name="EmptyText" Text="把视频文件拖到这里" HorizontalAlignment="Center"
                        VerticalAlignment="Center" Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
             <ListBox x:Name="Jobs" SelectionMode="Multiple" Background="Transparent">
                 <ListBox.ContextMenu>

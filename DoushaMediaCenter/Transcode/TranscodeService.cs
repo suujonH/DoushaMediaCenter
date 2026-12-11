@@ -372,7 +372,7 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
     public async Task<int> AddFilesAsync(IEnumerable<string> paths, TranscodePreset? preset = null, bool? confirm = null)
     {
         preset ??= settings.Value.FindPreset(null);
-        var confirmNow = confirm ?? settings.Value.ConfirmOnAdd;
+        var confirmNow = confirm ?? false;
         var added = await Task.WhenAll(paths.Select(p => AddFileAsync(p, preset, confirmNow)));
         return added.Count(id => id != null);
     }

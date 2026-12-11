@@ -28,7 +28,6 @@ public sealed class PresetSettingsView : UserControl
                 _settings.Save();
             }
         };
-        form.Toggle("加入后立即确认编码", () => value.ConfirmOnAdd, v => value.ConfirmOnAdd = v);
         form.Tip("加入转码列表后直接归档、上传并交给 Worker");
 
         form.Section("编辑预设");
