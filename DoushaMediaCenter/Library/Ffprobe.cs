@@ -165,8 +165,8 @@ public static class Ffprobe
         {
             var index = Int(s, "index") ?? 0;
             var tags = s.TryGetProperty("tags", out var t) ? t : default;
-            // "und" (undetermined, MP4's default) means the same as no tag.
-            var language = Str(tags, "language") is { } lang && lang != "und" ? lang : null;
+            // Kept as written, "und" included: null means the stream has no language tag at all.
+            var language = Str(tags, "language");
             var title = Str(tags, "title");
             var streamTags = Tags(tags);
             // Bit rates are measured from packets (AnalyzePacketsAsync), not taken from what the file declares.

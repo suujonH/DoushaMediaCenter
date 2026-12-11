@@ -28,6 +28,10 @@ public class MediaInfoDescribeTests
         Assert.True(rows.Single(e => e.Name == "发行商").IsMissing);
         Assert.False(rows.Single(e => e.Name == "注释").IsMissing);
         Assert.False(rows.Single(e => e.Name == "标题").IsMissing);
+        // Track fields follow the same rule: the fixture's audio track has neither a language nor a title tag.
+        Assert.True(rows.Single(e => e.EditKey == "audio:0:language").IsMissing);
+        Assert.True(rows.Single(e => e.EditKey == "audio:0:title").IsMissing);
+        Assert.False(rows.Single(e => e.EditKey == "audio:0:default").IsMissing);
         Assert.True(rows.Single(e => e.Name == "额外数据").CanAdd);
         // Tags live under 额外数据, file facts under 文件.
         var extra = rows.SkipWhile(e => e.Name != "额外数据").ToList();
@@ -50,6 +54,7 @@ public class MediaInfoDescribeTests
         var rows = store.Describe(sha);
         var language = rows.Single(e => e.EditKey == "audio:0:language");
         Assert.Equal(("chi", ""), (language.Value, language.Original));
+        Assert.False(language.IsMissing);  // set by the user
         var flag = rows.Single(e => e.EditKey == "audio:0:default");
         Assert.True(flag.IsFlagEdit);
         Assert.Equal(("否", "是"), (flag.Value, flag.Original));

@@ -121,8 +121,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             command.Parameters.AddWithValue("$sha256", sha256);
             using var reader = command.ExecuteReader();
             while (reader.Read())
-                audio.Add(new Transcode.SourceAudio(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt64(2),
-                    reader.IsDBNull(3) ? null : reader.GetString(3)));
+                audio.Add(new Transcode.SourceAudio(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt64(2), KnownLanguage(reader, 3)));
         }
 
         var subtitles = new List<Transcode.SourceSubtitle>();
@@ -132,10 +131,14 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             command.Parameters.AddWithValue("$sha256", sha256);
             using var reader = command.ExecuteReader();
             while (reader.Read())
-                subtitles.Add(new Transcode.SourceSubtitle(reader.GetInt32(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+                subtitles.Add(new Transcode.SourceSubtitle(reader.GetInt32(0), reader.GetString(1), KnownLanguage(reader, 2)));
         }
         return source with { Audio = audio, Subtitles = subtitles };
     }
+
+    /// <summary>A stored language for transcoding: null when absent, empty or "und" (undetermined).</summary>
+    private static string? KnownLanguage(System.Data.Common.DbDataReader reader, int i) =>
+        reader.IsDBNull(i) || reader.GetString(i) is "" or "und" ? null : reader.GetString(i);
 
     /// <summary>Chinese names of well-known tags, in display order; other tags show their own key.</summary>
     private static readonly (string Key, string Name)[] KnownTags =
@@ -168,12 +171,14 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 entries.Add(new Playback.MetadataEntry(name, value));
         }
         var edits = new MediaEditStore(database).Load(sha256);
-        void Editable(string name, MediaField field, string? probed, bool flag = false, bool removable = false, bool missing = false)
+        // probed null = the file has no such field (its name is then shown in grey italics, unless the user set it).
+        void Editable(string name, MediaField field, string? probed, bool flag = false, bool removable = false)
         {
             var original = string.IsNullOrWhiteSpace(probed) ? "" : probed.Trim();
             var edited = edits.TryGetValue(field, out var e) ? flag ? e == "1" ? "是" : "否" : e : null;
             entries.Add(new Playback.MetadataEntry(name, edited ?? original, EditKey: field.ToString(), IsFlag: flag,
-                Original: edited != null && edited != original ? original : null, Removable: removable, IsMissing: missing));
+                Original: edited != null && edited != original ? original : null, Removable: removable,
+                IsMissing: probed == null && !edits.ContainsKey(field)));
         }
         static Dictionary<string, string> ParseTags(string? json)
         {
@@ -312,8 +317,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             // An empty value deletes a tag (the source's own tags stay in the file, just not shown or published).
             if (!fixedTag && edits.TryGetValue(field, out var value) && value.Length == 0)
                 continue;
-            Editable(TagName(key), field, tags.GetValueOrDefault(key), removable: !fixedTag,
-                missing: fixedTag && !tags.ContainsKey(key) && !edits.ContainsKey(field));
+            Editable(TagName(key), field, tags.GetValueOrDefault(key), removable: !fixedTag);
         }
         entries[extraHeader] = entries[extraHeader] with { CanClear = entries.Skip(extraHeader + 1).Any(e => e.Value.Length > 0) };
         return entries;

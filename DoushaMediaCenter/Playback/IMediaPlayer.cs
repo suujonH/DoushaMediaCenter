@@ -46,7 +46,7 @@ public sealed record PlaybackState(
 /// <param name="IsAddRow">The row for adding a field of the user's own (name + value).</param>
 /// <param name="CanAdd">A group header with a "+" for adding a field of the user's own.</param>
 /// <param name="CanClear">A group header whose "×" clears its fields; false = there is nothing to clear.</param>
-/// <param name="IsMissing">A fixed field (标题/发行商/注释) the file does not have at all (an empty value counts as having it).</param>
+/// <param name="IsMissing">An editable field the file does not have at all (an empty value counts as having it).</param>
 /// <param name="Removable">A tag the user can delete (not one of the fixed ones such as 标题).</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
