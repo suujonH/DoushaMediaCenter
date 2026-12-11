@@ -14,18 +14,18 @@ public sealed class StorageSettingsView : UserControl
 
         form.Section("NAS 归档目录");
         form.Folder("归档目录", () => storage.ArchiveRoot, v => storage.ArchiveRoot = v, @"\\nas\MediaArchive");
-        form.Note("原始文件永久保存在这里，按 <SHA-256 前两位>/<SHA-256>.<扩展名> 存放。");
+        form.Tip("原始文件永久保存在这里，按 SHA-256 命名");
         AddTest(form, "测试归档目录", () => Task.Run(() => TestFolder(storage.ArchiveRoot)));
         form.Toggle("归档后删除原片", () => storage.DeleteOriginalAfterArchive, v => storage.DeleteOriginalAfterArchive = v);
-        form.Note("开启后，确认编码时 NAS 副本经 SHA-256 校验无误，才删除拖入的原文件（相当于移动到 NAS）。之后播放读取 NAS 副本。");
+        form.Tip("NAS 副本校验无误后删除拖入的原文件");
 
-        AddBucket(form, "S3 分发桶", "待转码的源文件（source/<SHA-256>），转码结束后自动删除。", storage.Distribution);
-        AddBucket(form, "S3 媒体桶", "转码产物（media/<SHA-256>/），由 Worker 上传，播放端读取。", storage.Media);
+        AddBucket(form, "S3 分发桶", "待转码的源文件，转码结束后自动删除", storage.Distribution);
+        AddBucket(form, "S3 媒体桶", "转码产物，播放端从这里读取", storage.Media);
 
         var advanced = form.Advanced();
         advanced.Folder("工作目录", () => storage.WorkingDirectory, v => storage.WorkingDirectory = v,
             storage.EffectiveWorkingDirectory);
-        advanced.Note("程序自己保存的媒体副本放在这里。确认编码后只删除这个目录里的文件；从其他位置拖入的原文件不会被删除。");
+        advanced.Tip("程序自己保存的媒体副本，确认编码后删除");
 
         Content = form.Panel;
     }
@@ -78,10 +78,10 @@ public sealed class StorageSettingsView : UserControl
     {
         form.Section(title);
         form.Text("桶名", () => bucket.Bucket, v => bucket.Bucket = v);
-        form.Text("服务地址", () => bucket.Endpoint, v => bucket.Endpoint = v, "https://s3.example.com（留空为 AWS）");
+        form.Tip(note);
+        form.Text("服务地址", () => bucket.Endpoint, v => bucket.Endpoint = v, "AWS");
         form.Text("Access Key ID", () => bucket.AccessKeyId, v => bucket.AccessKeyId = v);
         form.Text("Secret Access Key", () => bucket.SecretAccessKey, v => bucket.SecretAccessKey = v, secret: true, width: 228);
-        form.Note(note);
         AddTest(form, $"测试{title}", async () =>
         {
             if (!bucket.IsConfigured)
@@ -106,10 +106,9 @@ public sealed class AudioSettingsView : UserControl
         var form = new SettingsForm(settings.Save);
         form.Toggle("响度归一化", () => audio.Normalize, v => audio.Normalize = v);
         form.Number("响度目标 (LUFS)", () => audio.LoudnessTarget, v => audio.LoudnessTarget = v, -40, -5, 0.5, "0.0");
-        form.Note("EBU R128 两遍 loudnorm。常用：-16（网络/移动端）、-23（广播）。");
+        form.Tip("常用 -16（网络/移动端）、-23（广播）");
         var advanced = form.Advanced();
         advanced.Number("真峰值上限 (dBTP)", () => audio.TruePeak, v => audio.TruePeak = v, -9, 0, 0.5, "0.0");
-        form.Note("音频码率在转码预设里设置，且永远不高于源音轨码率。");
         Content = form.Panel;
     }
 }
@@ -123,11 +122,11 @@ public sealed class PublishSettingsView : UserControl
         var publish = settings.Value.Publish;
         var form = new SettingsForm(settings.Save);
         form.Text("Backend 地址", () => publish.BackendUrl, v => publish.BackendUrl = v, "https://media.example.com");
-        form.Text("令牌", () => publish.Token, v => publish.Token = v, "管理员令牌或 Backend 的 API Key", secret: true, width: 228);
-        form.Note("发布时把 catalog.db 上传到 Backend（POST /dousha/v1/catalog）。");
+        form.Text("令牌", () => publish.Token, v => publish.Token = v, secret: true, width: 228);
+        form.Tip("管理员令牌或 Backend 的 API Key");
         var advanced = form.Advanced();
-        advanced.Text("媒体公开地址", () => publish.MediaBaseUrl, v => publish.MediaBaseUrl = v, "可选，例如 https://cdn.example.com");
-        advanced.Note($"已发布版本：{publish.CatalogVersion}");
+        advanced.Text("媒体公开地址", () => publish.MediaBaseUrl, v => publish.MediaBaseUrl = v, "https://cdn.example.com");
+        advanced.Row("已发布版本", new TextBlock { Text = publish.CatalogVersion.ToString(), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center });
         Content = form.Panel;
     }
 }

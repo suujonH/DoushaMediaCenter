@@ -59,7 +59,7 @@
                         IsHitTestVisible="False">
                 <PathIcon Width="96" Height="96" Foreground="#80FFFFFF"
                           Data="F0 M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 Z M12,3.5 A8.5,8.5 0 1,1 12,20.5 A8.5,8.5 0 1,1 12,3.5 Z M10,8 L16,12 L10,16 Z" />
-                <TextBlock x:Name="EmptyText" Text="拖入视频，加入转码列表" FontSize="20" Foreground="#B0FFFFFF"
+                <TextBlock x:Name="EmptyText" Text="拖入视频" FontSize="20" Foreground="#B0FFFFFF"
                            HorizontalAlignment="Center" />
             </StackPanel>
 

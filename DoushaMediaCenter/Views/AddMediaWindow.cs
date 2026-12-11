@@ -139,7 +139,7 @@ public sealed class AddMediaWindow : ChromeWindow
             Spacing = 6,
             Children =
             {
-                new TextBlock { Text = "分集对应（按文件名中的 SxxEyy 自动匹配，可修改）", FontWeight = FontWeight.SemiBold },
+                new TextBlock { Text = "分集", FontWeight = FontWeight.SemiBold },
                 _episodes,
             },
         };
@@ -149,7 +149,7 @@ public sealed class AddMediaWindow : ChromeWindow
         right.Children.Add(Line(_auto, _manual));
         right.Children.Add(_autoSection);
         right.Children.Add(_manualSection);
-        right.Children.Add(new TextBlock { Text = "信息（可在保存前修改）", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+        right.Children.Add(new TextBlock { Text = "信息", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
         right.Children.Add(_editor);
         right.Children.Add(_images);
         right.Children.Add(_episodeSection);

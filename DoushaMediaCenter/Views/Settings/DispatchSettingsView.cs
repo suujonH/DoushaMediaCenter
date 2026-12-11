@@ -34,7 +34,7 @@ public sealed class DispatchSettingsView : UserControl
         form.Section("加入 Worker");
         var secret = form.Copyable("加入密钥", dispatch.JoinSecret ?? "");
         var command = form.Copyable("Worker 命令", Command(dispatch), 360);
-        form.Note("在转码机上运行这条命令即可加入；之后启动 Worker 不需要参数。");
+        form.Tip("在转码机上运行即可加入");
         var regenerate = new Button { Content = "重新生成密钥", Padding = new Thickness(10, 4) };
         regenerate.Click += (_, _) =>
         {
@@ -43,7 +43,8 @@ public sealed class DispatchSettingsView : UserControl
             secret.Text = dispatch.JoinSecret;
             command.Text = Command(dispatch);
         };
-        form.Row("已加入的 Worker 不受影响", regenerate);
+        form.Row("密钥", regenerate);
+        form.Tip("已加入的 Worker 不受影响");
 
         form.Section("每台 Worker");
         form.Number("同时任务数", () => dispatch.MaxSlots, v => dispatch.MaxSlots = (int)v, 1, 16);

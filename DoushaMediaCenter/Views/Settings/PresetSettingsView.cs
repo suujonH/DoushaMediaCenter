@@ -29,7 +29,7 @@ public sealed class PresetSettingsView : UserControl
             }
         };
         form.Toggle("加入后立即确认编码", () => value.ConfirmOnAdd, v => value.ConfirmOnAdd = v);
-        form.Note("确认编码 = 把原文件复制到 NAS 归档并上传到 S3 分发桶，之后 Worker 才能领取。关闭后需要在转码列表里手动确认。");
+        form.Tip("加入转码列表后直接归档、上传并交给 Worker");
 
         form.Section("编辑预设");
         var add = new Button { Content = "新建", Padding = new Thickness(8, 4) };
@@ -136,7 +136,6 @@ public sealed class PresetSettingsView : UserControl
         form.Number("H.264 CRF", () => preset.CrfH264, v => preset.CrfH264 = v, 10, 40, 0.5, "0.0");
         form.Number("1080p 码率上限 H.265 (kbps)", () => preset.MaxKbps1080H265, v => preset.MaxKbps1080H265 = (int)v, 500, 50000, 500);
         form.Number("1080p 码率上限 H.264 (kbps)", () => preset.MaxKbps1080H264, v => preset.MaxKbps1080H264 = (int)v, 500, 50000, 500);
-        form.Note("其他分辨率的上限按像素数自动换算，且不超过源视频码率；分辨率阶梯按源自动推算，不放大。");
         form.Number("音频码率 (kbps，立体声)", () => preset.AudioKbps, v => preset.AudioKbps = (int)v, 32, 512, 16);
         form.Choice("最多声道", [2, 6, 8], () => preset.MaxAudioChannels, v => preset.MaxAudioChannels = v, 100);
         form.Toggle("包含字幕", () => preset.IncludeSubtitles, v => preset.IncludeSubtitles = v);
@@ -150,7 +149,7 @@ public sealed class PresetSettingsView : UserControl
             if (heights.Count > 0)
                 preset.Heights = heights;
         }, "2160, 1440, 1080, 720, 480, 240");
-        advanced.Note("比上一档像素少于 1.5 倍的阶梯会被省略。");
+        advanced.Tip("按源分辨率自动选取，不放大");
         advanced.Number("最多阶梯数（0 = 不限）", () => preset.MaxRungs, v => preset.MaxRungs = (int)v, 0, 10);
         advanced.Choice("编码速度", EncoderPresets, () => preset.EncoderPreset, v => preset.EncoderPreset = v);
         advanced.Number("分段时长 (秒)", () => preset.SegmentSeconds, v => preset.SegmentSeconds = (int)v, 2, 20);

@@ -99,7 +99,7 @@ public partial class PlayerPanel : UserControl
         _updatingSlider = false;
     }
 
-    private const string DefaultHint = "拖入视频，加入转码列表";
+    private const string DefaultHint = "拖入视频";
 
     private sealed record Cue(string Key, string Title, Func<string?> Locate);
 
@@ -125,7 +125,7 @@ public partial class PlayerPanel : UserControl
         _loadedKey = null;
         if (_player.State.IsLoaded)
             _player.Stop();
-        EmptyText.Text = $"{title}\n按播放键开始";
+        EmptyText.Text = title;
         Apply(_player.State);
     }
 

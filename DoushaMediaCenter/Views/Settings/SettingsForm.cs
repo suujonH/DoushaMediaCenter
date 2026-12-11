@@ -37,6 +37,13 @@ public sealed class SettingsForm
         return block;
     }
 
+    /// <summary>Hover help for the row added last (instead of a line of text under it).</summary>
+    public void Tip(string text)
+    {
+        if (Panel.Children.Count > 0)
+            ToolTip.SetTip(Panel.Children[^1], text);
+    }
+
     public void Row(string header, Control editor) => Panel.Children.Add(new SettingItem { Header = header, Content = editor });
 
     public TextBox Text(string header, Func<string?> get, Action<string?> set, string? watermark = null, bool secret = false,
