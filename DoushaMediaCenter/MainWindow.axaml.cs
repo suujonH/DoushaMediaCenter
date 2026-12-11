@@ -95,6 +95,11 @@ public partial class MainWindow : ChromeWindow
                 return;
             ShowJob(job);
         };
+        transcodePanel.JobReplaced += job =>
+        {
+            if (_shownJob?.Id == job.Id)
+                ShowJob(job);
+        };
         OpenMenuItem.Click += async (_, _) => await OpenForPlaybackAsync();
 
         SettingsMenuItem.Click += (_, _) => ShowSettings();

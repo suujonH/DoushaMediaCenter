@@ -148,17 +148,53 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
     /// </summary>
     /// <param name="changes">MediaField keys ("audio:0:language", "file:0:publisher"…); a null value keeps the file's own.</param>
     /// <param name="progress">Share done (0–1) and what is happening.</param>
-    public async Task<string> SaveMetadataAsync(string sha256, IReadOnlyDictionary<string, string?> changes,
-        CancellationToken cancellationToken = default, IProgress<(double Done, string Text)>? progress = null)
-    {
-        var fileStore = new FileStore(database);
-        var old = fileStore.Get(sha256) ?? throw new InvalidOperationException("数据库中没有这个文件的记录");
-        var jobs = Store.List().Where(j => j.Sha256 == sha256).ToList();
-        if (jobs.Any(j => j.State is JobState.Archiving or JobState.Running ||
-                          j.Stages.Any(st => st.State == StageState.Running && st.Stage is JobStage.Archive or JobStage.Bucket)))
-            throw new InvalidOperationException("文件正在归档、上传或转码，请先取消或等待结束");
+    public Task<string> SaveMetadataAsync(string sha256, IReadOnlyDictionary<string, string?> changes,
+        CancellationToken cancellationToken = default, IProgress<(double Done, string Text)>? progress = null) =>
+        ReplaceFileAsync(sha256, async (source, ct) =>
+        {
+            var plan = await MetadataRewriter.PlanAsync(source, changes, ct);
+            if (plan.Applied.Count == 0)
+            {
+                Log.Info("Metadata", $"{sha256[..12]}…: 没有需要写入文件的修改");
+                return null;
+            }
+            return new Replacement("写入元数据", "正在写入文件", plan.Extension, plan.Applied, Remeasure: false, WorkShare: 0.5,
+                (temp, report, ct2) => MetadataRewriter.RemuxAsync(source, temp, plan, ct2, report));
+        }, cancellationToken, progress);
 
-        // The local copy must be the very content that was recorded; otherwise only the archive is used.
+    /// <summary>
+    /// 去除 LOGO: repaints the given boxes (or, with <paramref name="track"/>, logos that move, followed from where they are in
+    /// the frame at <paramref name="at"/> seconds) with LTX-Video, then replaces the file like <see cref="SaveMetadataAsync"/> (new hash, archive
+    /// and local copy). The picture is re-encoded (deinterlaced); every other stream is copied.
+    /// </summary>
+    public Task<string> RemoveLogosAsync(string sha256, IReadOnlyList<LogoBox> boxes, bool track, double at,
+        CancellationToken cancellationToken = default, IProgress<(double Done, string Text)>? progress = null) =>
+        ReplaceFileAsync(sha256, (source, _) => Task.FromResult<Replacement?>(new Replacement(
+            "去除 LOGO", "正在去除 LOGO", ".mkv", [], Remeasure: true, WorkShare: 0.95,
+            (temp, report, ct) => Delogo.RemoveAsync(source, temp, boxes, track, at, report, ct))), cancellationToken, progress);
+
+    /// <summary>Logos burned into the picture (static overlays), found in frames sampled over the whole file.</summary>
+    public async Task<LogoDetection> DetectLogosAsync(string sha256, CancellationToken cancellationToken = default)
+    {
+        var (_, _, local, archived, _) = FindFile(sha256);
+        var source = local ?? archived ?? throw new InvalidOperationException("本地文件和 NAS 归档副本都不存在");
+        var frame = Path.Combine(settings.Value.Storage.EffectiveWorkingDirectory, "delogo", $"{sha256}.png");
+        return await Delogo.DetectAsync(source, frame, cancellationToken);
+    }
+
+    /// <summary>
+    /// How a file is replaced: <see cref="Action"/> names it in the log, <see cref="Status"/> in the progress bar while
+    /// <see cref="WriteAsync"/> (temp path, progress 0..1) writes the new file, which takes <see cref="WorkShare"/> of the
+    /// bar. <see cref="Remeasure"/>: the streams were re-encoded, so bit rates are measured again.
+    /// </summary>
+    private sealed record Replacement(string Action, string Status, string Extension, IReadOnlyList<MediaField> Applied,
+        bool Remeasure, double WorkShare, Func<string, Action<double>, CancellationToken, Task> WriteAsync);
+
+    /// <summary>The file's record, its jobs, the local copy (only if it is the recorded content) and its archive copy.</summary>
+    private (FileRecord Old, List<TranscodeJobRecord> Jobs, string? Local, string? Archived, string? Root) FindFile(string sha256)
+    {
+        var old = new FileStore(database).Get(sha256) ?? throw new InvalidOperationException("数据库中没有这个文件的记录");
+        var jobs = Store.List().Where(j => j.Sha256 == sha256).ToList();
         var local = jobs.Select(j => j.SourcePath).Append(Library.LocalPaths.Find(sha256))
             .FirstOrDefault(p => p != null && File.Exists(p) && new FileInfo(p).Length == old.Size);
         var root = settings.Value.Storage.ArchiveRoot?.Trim();
@@ -167,15 +203,27 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
             : jobs.Select(j => j.FileName).Append(local is null ? null : Path.GetFileName(local))
                 .Where(n => !string.IsNullOrEmpty(n)).Select(n => Archive.FullPath(root, sha256, n!)).Distinct()
                 .FirstOrDefault(File.Exists);
-        var source = local ?? archived
-            ?? throw new InvalidOperationException("本地文件和 NAS 归档副本都不存在，无法写入元数据");
+        return (old, jobs, local, archived, string.IsNullOrEmpty(root) ? null : root);
+    }
 
-        var plan = await MetadataRewriter.PlanAsync(source, changes, cancellationToken);
-        if (plan.Applied.Count == 0)
-        {
-            Log.Info("Metadata", $"{sha256[..12]}…: 没有需要写入文件的修改");
+    /// <summary>
+    /// Writes a new version of a file (see <see cref="Replacement"/>) and switches everything over to it: the local copy
+    /// (the old one is recycled), the archive (only if it was archived), the database (new hash) and unfinished jobs.
+    /// Returns the new hash, or the old one when nothing changed.
+    /// </summary>
+    private async Task<string> ReplaceFileAsync(string sha256, Func<string, CancellationToken, Task<Replacement?>> prepare,
+        CancellationToken cancellationToken, IProgress<(double Done, string Text)>? progress)
+    {
+        var fileStore = new FileStore(database);
+        var (old, jobs, local, archived, root) = FindFile(sha256);
+        if (jobs.Any(j => j.State is JobState.Archiving or JobState.Running ||
+                          j.Stages.Any(st => st.State == StageState.Running && st.Stage is JobStage.Archive or JobStage.Bucket)))
+            throw new InvalidOperationException("文件正在归档、上传或转码，请先取消或等待结束");
+        var source = local ?? archived
+            ?? throw new InvalidOperationException("本地文件和 NAS 归档副本都不存在，无法修改");
+
+        if (await prepare(source, cancellationToken) is not { } plan)
             return sha256;
-        }
 
         var displayName = local != null ? Path.GetFileName(local)
             : jobs.Select(j => j.FileName).FirstOrDefault(n => Path.GetExtension(n).Length > 0) ?? Path.GetFileName(archived!);
@@ -204,11 +252,12 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         var committed = false;
         try
         {
-            Log.Info("Metadata", $"正在写入元数据：{displayName}");
-            // Shares of the bar: rewriting, hashing, then copying to the archive (when there is one).
-            var (remuxShare, hashShare) = archived != null ? (0.5, 0.15) : (0.75, 0.25);
-            progress?.Report((0, "正在写入文件"));
-            await MetadataRewriter.RemuxAsync(source, temp, plan, cancellationToken, done => progress?.Report((done * remuxShare, "正在写入文件")));
+            Log.Info("Metadata", $"正在{plan.Action}：{displayName}");
+            // Shares of the bar: writing, hashing, then copying to the archive (when there is one).
+            var rest = 1 - plan.WorkShare;
+            var (remuxShare, hashShare) = archived != null ? (plan.WorkShare, rest * 0.3) : (1 - rest * 0.5, rest * 0.5);
+            progress?.Report((0, plan.Status));
+            await plan.WriteAsync(temp, done => progress?.Report((done * remuxShare, plan.Status)), cancellationToken);
             var newSha = await Archive.HashAsync(temp, (done, total, _) =>
                 progress?.Report((remuxShare + hashShare * done / Math.Max(1, total), "正在校验")), cancellationToken);
             if (newSha == sha256)
@@ -258,9 +307,9 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
                 Archive.TryDelete(temp);
             if (archived != null && newArchive != null && !string.Equals(archived, newArchive, StringComparison.OrdinalIgnoreCase))
                 Archive.TryDelete(archived);
-            Log.Info("Metadata", $"已写入元数据：{newFileName}（SHA-256 {sha256[..12]}… → {newSha[..12]}…）");
+            Log.Info("Metadata", $"已{plan.Action}：{newFileName}（SHA-256 {sha256[..12]}… → {newSha[..12]}…）");
 
-            await ReprobeAsync(newSha, localTarget ?? newArchive ?? source, cancellationToken);
+            await ReprobeAsync(newSha, localTarget ?? newArchive ?? source, plan.Remeasure, cancellationToken);
             foreach (var job in jobs.Where(j => j.State != JobState.Completed))
             {
                 try
@@ -298,7 +347,7 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
     /// Reads the rewritten file's streams again (container, tags, flags, chapters). Bit rates and frame timing come from
     /// a packet analysis that a stream copy does not change, so the recorded values are kept.
     /// </summary>
-    private async Task ReprobeAsync(string sha256, string path, CancellationToken cancellationToken)
+    private async Task ReprobeAsync(string sha256, string path, bool remeasure, CancellationToken cancellationToken)
     {
         MediaProbeResult? probe;
         try
@@ -319,6 +368,21 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         long? videoBitRate = null;
         bool? variable = null, interlaced = null;
         var audio = new Dictionary<int, (long BitRate, long Duration)>();
+        if (remeasure)
+        {
+            // Re-encoded: measure the new streams (the picture is progressive now).
+            var streams = new[] { probe.Video?.StreamIndex }.OfType<int>().Concat(probe.Audio.Select(a => a.StreamIndex)).ToList();
+            var analysis = await Ffprobe.AnalyzePacketsAsync(path, streams, probe.Video?.StreamIndex, probe.Duration, _ => { },
+                cancellationToken);
+            if (probe.Video is { } pv && analysis.Streams.TryGetValue(pv.StreamIndex, out var vm))
+                videoBitRate = vm.BitRate;
+            variable = analysis.IsVariableFrameRate;
+            interlaced = false;
+            foreach (var a in probe.Audio)
+                if (analysis.Streams.TryGetValue(a.StreamIndex, out var am))
+                    audio[a.TrackIndex] = (am.BitRate, am.Duration);
+        }
+        else
         using (var connection = database.Open())
         {
             using (var command = connection.CreateCommand())

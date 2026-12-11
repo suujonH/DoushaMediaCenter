@@ -35,6 +35,9 @@ public partial class TranscodePanel : UserControl
     /// <summary>The job last clicked (null when nothing is selected); the player and metadata follow it.</summary>
     public event Action<TranscodeJobRecord?>? JobSelected;
 
+    /// <summary>A file was replaced by its processed version (new hash): the job to show again.</summary>
+    public event Action<TranscodeJobRecord>? JobReplaced;
+
     /// <summary>Every job in the list, in order.</summary>
     public IEnumerable<TranscodeJobRecord> AllJobs => _rows.Select(r => r.Record);
 
@@ -106,6 +109,11 @@ public partial class TranscodePanel : UserControl
             if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
                 new TranscodeSettingsWindow(row.Record).Show(owner);
         };
+        ProcessItem.Click += (_, _) =>
+        {
+            if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
+                new ProcessWindow(row.Record, job => JobReplaced?.Invoke(job)).Show(owner);
+        };
         LibraryItem.Click += (_, _) =>
         {
             var shas = SelectedRows().Select(r => r.Record.Sha256).ToHashSet();
@@ -176,6 +184,7 @@ public partial class TranscodePanel : UserControl
         RemoveItem.IsEnabled = SelectedRows().Any(r => r.Record.IsFinished);
         CopyErrorItem.IsEnabled = SelectedRows().Any(r => r.Error != null);
         LibraryItem.IsEnabled = SelectedRows().Count > 0;
+        ProcessItem.IsEnabled = SelectedRows().LastOrDefault() is { } last && !last.Record.IsFinished && last.State != JobState.Running;
         UploadItem.IsEnabled = SelectedRows().Any(r => r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running));
     }
 
