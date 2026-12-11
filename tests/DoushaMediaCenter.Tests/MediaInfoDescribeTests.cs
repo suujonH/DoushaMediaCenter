@@ -98,11 +98,10 @@ public class MediaInfoDescribeTests
             [new MediaField("file", 0, "artist")] = "",
         };
         var published = CatalogWriter.ApplyEdits(entry, edits, probed);
-        Assert.Equal(["华夏"], published.Studios);
         Assert.Equal([new CatalogField("发行商", "华夏"), new CatalogField("出品年份", "2023")], published.Extra);
 
         edits[new MediaField("file", 0, "publisher")] = "";
-        Assert.Empty(CatalogWriter.ApplyEdits(entry, edits, probed).Studios);
+        Assert.DoesNotContain(CatalogWriter.ApplyEdits(entry, edits, probed).Extra, f => f.Name == "发行商");
 
         var path = Path.Combine(Path.GetTempPath(), $"catalog-{Guid.NewGuid():N}.db");
         try
@@ -114,7 +113,7 @@ public class MediaInfoDescribeTests
             command.CommandText = "SELECT Studios, Extra FROM Item";
             using var reader = command.ExecuteReader();
             Assert.True(reader.Read());
-            Assert.Equal("[\"华夏\"]", reader.GetString(0));
+            Assert.True(reader.IsDBNull(0));
             Assert.Contains("\"出品年份\"", reader.GetString(1));
         }
         finally
