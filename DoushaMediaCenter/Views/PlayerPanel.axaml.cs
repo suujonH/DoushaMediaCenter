@@ -81,6 +81,8 @@ public partial class PlayerPanel : UserControl
     private void Apply(PlaybackState state)
     {
         EmptyHint.IsVisible = !state.IsLoaded;
+        Poster.IsVisible = !state.IsLoaded && Poster.Source != null;
+        EmptyText.IsVisible = !Poster.IsVisible || _cueError;
         if (state.IsLoaded)
             EmptyText.Text = DefaultHint;
         TransportBar.IsEnabled = state.IsLoaded || _cue != null;
@@ -108,11 +110,18 @@ public partial class PlayerPanel : UserControl
     /// Prepares a video without reading it: the file is only located (and opened) when play is pressed.
     /// Re-cueing what is already loaded keeps it playing.
     /// </summary>
-    public void CueVideo(string key, string title, Func<string?> locate)
+    public void CueVideo(string key, string title, Func<string?> locate, Task<string?> poster)
     {
         if (key == _loadedKey && _player.State.IsLoaded)
             return;
-        _cue = new Cue(key, title, locate);
+        var cue = _cue = new Cue(key, title, locate);
+        _cueError = false;
+        SetPoster(null);
+        poster.ContinueWith(t => Dispatcher.UIThread.Post(() =>
+        {
+            if (_cue == cue && t.IsCompletedSuccessfully && t.Result is { } path)
+                SetPoster(path);
+        }));
         _loadedKey = null;
         if (_player.State.IsLoaded)
             _player.Stop();
@@ -125,8 +134,26 @@ public partial class PlayerPanel : UserControl
     {
         _cue = null;
         _loadedKey = null;
+        SetPoster(null);
         _player.Open(path);
         _player.Play();
+    }
+
+    private bool _cueError;
+
+    private void SetPoster(string? path)
+    {
+        var old = Poster.Source as Avalonia.Media.Imaging.Bitmap;
+        try
+        {
+            Poster.Source = path == null ? null : new Avalonia.Media.Imaging.Bitmap(path);
+        }
+        catch (Exception e) when (e is IOException or ArgumentException)
+        {
+            Poster.Source = null;
+        }
+        old?.Dispose();
+        Apply(_player.State);
     }
 
     private void PlayOrToggle()
@@ -141,6 +168,8 @@ public partial class PlayerPanel : UserControl
         if (path == null)
         {
             EmptyText.Text = $"找不到「{cue.Title}」的原片或 NAS 归档";
+            _cueError = true;
+            Apply(_player.State);
             return;
         }
         _loadedKey = cue.Key;

@@ -30,6 +30,12 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
 
     public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256) => _media.Describe(sha256);
 
+    public FrameCache Frames { get; } = new();
+
+    /// <summary>The job's preview frame (cached; grabbed from the local original, else the NAS copy).</summary>
+    public Task<string?> PreviewFrameAsync(TranscodeJobRecord job) =>
+        Frames.GetAsync(job.Sha256, _media.LoadSource(job.Sha256)?.DurationMs, () => LocateSource(job));
+
     /// <summary>Adds each file (recording its metadata first if needed). Returns how many jobs were added.</summary>
     public async Task<int> AddFilesAsync(IEnumerable<string> paths, TranscodePreset? preset = null, bool? confirm = null)
     {
@@ -49,7 +55,10 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         }
         try
         {
-            return await Task.Run(() => AddRecorded(sha256, path, preset, confirm));
+            var id = await Task.Run(() => AddRecorded(sha256, path, preset, confirm));
+            // Grab the preview frame now, while the original is surely at hand.
+            _ = Frames.GetAsync(sha256, _media.LoadSource(sha256)?.DurationMs, () => path);
+            return id;
         }
         catch (Exception e) when (e is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {

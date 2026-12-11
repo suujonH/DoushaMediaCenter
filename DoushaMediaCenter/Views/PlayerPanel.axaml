@@ -51,6 +51,9 @@
                DragDrop.AllowDrop="True">
             <controls:VideoView x:Name="Video" IsHitTestVisible="False" />
 
+            <!-- Preview frame of the selected job until it is played. -->
+            <Image x:Name="Poster" Stretch="Uniform" IsHitTestVisible="False" IsVisible="False" />
+
             <StackPanel x:Name="EmptyHint" Spacing="16"
                         HorizontalAlignment="Center" VerticalAlignment="Center"
                         IsHitTestVisible="False">
