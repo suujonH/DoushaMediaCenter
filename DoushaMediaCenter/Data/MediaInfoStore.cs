@@ -296,7 +296,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         entries.InsertRange(videoHeader, moved);
 
         // 额外数据: probed tags (known ones first), then tags only the user added, then a row to add one.
-        Header("额外数据");
+        entries.Add(new Playback.MetadataEntry("额外数据", "", IsHeader: true, CanAdd: true));
         var keys = KnownTags.Select(t => t.Key).Where(k => AlwaysShownTags.Contains(k) || tags.ContainsKey(k)
                 || edits.ContainsKey(new MediaField("file", 0, k)))
             .Concat(tags.Keys.Where(k => !KnownTags.Any(t => string.Equals(t.Key, k, StringComparison.OrdinalIgnoreCase)))
@@ -307,7 +307,6 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         foreach (var key in keys)
             Editable(TagName(key), new MediaField("file", 0, key), tags.GetValueOrDefault(key));
-        entries.Add(new Playback.MetadataEntry("添加字段", "", IsAddRow: true));
         return entries;
     }
 

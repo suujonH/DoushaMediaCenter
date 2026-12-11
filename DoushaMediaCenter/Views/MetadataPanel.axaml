@@ -9,15 +9,30 @@
                 <DataTemplate x:DataType="playback:MetadataEntry">
                     <Panel>
                         <!-- Group title: 文件 / 视频 / 音频 / 额外数据 -->
-                        <Border IsVisible="{Binding IsHeader}" Padding="12,10,12,4">
-                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13"
-                                       Foreground="{DynamicResource SystemControlForegroundAccentBrush}" />
+                        <Border IsVisible="{Binding IsHeader}" Padding="12,10,8,4">
+                            <DockPanel>
+                                <!-- "+" adds a field of the user's own to this group. -->
+                                <Button x:Name="AddButton" DockPanel.Dock="Right" IsVisible="{Binding CanAdd}" ToolTip.Tip="添加"
+                                        Classes="add" Padding="0" Width="22" Height="22" CornerRadius="11"
+                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                                    <PathIcon Width="10" Height="10" Data="M11,3 H13 V11 H21 V13 H13 V21 H11 V13 H3 V11 H11 Z" />
+                                </Button>
+                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource SystemControlForegroundAccentBrush}" />
+                            </DockPanel>
                         </Border>
-                        <!-- Add a field of the user's own: name, value, Enter. -->
-                        <Grid IsVisible="{Binding IsAddRow}" Margin="12,6" ColumnDefinitions="Auto,*">
-                            <TextBox x:Name="AddKey" Classes="inline" Watermark="＋ 字段名" MinWidth="90" Margin="-5,0,8,0" />
-                            <TextBox x:Name="AddValue" Grid.Column="1" Classes="inline" Watermark="值，回车添加" />
-                        </Grid>
+                        <!-- New field: same columns as the rows above. -->
+                        <Border IsVisible="{Binding IsAddRow}" Padding="12,5" BorderThickness="0,0,0,1"
+                                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="Name" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="AddKey" Classes="inline field" MinWidth="56" Margin="-5,-2,20,-2" />
+                                <TextBox x:Name="AddValue" Grid.Column="1" Classes="inline field" />
+                            </Grid>
+                        </Border>
                         <Border IsVisible="{Binding IsValue}" Padding="12,5" BorderThickness="0,0,0,1"
                                 BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
                             <Grid>
@@ -38,7 +53,7 @@
                                 <!-- Edited in place: looks like text until hovered or focused. -->
                                 <TextBox Grid.Column="1" Classes="inline" Classes.edited="{Binding IsEdited}"
                                          IsVisible="{Binding IsTextEdit}" Text="{Binding Value, Mode=OneWay}"
-                                         Watermark="未设置" ToolTip.Tip="{Binding EditTip}" />
+                                         ToolTip.Tip="{Binding EditTip}" />
                                 <CheckBox Grid.Column="1" Classes.edited="{Binding IsEdited}" Padding="4,0" MinHeight="0"
                                           IsVisible="{Binding IsFlagEdit}" IsChecked="{Binding IsChecked, Mode=OneWay}"
                                           Content="{Binding Value}" ToolTip.Tip="{Binding EditTip}" />
@@ -58,6 +73,13 @@
                     <Setter Property="Margin" Value="-5,-2,0,-2" />
                     <Setter Property="Background" Value="Transparent" />
                     <Setter Property="BorderBrush" Value="Transparent" />
+                </Style>
+                <!-- The new field's boxes are outlined so it is clear where to type. -->
+                <Style Selector="TextBox.field">
+                    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseLowBrush}" />
+                </Style>
+                <Style Selector="Button.add">
+                    <Setter Property="Background" Value="Transparent" />
                 </Style>
                 <Style Selector="TextBox.inline:pointerover /template/ Border#PART_BorderElement">
                     <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseLowBrush}" />

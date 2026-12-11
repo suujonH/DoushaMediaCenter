@@ -24,7 +24,7 @@ public class MediaInfoDescribeTests
         Assert.True(rows.Single(e => e.Name == "注释").IsUnset);  // editable, shown though empty
         Assert.Equal("是", entries["　默认"]);
         Assert.True(rows.Single(e => e.Name == "发行商").IsUnset);
-        Assert.True(rows[^1].IsAddRow);
+        Assert.True(rows.Single(e => e.Name == "额外数据").CanAdd);
         // Tags live under 额外数据, file facts under 文件.
         var extra = rows.SkipWhile(e => e.Name != "额外数据").ToList();
         Assert.Contains(extra, e => e.Name == "标题");

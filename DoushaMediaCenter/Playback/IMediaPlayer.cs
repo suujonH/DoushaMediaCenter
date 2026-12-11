@@ -44,8 +44,9 @@ public sealed record PlaybackState(
 /// <param name="IsFlag">A yes/no field (Value "是"/"否"), edited with a check box.</param>
 /// <param name="Original">The probed value when the user changed it; null if unchanged.</param>
 /// <param name="IsAddRow">The row for adding a field of the user's own (name + value).</param>
+/// <param name="CanAdd">A group header with a "+" for adding a field of the user's own.</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
-    bool IsFlag = false, string? Original = null, bool IsAddRow = false)
+    bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false)
 {
     public bool IsEditable => EditKey != null;
     public bool IsEdited => Original != null;

@@ -16,6 +16,7 @@ public partial class MetadataPanel : UserControl
     private Func<IReadOnlyList<MetadataEntry>>? _load;
     private Action<string, string?>? _save;
     private bool _recorded;
+    private bool _adding;
 
     public MetadataPanel() : this(null)
     {
@@ -27,8 +28,15 @@ public partial class MetadataPanel : UserControl
         Entries.AddHandler(KeyDownEvent, OnEditKeyDown, RoutingStrategies.Tunnel);
         Entries.AddHandler(LostFocusEvent, (_, e) =>
         {
-            if (e.Source is TextBox box)
+            if (e.Source is TextBox { DataContext: MetadataEntry { IsAddRow: true } } added)
+                Dispatcher.UIThread.Post(() => FinishAdding(added));  // after focus has moved on
+            else if (e.Source is TextBox box)
                 Commit(box);
+        });
+        Entries.AddHandler(Button.ClickEvent, (_, e) =>
+        {
+            if (e.Source is Button { Name: "AddButton" })
+                StartAdding();
         });
         Entries.AddHandler(ToggleButton.IsCheckedChangedEvent, (_, e) =>
         {
@@ -50,6 +58,7 @@ public partial class MetadataPanel : UserControl
         _load = load;
         _save = save;
         _recorded = load != null;
+        _adding = false;
         Entries.ItemsSource = load?.Invoke() ?? [];
     }
 
@@ -70,7 +79,13 @@ public partial class MetadataPanel : UserControl
         {
             if (e.Key == Key.Enter)
             {
-                AddField(box);
+                FinishAdding(box, force: true);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _adding = false;
+                Reload();
                 e.Handled = true;
             }
             return;
@@ -99,26 +114,46 @@ public partial class MetadataPanel : UserControl
         Reload();
     }
 
-    /// <summary>Adds the field typed in the add row (both boxes filled) as a file tag.</summary>
-    private void AddField(TextBox box)
+    /// <summary>Shows an empty row at the end with the cursor in its name box.</summary>
+    private void StartAdding()
     {
-        if (Avalonia.VisualTree.VisualExtensions.FindAncestorOfType<Grid>(box) is not { } row || _save == null)
+        if (_load == null || _adding)
             return;
-        var key = row.Children.OfType<TextBox>().First(t => t.Name == "AddKey");
-        var value = row.Children.OfType<TextBox>().First(t => t.Name == "AddValue");
+        _adding = true;
+        Entries.ItemsSource = _load().Append(new MetadataEntry("", "", IsAddRow: true)).ToList();
+        Dispatcher.UIThread.Post(() => Boxes(null)?.Key.Focus(), DispatcherPriority.Background);
+    }
+
+    /// <summary>The new row's name and value boxes (of the row holding <paramref name="inRow"/>, else the visible one).</summary>
+    private (TextBox Key, TextBox Value)? Boxes(TextBox? inRow)
+    {
+        var boxes = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(Entries).OfType<TextBox>()
+            .Where(t => t.DataContext is MetadataEntry { IsAddRow: true } && t.IsEffectivelyVisible).ToList();
+        var key = boxes.FirstOrDefault(t => t.Name == "AddKey");
+        var value = boxes.FirstOrDefault(t => t.Name == "AddValue");
+        return key != null && value != null ? (key, value) : null;
+    }
+
+    /// <summary>
+    /// Saves the new field once the user is done with the row: on Enter, or when focus leaves it. A row left empty is
+    /// dropped; a half-filled one stays open on Enter (the cursor goes to the missing part).
+    /// </summary>
+    private void FinishAdding(TextBox box, bool force = false)
+    {
+        if (!_adding || Boxes(box) is not var (key, value) || _save == null)
+            return;
+        if (!force && (key.IsFocused || value.IsFocused))
+            return;
         var name = (key.Text ?? "").Trim();
         var text = (value.Text ?? "").Trim();
-        if (name.Length == 0)
+        if (name.Length > 0 && text.Length > 0)
+            _save($"file:0:{Data.MediaInfoStore.TagKey(name)}", text);
+        else if (force && (name.Length > 0 || text.Length > 0))
         {
-            key.Focus();
+            (name.Length == 0 ? key : value).Focus();
             return;
         }
-        if (text.Length == 0)
-        {
-            value.Focus();
-            return;
-        }
-        _save($"file:0:{Data.MediaInfoStore.TagKey(name)}", text);
+        _adding = false;
         Reload();
     }
 
@@ -147,6 +182,8 @@ public partial class MetadataPanel : UserControl
     private void Reload()
     {
         if (_load != null)
-            Dispatcher.UIThread.Post(() => Entries.ItemsSource = _load());
+            Dispatcher.UIThread.Post(() => Entries.ItemsSource = _adding
+                ? _load().Append(new MetadataEntry("", "", IsAddRow: true)).ToList()
+                : _load());
     }
 }
