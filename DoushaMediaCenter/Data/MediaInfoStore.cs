@@ -137,6 +137,89 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         return source with { Audio = audio, Subtitles = subtitles };
     }
 
+    /// <summary>The recorded media info as readable name/value rows; empty if the file was never analyzed.</summary>
+    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256)
+    {
+        var entries = new List<Playback.MetadataEntry>();
+        void Add(string name, string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                entries.Add(new Playback.MetadataEntry(name, value));
+        }
+        void AddTags(string prefix, string? json)
+        {
+            if (json == null)
+                return;
+            try
+            {
+                foreach (var (key, value) in JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? [])
+                    Add(prefix + key, value);
+            }
+            catch (JsonException)
+            {
+            }
+        }
+        static string Kbps(long? bps) => bps is > 0 and var b ? $"{b / 1000} kb/s" : "";
+
+        using var connection = database.Open();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT f.Size, m.Container, m.Duration, m.Codec, m.Profile, m.PixelFormat, m.Width, m.Height, " +
+                                  "m.FrameRateNum, m.FrameRateDen, m.IsVariableFrameRate, m.Interlaced, m.ColorTransfer, m.BitRate, m.Tags " +
+                                  "FROM MediaInfo m LEFT JOIN File f ON f.Sha256 = m.Sha256 WHERE m.Sha256 = $sha256";
+            command.Parameters.AddWithValue("$sha256", sha256);
+            using var r = command.ExecuteReader();
+            if (!r.Read())
+                return entries;
+            string? S(int i) => r.IsDBNull(i) ? null : r.GetValue(i).ToString();
+            Add("文件大小", r.IsDBNull(0) ? null : Size.Format(r.GetInt64(0)));
+            Add("容器", S(1));
+            Add("时长", r.IsDBNull(2) ? null : TimeSpan.FromMilliseconds(r.GetInt64(2)).ToString(@"h\:mm\:ss"));
+            Add("视频", string.Join(" ", new[] { S(3), S(4) }.Where(x => x != null)));
+            Add("分辨率", $"{S(6)}×{S(7)}");
+            if (!r.IsDBNull(8) && !r.IsDBNull(9) && r.GetInt64(9) > 0)
+                Add("帧率", $"{r.GetInt64(8) / (double)r.GetInt64(9):0.###} fps" + (S(10) == "1" ? "（可变）" : ""));
+            Add("像素格式", S(5));
+            Add("扫描", r.IsDBNull(11) ? "未检测" : r.GetInt64(11) != 0 ? "隔行" : "逐行");
+            Add("HDR", S(12) is "smpte2084" ? "HDR10 (PQ)" : S(12) is "arib-std-b67" ? "HLG" : null);
+            Add("视频码率", Kbps(r.IsDBNull(13) ? null : r.GetInt64(13)));
+            AddTags("", S(14));
+        }
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT TrackIndex, Codec, ChannelLayout, Channels, SampleRate, BitRate, Language FROM AudioInfo " +
+                                  "WHERE Sha256 = $sha256 ORDER BY TrackIndex";
+            command.Parameters.AddWithValue("$sha256", sha256);
+            using var r = command.ExecuteReader();
+            var n = 0;
+            while (r.Read())
+            {
+                var parts = new[]
+                {
+                    r.IsDBNull(1) ? null : r.GetString(1),
+                    r.IsDBNull(2) ? $"{r.GetInt32(3)} 声道" : r.GetString(2),
+                    r.IsDBNull(4) ? null : $"{r.GetInt64(4) / 1000.0:0.#} kHz",
+                    r.IsDBNull(5) ? null : Kbps(r.GetInt64(5)),
+                    r.IsDBNull(6) ? null : r.GetString(6),
+                };
+                Add($"音轨 {++n}", string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p))));
+            }
+        }
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT Format, Language FROM SubtitleInfo WHERE Sha256 = $sha256 ORDER BY TrackIndex";
+            command.Parameters.AddWithValue("$sha256", sha256);
+            using var r = command.ExecuteReader();
+            var n = 0;
+            while (r.Read())
+                Add($"字幕 {++n}", r.GetString(0) + (r.IsDBNull(1) ? "" : " · " + r.GetString(1)));
+        }
+        var chapters = LoadChapters(sha256).Count;
+        if (chapters > 0)
+            Add("章节", $"{chapters} 个");
+        return entries;
+    }
+
     /// <summary>Chapters as (start ms, title tag) in order.</summary>
     public IReadOnlyList<(long Start, string? Title)> LoadChapters(string sha256)
     {

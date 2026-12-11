@@ -11,6 +11,9 @@ public interface IMediaPlayer : IDisposable
     event Action<PlaybackState>? StateChanged;
 
     void Open(string path);
+
+    /// <summary>Unloads the current file.</summary>
+    void Stop();
     void Play();
     void Pause();
     void TogglePause();

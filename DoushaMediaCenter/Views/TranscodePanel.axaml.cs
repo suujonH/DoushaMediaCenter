@@ -30,11 +30,21 @@ public partial class TranscodePanel : UserControl
     {
     }
 
+    /// <summary>The job last clicked (null when nothing is selected); the player and metadata follow it.</summary>
+    public event Action<TranscodeJobRecord?>? JobSelected;
+
     public TranscodePanel(TranscodeService service)
     {
         InitializeComponent();
         _service = service;
         Jobs.ItemsSource = _rows;
+        Jobs.SelectionChanged += (_, e) =>
+        {
+            if (e.AddedItems.OfType<JobRow>().LastOrDefault() is { } added)
+                JobSelected?.Invoke(added.Record);
+            else if (Jobs.SelectedItems?.Count is null or 0)
+                JobSelected?.Invoke(null);
+        };
 
         _refresh.Tick += (_, _) =>
         {
@@ -98,8 +108,7 @@ public partial class TranscodePanel : UserControl
         {
             if (e.DataTransfer.TryGetFiles() is not { } items)
                 return;
-            var paths = items.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
-            await AddAsync(paths, service.Settings.Value.FindPreset(null), service.Settings.Value.ConfirmOnAdd);
+            await AddDroppedAsync(items.Select(f => f.TryGetLocalPath()).OfType<string>().ToList());
         });
 
         Reload();
@@ -134,6 +143,10 @@ public partial class TranscodePanel : UserControl
             await AddAsync(paths, dialog.Preset, dialog.ConfirmNow);
     }
 
+    /// <summary>Adds dropped files or folders with the chosen preset and selects the first one added.</summary>
+    public Task AddDroppedAsync(IReadOnlyList<string> paths) =>
+        AddAsync(paths, _service.Settings.Value.FindPreset(null), _service.Settings.Value.ConfirmOnAdd);
+
     private async Task AddAsync(IReadOnlyList<string> paths, TranscodePreset preset, bool confirm)
     {
         // Folders add the videos inside them.
@@ -145,9 +158,18 @@ public partial class TranscodePanel : UserControl
         if (files.Count == 0)
             return;
         Summary.Text = $"正在读取 {files.Count} 个文件的信息…";
-        var added = await _service.AddFilesAsync(files, preset, confirm);
-        Log.Info("Transcode", $"Added {added} of {files.Count} file(s) with preset {preset.Name}");
+        var ids = (await Task.WhenAll(files.Select(f => _service.AddFileAsync(f, preset, confirm)))).OfType<string>().ToList();
+        Log.Info("Transcode", $"Added {ids.Count} of {files.Count} file(s) with preset {preset.Name}");
+        Summary.Text = "";
         Reload();
+        if (ids.Count == 0)
+            Summary.Text = "没有可加入的视频";
+        if (ids.Count > 0 && _rows.FirstOrDefault(r => r.Id == ids[0]) is { } first)
+        {
+            Jobs.SelectedItems?.Clear();
+            Jobs.SelectedItem = first;
+            Jobs.ScrollIntoView(first);
+        }
     }
 
     private async Task PublishAsync()

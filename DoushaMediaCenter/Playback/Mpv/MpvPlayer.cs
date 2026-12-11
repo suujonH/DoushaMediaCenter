@@ -58,6 +58,12 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
         Command("loadfile", path, "replace");
     }
 
+    public void Stop()
+    {
+        _pendingOpen = null;
+        Command("stop");
+    }
+
     public void Play() => LibMpv.mpv_set_property_string(_mpv, "pause", "no");
 
     public void Pause() => LibMpv.mpv_set_property_string(_mpv, "pause", "yes");

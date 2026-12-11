@@ -10,6 +10,8 @@
     <controls:ChromeWindow.TitleBarContent>
         <Menu x:Name="MainMenu" Classes="titleBar">
             <MenuItem Header="文件">
+                <MenuItem x:Name="OpenMenuItem" Header="打开文件…（仅播放）" />
+                <Separator />
                 <MenuItem x:Name="SettingsMenuItem" Header="设置" />
             </MenuItem>
             <MenuItem x:Name="LayoutMenu" Header="布局" />

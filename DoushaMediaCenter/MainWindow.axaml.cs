@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Platform.Storage;
 using Dock.Avalonia.Controls;
 using Dock.Model.Avalonia;
 using Dock.Model.Controls;
@@ -18,6 +19,8 @@ public partial class MainWindow : ChromeWindow
     private readonly MpvPlayer _player = new();
     private SettingsWindow? _settingsWindow;
     private IRootDock? _layout;
+    private PlayerPanel _playerPanel = null!;
+    private MetadataPanel _metadataPanel = null!;
 
     public MainWindow() : this(null)
     {
@@ -27,20 +30,22 @@ public partial class MainWindow : ChromeWindow
     {
         InitializeComponent();
 
-        var playerPanel = new PlayerPanel(_player);
+        var playerPanel = _playerPanel = new PlayerPanel(_player);
         var factory = new Factory
         {
             // Lets panels be dragged out into their own windows.
             DefaultHostWindowLocator = () => new HostWindow(),
         };
         var playerDockable = MainDockLayout.CreatePanel(MainDockLayout.PlayerId, "播放器", playerPanel);
+        var transcodePanel = new TranscodePanel(App.Current.Transcode);
+        var metadataPanel = _metadataPanel = new MetadataPanel(_player);
         var panels = new[]
         {
             playerDockable,
-            MainDockLayout.CreatePanel(MainDockLayout.MetadataId, "元数据", new MetadataPanel(_player)),
+            MainDockLayout.CreatePanel(MainDockLayout.MetadataId, "元数据", metadataPanel),
             MainDockLayout.CreatePanel(MainDockLayout.TasksId, "任务中心", new TasksPanel(App.Current.Tasks)),
             MainDockLayout.CreatePanel(MainDockLayout.LogId, "日志", new LogPanel()),
-            MainDockLayout.CreatePanel(MainDockLayout.TranscodeId, "转码", new TranscodePanel(App.Current.Transcode)),
+            MainDockLayout.CreatePanel(MainDockLayout.TranscodeId, "转码", transcodePanel),
             MainDockLayout.CreatePanel(MainDockLayout.WorkersId, "Worker", new WorkersPanel(App.Current.Transcode)),
             MainDockLayout.CreatePanel(MainDockLayout.LibraryId, "媒体库", new LibraryPanel(App.Current.Libraries)),
         }.ToDictionary(d => d.Id);
@@ -76,7 +81,17 @@ public partial class MainWindow : ChromeWindow
             playerDockable.Title = name ?? "播放器";
         };
 
-        playerPanel.FilesDropped += paths => _ = App.Current.Files.RegisterAllAsync(paths);
+        // Dropping a video means adding it to the transcode list; the player shows the selected job.
+        playerPanel.FilesDropped += paths => _ = transcodePanel.AddDroppedAsync(paths);
+        transcodePanel.JobSelected += job =>
+        {
+            if (job == null)
+                return;
+            // Selecting reads only the database; the file (local, else the NAS copy) is opened on play.
+            metadataPanel.ShowRecorded(App.Current.Transcode.Describe(job.Sha256));
+            playerPanel.CueVideo(job.Sha256, job.FileName, () => App.Current.Transcode.LocateSource(job));
+        };
+        OpenMenuItem.Click += async (_, _) => await OpenForPlaybackAsync();
 
         SettingsMenuItem.Click += (_, _) => ShowSettings();
         AboutMenuItem.Click += (_, _) => new AboutWindow().ShowDialog(this);
@@ -84,6 +99,20 @@ public partial class MainWindow : ChromeWindow
         if (initialPath != null)
             _player.Open(initialPath);
 
+    }
+
+    /// <summary>Plays a file without adding it to the transcode list.</summary>
+    private async Task OpenForPlaybackAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+        {
+            Title = "打开视频（仅播放，不加入转码列表）",
+        });
+        if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
+        {
+            _metadataPanel.ShowRecorded(null);
+            _playerPanel.OpenDirect(path);
+        }
     }
 
     /// <param name="page">Title of the settings page to show, e.g. "分发 Worker".</param>

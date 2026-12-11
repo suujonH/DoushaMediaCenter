@@ -19,6 +19,17 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
 
     public JsonSettings<PipelineSettings> Settings => settings;
 
+    /// <summary>A readable copy of the job's source: the original file, another local copy, else the NAS archive.</summary>
+    public string? LocateSource(TranscodeJobRecord job)
+    {
+        var root = settings.Value.Storage.ArchiveRoot?.Trim();
+        var archived = string.IsNullOrEmpty(root) ? null : Archive.FullPath(root, job.Sha256, job.FileName);
+        return new[] { job.SourcePath, Library.LocalPaths.Find(job.Sha256), archived }
+            .FirstOrDefault(p => p != null && File.Exists(p));
+    }
+
+    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256) => _media.Describe(sha256);
+
     /// <summary>Adds each file (recording its metadata first if needed). Returns how many jobs were added.</summary>
     public async Task<int> AddFilesAsync(IEnumerable<string> paths, TranscodePreset? preset = null, bool? confirm = null)
     {

@@ -39,20 +39,20 @@ public partial class PlayerPanel : UserControl
         VideoArea.AddHandler(DragDrop.DropEvent, OnDrop);
         VideoArea.PointerPressed += OnVideoAreaPressed;
 
-        PlayPauseButton.Click += (_, _) => _player.TogglePause();
+        PlayPauseButton.Click += (_, _) => PlayOrToggle();
         PositionSlider.ValueChanged += OnSliderValueChanged;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (!_player.State.IsLoaded)
+        if (!_player.State.IsLoaded && !(e.Key == Key.Space && _cue != null))
             return;
 
         switch (e.Key)
         {
             case Key.Space:
-                _player.TogglePause();
+                PlayOrToggle();
                 break;
             case Key.Left:
                 _player.SeekRelative(TimeSpan.FromSeconds(-5));
@@ -72,7 +72,7 @@ public partial class PlayerPanel : UserControl
         e.Handled = true;
     }
 
-    /// <summary>Local files dropped onto the panel (the first one is played).</summary>
+    /// <summary>Local files or folders dropped onto the panel; they go to the transcode list.</summary>
     public event Action<IReadOnlyList<string>>? FilesDropped;
 
     /// <summary>File name of the loaded media, or null when empty.</summary>
@@ -81,15 +81,72 @@ public partial class PlayerPanel : UserControl
     private void Apply(PlaybackState state)
     {
         EmptyHint.IsVisible = !state.IsLoaded;
-        TransportBar.IsEnabled = state.IsLoaded;
+        if (state.IsLoaded)
+            EmptyText.Text = DefaultHint;
+        TransportBar.IsEnabled = state.IsLoaded || _cue != null;
+        PositionSlider.IsEnabled = state.IsLoaded;
         PlayPauseIcon.Data = !state.IsLoaded || state.IsPaused ? PlayGeometry : PauseGeometry;
         TimeText.Text = $"{Format(state.Position, state.Duration)} / {Format(state.Duration, state.Duration)}";
-        TitleChanged?.Invoke(state.IsLoaded && state.Path != null ? Path.GetFileName(state.Path) : null);
+        // A cued job keeps its own name even when its NAS copy (named by hash) is what plays.
+        TitleChanged?.Invoke(_cue != null && (_loadedKey == _cue.Key || !state.IsLoaded) ? _cue.Title
+            : state.IsLoaded && state.Path != null ? Path.GetFileName(state.Path) : null);
 
         _updatingSlider = true;
         PositionSlider.Maximum = Math.Max(state.Duration.TotalSeconds, 1);
         PositionSlider.Value = state.Position.TotalSeconds;
         _updatingSlider = false;
+    }
+
+    private const string DefaultHint = "拖入视频，加入转码列表";
+
+    private sealed record Cue(string Key, string Title, Func<string?> Locate);
+
+    private Cue? _cue;
+    private string? _loadedKey;
+
+    /// <summary>
+    /// Prepares a video without reading it: the file is only located (and opened) when play is pressed.
+    /// Re-cueing what is already loaded keeps it playing.
+    /// </summary>
+    public void CueVideo(string key, string title, Func<string?> locate)
+    {
+        if (key == _loadedKey && _player.State.IsLoaded)
+            return;
+        _cue = new Cue(key, title, locate);
+        _loadedKey = null;
+        if (_player.State.IsLoaded)
+            _player.Stop();
+        EmptyText.Text = $"{title}\n按播放键开始";
+        Apply(_player.State);
+    }
+
+    /// <summary>Plays a file directly (opened just for viewing, not from the transcode list).</summary>
+    public void OpenDirect(string path)
+    {
+        _cue = null;
+        _loadedKey = null;
+        _player.Open(path);
+        _player.Play();
+    }
+
+    private void PlayOrToggle()
+    {
+        if (_player.State.IsLoaded || _cue == null)
+        {
+            _player.TogglePause();
+            return;
+        }
+        var cue = _cue;
+        var path = cue.Locate();
+        if (path == null)
+        {
+            EmptyText.Text = $"找不到「{cue.Title}」的原片或 NAS 归档";
+            return;
+        }
+        _loadedKey = cue.Key;
+        _player.Open(path);
+        _player.Play();
+        Focus();
     }
 
     private void OnSliderValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
@@ -100,10 +157,10 @@ public partial class PlayerPanel : UserControl
 
     private void OnVideoAreaPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(VideoArea).Properties.IsLeftButtonPressed || !_player.State.IsLoaded)
+        if (!e.GetCurrentPoint(VideoArea).Properties.IsLeftButtonPressed || (!_player.State.IsLoaded && _cue == null))
             return;
         Focus();
-        _player.TogglePause();
+        PlayOrToggle();
     }
 
     private void OnDragOver(object? sender, DragEventArgs e)
@@ -119,13 +176,10 @@ public partial class PlayerPanel : UserControl
         if (e.DataTransfer.TryGetFiles() is not { } items)
             return;
 
-        var paths = items.Select(f => f.TryGetLocalPath()).OfType<string>().Where(File.Exists).ToList();
-        if (paths.Count == 0)
-            return;
-
-        _player.Open(paths[0]);
-        Focus();
-        FilesDropped?.Invoke(paths);
+        var paths = items.Select(f => f.TryGetLocalPath()).OfType<string>()
+            .Where(p => File.Exists(p) || Directory.Exists(p)).ToList();
+        if (paths.Count > 0)
+            FilesDropped?.Invoke(paths);
     }
 
     private static string Format(TimeSpan t, TimeSpan reference) =>
