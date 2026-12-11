@@ -18,6 +18,8 @@ public partial class MetadataPanel : UserControl
 {
     // Rows per group title built in one go while a page fills in the background.
     private const int Chunk = 6;
+    // Files whose pages are kept: the shown one and the ones shown (or prepared) just before.
+    private const int KeptPages = 3;
 
     /// <summary>
     /// The rows of one file, kept with their controls while the file is in the list (switching back costs nothing),
@@ -44,9 +46,13 @@ public partial class MetadataPanel : UserControl
         // Bumped whenever the rows are replaced; a background build that sees a newer one stops.
         public int Version;
         public bool Built;
+        // Rows built in the background: they take no room and cannot be seen until all appear together.
+        public HashSet<MetadataEntry> Hidden { get; } = new(ReferenceEqualityComparer.Instance);
     }
 
     private readonly Dictionary<string, Page> _pages = [];
+    // File pages by when they were last shown, latest first.
+    private readonly List<string> _recent = [];
     // Files to prepare in the background once the shown one is complete.
     private List<(string Key, Func<IReadOnlyList<MetadataEntry>> Load, Func<Task> ClearFile)> _pending = [];
     private bool _preparing;
@@ -193,25 +199,33 @@ public partial class MetadataPanel : UserControl
     }
 
     /// <summary>
-    /// The files to get ready in the background (the other ones in the list), one at a time once the shown one is
-    /// complete. Pages of files no longer listed are dropped.
+    /// The files to get ready in the background (the other ones in the list, likeliest next first), one at a time once
+    /// the shown one is complete and only while fewer than <see cref="KeptPages"/> are kept. Pages of files no longer
+    /// listed are dropped.
     /// </summary>
     public void Prepare(IEnumerable<(string Key, Func<IReadOnlyList<MetadataEntry>> Load, Func<Task> ClearFile)> files)
     {
         _pending = files.ToList();
         var keep = _pending.Select(f => f.Key).Append(_page.Key).Append("").ToHashSet();
         foreach (var gone in _pages.Values.Where(p => !keep.Contains(p.Key)).ToList())
-        {
-            gone.Version++;
-            _pages.Remove(gone.Key);
-            Pages.Children.Remove(gone.View);
-        }
+            Drop(gone);
         _ = PrepareNextAsync();
     }
 
+    private void Drop(Page page)
+    {
+        page.Version++;
+        _pages.Remove(page.Key);
+        _recent.Remove(page.Key);
+        Pages.Children.Remove(page.View);
+    }
+
+    private int FilePages => _pages.Count - 1;  // all but the page of ShowRecorded / the player
+
     private async Task PrepareNextAsync()
     {
-        while (!_preparing && _page.Built && _pending.FirstOrDefault(f => !_pages.ContainsKey(f.Key)) is { Key: not null } next)
+        while (!_preparing && _page.Built && FilePages < KeptPages
+               && _pending.FirstOrDefault(f => !_pages.ContainsKey(f.Key)) is { Key: not null } next)
         {
             _preparing = true;
             try
@@ -232,6 +246,14 @@ public partial class MetadataPanel : UserControl
         page.Items.ItemsSource = page.Rows;
         Grid.SetIsSharedSizeScope(page.Items, true);
         page.View.Content = page.Items;
+        page.Items.ContainerPrepared += (_, e) =>
+        {
+            if (!page.Hidden.Contains(page.Rows[e.Index]))
+                return;
+            e.Container.MaxHeight = 0;
+            e.Container.Opacity = 0;
+            e.Container.IsHitTestVisible = false;
+        };
         page.View.Opacity = 0;
         page.View.IsHitTestVisible = false;
         _pages[key] = page;
@@ -265,16 +287,40 @@ public partial class MetadataPanel : UserControl
         page.View.Opacity = 1;
         page.View.IsHitTestVisible = true;
         page.View.ZIndex = 1;
+        if (page.Key.Length == 0)
+            return;
+        _recent.Remove(page.Key);
+        _recent.Insert(0, page.Key);
+        // Over the limit: pages prepared but never shown go first, then the one shown longest ago.
+        while (FilePages > KeptPages)
+            Drop(_pages.Values.Where(p => p.Key.Length > 0 && !_recent.Contains(p.Key)).FirstOrDefault()
+                 ?? _pages[_recent[^1]]);
+    }
+
+    /// <summary>Shows the rows built while hiding, all at once.</summary>
+    private static void Reveal(Page page)
+    {
+        if (page.Hidden.Count == 0)
+            return;
+        page.Hidden.Clear();
+        for (var i = 0; i < page.Rows.Count; i++)
+            if (page.Items.ContainerFromIndex(i) is { } row)
+            {
+                row.ClearValue(MaxHeightProperty);
+                row.ClearValue(OpacityProperty);
+                row.ClearValue(IsHitTestVisibleProperty);
+            }
     }
 
     /// <summary>
-    /// Fills a new page: 文件 and 视频 at once, then the other groups a few rows at a time in the background, each
-    /// showing a spinner until its rows are in.
+    /// Fills a new page: 文件 and 视频 at once, then the other groups a few rows at a time in the background, kept out
+    /// of sight (each group shows a spinner) until all of them are built, then shown together.
     /// </summary>
     private async Task BuildAsync(Page page)
     {
         var version = ++page.Version;
         page.Built = false;
+        page.Hidden.Clear();
         page.Rows.Clear();
         var later = new List<(MetadataEntry Spinner, List<MetadataEntry> Rows)>();
         foreach (var block in Blocks(LoadEntries(page)))
@@ -300,10 +346,19 @@ public partial class MetadataPanel : UserControl
                     return;
                 var at = page.Rows.IndexOf(spinner);
                 foreach (var row in rows.Skip(n).Take(Chunk))
+                {
+                    page.Hidden.Add(row);
                     page.Rows.Insert(at++, row);
+                }
             }
-            page.Rows.Remove(spinner);
         }
+        // Let the last rows be laid out before everything appears.
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        if (page.Version != version)
+            return;
+        foreach (var (spinner, _) in later)
+            page.Rows.Remove(spinner);
+        Reveal(page);
         page.Built = true;
         if (page == _page)
             _ = PrepareNextAsync();
@@ -334,6 +389,7 @@ public partial class MetadataPanel : UserControl
     {
         page.Version++;
         page.Built = true;
+        Reveal(page);
         var list = page.Rows;
         var wanted = rows.ToHashSet();
         var i = 0;

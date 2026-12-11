@@ -309,8 +309,8 @@
         </DataTemplate>
         <DataTemplate x:Key="LoadingRow" x:DataType="playback:MetadataEntry">
             <!-- A group whose rows are still being built in the background. -->
-            <Border Padding="24,7,12,7">
-                <Path Classes="spinner" Width="14" Height="14" HorizontalAlignment="Left" Stretch="Uniform"
+            <Border Padding="0,7">
+                <Path Classes="spinner" Width="14" Height="14" HorizontalAlignment="Center" Stretch="Uniform"
                       Data="M12,2 A10,10 0 0 1 22,12" StrokeThickness="2.5" StrokeLineCap="Round"
                       Stroke="{DynamicResource SystemControlForegroundAccentBrush}" />
             </Border>
