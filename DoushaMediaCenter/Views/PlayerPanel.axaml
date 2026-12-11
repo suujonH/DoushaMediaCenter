@@ -54,14 +54,15 @@
             <!-- Preview frame of the selected job until it is played. -->
             <Image x:Name="Poster" Stretch="Uniform" IsHitTestVisible="False" IsVisible="False" />
 
-            <StackPanel x:Name="EmptyHint" Spacing="16"
-                        HorizontalAlignment="Center" VerticalAlignment="Center"
-                        IsHitTestVisible="False">
-                <PathIcon Width="96" Height="96" Foreground="#80FFFFFF"
-                          Data="F0 M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 Z M12,3.5 A8.5,8.5 0 1,1 12,20.5 A8.5,8.5 0 1,1 12,3.5 Z M10,8 L16,12 L10,16 Z" />
-                <TextBlock x:Name="EmptyText" Text="拖入视频" FontSize="20" Foreground="#B0FFFFFF"
-                           HorizontalAlignment="Center" />
-            </StackPanel>
+            <!-- Only shown when the selected job's file cannot be found. -->
+            <TextBlock x:Name="ErrorText" IsVisible="False" FontSize="16" Foreground="#B0FFFFFF" TextWrapping="Wrap"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Margin="24" />
+
+            <!-- Play / pause just switched: the new state, fading out after a second. -->
+            <Border x:Name="FlashIcon" Width="72" Height="72" CornerRadius="36" Background="#80000000" Opacity="0"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                <PathIcon x:Name="FlashGlyph" Width="32" Height="32" Foreground="White" />
+            </Border>
 
             <!-- Highlight while a file is dragged over the window. -->
             <Border x:Name="DropHighlight" IsVisible="False" IsHitTestVisible="False"

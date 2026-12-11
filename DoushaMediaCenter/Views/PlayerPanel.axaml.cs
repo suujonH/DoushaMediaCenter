@@ -85,11 +85,8 @@ public partial class PlayerPanel : UserControl
 
     private void Apply(PlaybackState state)
     {
-        EmptyHint.IsVisible = !state.IsLoaded;
         Poster.IsVisible = !state.IsLoaded && Poster.Source != null;
-        EmptyText.IsVisible = !Poster.IsVisible || _cueError;
-        if (state.IsLoaded)
-            EmptyText.Text = DefaultHint;
+        ErrorText.IsVisible = !state.IsLoaded && _cueError;
         TransportBar.IsEnabled = state.IsLoaded || _cue != null;
         PositionSlider.IsEnabled = state.IsLoaded;
         PlayPauseIcon.Data = !state.IsLoaded || state.IsPaused ? PlayGeometry : PauseGeometry;
@@ -116,8 +113,6 @@ public partial class PlayerPanel : UserControl
             _player.Seek(TimeSpan.FromSeconds(PositionSlider.Value));
     }
 
-    private const string DefaultHint = "拖入视频";
-
     private sealed record Cue(string Key, string Title, Func<string?> Locate);
 
     private Cue? _cue;
@@ -142,7 +137,6 @@ public partial class PlayerPanel : UserControl
         _loadedKey = null;
         if (_player.State.IsLoaded)
             _player.Stop();
-        EmptyText.Text = title;
         Apply(_player.State);
     }
 
@@ -177,14 +171,18 @@ public partial class PlayerPanel : UserControl
     {
         if (_player.State.IsLoaded || _cue == null)
         {
+            if (!_player.State.IsLoaded)
+                return;
+            var resuming = _player.State.IsPaused;
             _player.TogglePause();
+            Flash(resuming);
             return;
         }
         var cue = _cue;
         var path = cue.Locate();
         if (path == null)
         {
-            EmptyText.Text = $"找不到「{cue.Title}」的原片或 NAS 归档";
+            ErrorText.Text = $"找不到「{cue.Title}」的原片或 NAS 归档";
             _cueError = true;
             Apply(_player.State);
             return;
@@ -192,7 +190,30 @@ public partial class PlayerPanel : UserControl
         _loadedKey = cue.Key;
         _player.Open(path);
         _player.Play();
+        Flash(playing: true);
         Focus();
+    }
+
+    private DispatcherTimer? _flashTimer;
+
+    /// <summary>Shows the play or pause glyph in the middle of the video, then fades it out after one second.</summary>
+    private void Flash(bool playing)
+    {
+        FlashGlyph.Data = playing ? PlayGeometry : PauseGeometry;
+        FlashIcon.Transitions = null;
+        FlashIcon.Opacity = 1;
+        _flashTimer?.Stop();
+        _flashTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _flashTimer.Tick += (_, _) =>
+        {
+            _flashTimer?.Stop();
+            FlashIcon.Transitions =
+            [
+                new Avalonia.Animation.DoubleTransition { Property = OpacityProperty, Duration = TimeSpan.FromMilliseconds(400) },
+            ];
+            FlashIcon.Opacity = 0;
+        };
+        _flashTimer.Start();
     }
 
     private void OnSliderValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
