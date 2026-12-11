@@ -35,7 +35,7 @@ public partial class MainWindow : ChromeWindow
         var factory = new Factory
         {
             // Lets panels be dragged out into their own windows.
-            DefaultHostWindowLocator = () => new HostWindow(),
+            DefaultHostWindowLocator = () => new ChromeHostWindow(),
         };
         var playerDockable = MainDockLayout.CreatePanel(MainDockLayout.PlayerId, "播放器", playerPanel);
         var transcodePanel = new TranscodePanel(App.Current.Transcode);
