@@ -166,6 +166,31 @@ public sealed class MetadataRewriteTests
         Assert.Equal(mkv, LocalPaths.Find(newSha));
     }
 
+    [Fact]
+    public async Task Chapter_titles_are_written_into_the_file()
+    {
+        using var db = new TestDatabase();
+        var meta = Path.Combine(db.Directory, "in.txt");
+        File.WriteAllText(meta, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=片头\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=old\n");
+        var clip = Path.Combine(db.Directory, "chapters.mkv");
+        if (!await TryRunFfmpeg("-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25:duration=2", "-f", "ffmetadata", "-i", meta,
+                "-map", "0", "-map_chapters", "1", "-c:v", "libx264", "-preset", "ultrafast", clip))
+            return;  // no ffmpeg on this machine
+
+        var plan = await MetadataRewriter.PlanAsync(clip, new Dictionary<string, string?> { ["chapter:1:title"] = "第一幕 = 朝歌; #1" }, CancellationToken.None);
+        Assert.Contains(new MediaField("chapter", 1, "title"), plan.Applied);
+        var output = Path.Combine(db.Directory, "out.mkv");
+        await MetadataRewriter.RemuxAsync(clip, output, plan, CancellationToken.None);
+
+        var probe = await Ffprobe.ProbeAsync(output, CancellationToken.None);
+        var chapters = probe!.Chapters!;
+        Assert.Equal(2, chapters.Count);
+        Assert.Equal("片头", chapters[0].Tags!["title"]);
+        Assert.Equal("第一幕 = 朝歌; #1", chapters[1].Tags!["title"]);
+        Assert.Equal(1000, chapters[1].Start);
+        Assert.False(File.Exists(output + ".chapters.txt"));
+    }
+
     private static async Task<bool> TryRunFfmpeg(params string[] args)
     {
         try

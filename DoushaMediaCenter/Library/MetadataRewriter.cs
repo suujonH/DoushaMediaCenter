@@ -10,7 +10,11 @@ namespace DoushaMediaCenter.Library;
 /// <param name="Arguments">ffmpeg output options (metadata and dispositions).</param>
 /// <param name="Applied">The edits written into the file; their MediaEdit rows are obsolete afterwards.</param>
 /// <param name="Format">ffmpeg muxer name of the output.</param>
-public sealed record RewritePlan(IReadOnlyList<string> Arguments, IReadOnlyList<MediaField> Applied, string Extension, string Format, bool UseMetadataTags);
+public sealed record RewritePlan(IReadOnlyList<string> Arguments, IReadOnlyList<MediaField> Applied, string Extension, string Format, bool UseMetadataTags)
+{
+    /// <summary>FFMETADATA text with every chapter (new titles applied), or null to copy the chapters as they are.</summary>
+    public string? Chapters { get; init; }
+}
 
 /// <summary>Remuxes a media file with changed tags, languages and track flags, without re-encoding.</summary>
 public static class MetadataRewriter
@@ -41,6 +45,7 @@ public static class MetadataRewriter
         var applied = new List<MediaField>();
         var tags = new List<(string Specifier, string Key, string Value, MediaField Field)>();
         var flags = new Dictionary<int, (string Specifier, HashSet<string> Current, List<MediaField> Fields)>();
+        var chapterTitles = new Dictionary<int, (string Title, MediaField Field)>();
         foreach (var (key, value) in changes)
         {
             if (value == null)
@@ -53,6 +58,11 @@ public static class MetadataRewriter
             catch (Exception e) when (e is FormatException or IndexOutOfRangeException)
             {
                 throw new InvalidOperationException($"无法识别的元数据字段：{key}");
+            }
+            if (field.Stream == "chapter" && field.Field == "title")
+            {
+                chapterTitles[field.TrackIndex] = (value, field);
+                continue;
             }
             if (field.Stream == "file")
             {
@@ -101,9 +111,79 @@ public static class MetadataRewriter
             applied.AddRange(fields);
         }
 
+        string? chapterText = null;
+        if (chapterTitles.Count > 0)
+        {
+            var chapters = await ReadChaptersAsync(source, cancellationToken);
+            if (chapterTitles.Keys.Any(i => i < 0 || i >= chapters.Count))
+                throw new InvalidOperationException("文件中的章节与记录不一致，请重新分析后再改");
+            chapterText = ChapterMetadata(chapters, chapterTitles.ToDictionary(p => p.Key, p => p.Value.Title));
+            applied.AddRange(chapterTitles.Values.Select(v => v.Field));
+        }
+
         var extension = TargetExtension(Path.GetFileName(source));
         var mp4Family = extension.ToLowerInvariant() is ".mp4" or ".m4v" or ".mov" or ".m4a";
-        return new RewritePlan(arguments, applied, extension, FormatFor(extension, probe.Container), mp4Family);
+        return new RewritePlan(arguments, applied, extension, FormatFor(extension, probe.Container), mp4Family) { Chapters = chapterText };
+    }
+
+    /// <summary>A chapter as the source has it: times in ms and its tags.</summary>
+    public sealed record SourceChapter(long Start, long End, IReadOnlyDictionary<string, string> Tags);
+
+    /// <summary>FFMETADATA for all chapters: same times and tags, with the given titles (empty = no title).</summary>
+    public static string ChapterMetadata(IReadOnlyList<SourceChapter> chapters, IReadOnlyDictionary<int, string> titles)
+    {
+        static string Escape(string s) => string.Concat(s.Select(c => c is '=' or ';' or '#' or '\\' or '\n' ? $"\\{c}" : c.ToString()));
+        var text = new StringBuilder(";FFMETADATA1\n");
+        for (var i = 0; i < chapters.Count; i++)
+        {
+            var tags = new Dictionary<string, string>(chapters[i].Tags, StringComparer.OrdinalIgnoreCase);
+            if (titles.TryGetValue(i, out var title))
+            {
+                if (string.IsNullOrWhiteSpace(title))
+                    tags.Remove("title");
+                else
+                    tags["title"] = title.Trim();
+            }
+            text.Append($"[CHAPTER]\nTIMEBASE=1/1000\nSTART={chapters[i].Start}\nEND={chapters[i].End}\n");
+            foreach (var (key, value) in tags)
+                text.Append($"{Escape(key)}={Escape(value)}\n");
+        }
+        return text.ToString();
+    }
+
+    private static async Task<List<SourceChapter>> ReadChaptersAsync(string path, CancellationToken cancellationToken)
+    {
+        var start = new ProcessStartInfo(Ffprobe.LocateTool("ffprobe.exe"))
+        {
+            ArgumentList = { "-v", "error", "-print_format", "json", "-show_chapters", path },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe 未能启动");
+        var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        await process.WaitForExitAsync(cancellationToken);
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"ffprobe 无法读取章节：{(await error).Trim()}");
+        using var document = JsonDocument.Parse(await output);
+        var list = new List<SourceChapter>();
+        if (!document.RootElement.TryGetProperty("chapters", out var chapters))
+            return list;
+        static long Ms(JsonElement chapter, string name) =>
+            chapter.TryGetProperty(name, out var v) && double.TryParse(v.GetString(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var s) ? (long)Math.Round(s * 1000) : 0;
+        foreach (var chapter in chapters.EnumerateArray())
+        {
+            var tags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (chapter.TryGetProperty("tags", out var t))
+                foreach (var p in t.EnumerateObject())
+                    tags[p.Name] = p.Value.GetString() ?? "";
+            list.Add(new SourceChapter(Ms(chapter, "start_time"), Ms(chapter, "end_time"), tags));
+        }
+        return list;
     }
 
     private static string FormatFor(string extension, string? container) => extension.ToLowerInvariant() switch
@@ -127,8 +207,20 @@ public static class MetadataRewriter
             CreateNoWindow = true,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        // Changed chapter titles come from an FFMETADATA file given as a second input (chapters only).
+        string? chapterFile = null;
+        if (plan.Chapters != null)
+        {
+            chapterFile = output + ".chapters.txt";
+            await File.WriteAllTextAsync(chapterFile, plan.Chapters, new UTF8Encoding(false), cancellationToken);
+        }
         // Data streams (timecodes, broadcast signalling) cannot go into most containers; the probe records them only.
-        foreach (var argument in new[] { "-v", "error", "-nostdin", "-y", "-ignore_unknown", "-i", source, "-map", "0", "-map", "-0:d", "-c", "copy", "-map_chapters", "0" })
+        foreach (var argument in new[] { "-v", "error", "-nostdin", "-y", "-ignore_unknown", "-i", source })
+            start.ArgumentList.Add(argument);
+        if (chapterFile != null)
+            foreach (var argument in new[] { "-f", "ffmetadata", "-i", chapterFile })
+                start.ArgumentList.Add(argument);
+        foreach (var argument in new[] { "-map", "0", "-map", "-0:d", "-map_metadata", "0", "-c", "copy", "-map_chapters", chapterFile != null ? "1" : "0" })
             start.ArgumentList.Add(argument);
         foreach (var argument in plan.Arguments)
             start.ArgumentList.Add(argument);
@@ -152,6 +244,11 @@ public static class MetadataRewriter
             process.Kill(entireProcessTree: true);
             TryDelete(output);
             throw;
+        }
+        finally
+        {
+            if (chapterFile != null)
+                TryDelete(chapterFile);
         }
         if (process.ExitCode != 0 || !File.Exists(output))
         {

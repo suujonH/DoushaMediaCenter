@@ -234,8 +234,14 @@ public class MediaInfoDescribeTests
         var header = rows.FindIndex(e => e.IsHeader && e.Name == "章节");
         Assert.True(header > rows.FindIndex(e => e.IsHeader && e.Name == "音频"));
         Assert.Equal(("0:00:00", "片头"), (rows[header + 1].Name, rows[header + 1].Value));
-        Assert.Equal(("1:02:03", "第 2 章"), (rows[header + 2].Name, rows[header + 2].Value));
+        Assert.Equal(("1:02:03", ""), (rows[header + 2].Name, rows[header + 2].Value));
+        Assert.True(rows[header + 2].IsMissing);  // untitled: grey italic, like other missing fields
         Assert.True(rows[header + 1].InSection);
+
+        var editable = new MediaInfoStore(db.Database).Describe(sha, "a.mkv", DescribeMode.Metadata,
+            new Dictionary<MediaField, string?> { [new MediaField("chapter", 1, "title")] = "新标题" });
+        Assert.Equal("chapter:0:title", editable.Single(e => e.Name == "0:00:00").EditKey);
+        Assert.Equal("新标题", editable.Single(e => e.Name == "1:02:03").Value);
     }
 
     [Fact]

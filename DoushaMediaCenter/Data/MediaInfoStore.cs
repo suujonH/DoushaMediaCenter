@@ -211,6 +211,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         "video" => f.Field == "language",
         "audio" => f.Field is "language" or "title" or "default" or "forced",
         "subtitle" => f.Field is "language" or "title" or "default" or "forced" or "hearingimpaired",
+        "chapter" => f.Field == "title",
         _ => false,
     };
 
@@ -434,13 +435,19 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         entries.RemoveRange(tail, moved.Count);
         entries.InsertRange(videoHeader, moved);
 
-        // 章节: one row per chapter, start time and title.
+        // 章节: one row per chapter, start time and title. Titles are written into the file when metadata is saved;
+        // the transcode settings window only shows them.
         var chapters = LoadChapters(sha256);
         if (chapters.Count > 0)
         {
             Header("章节");
             for (var i = 0; i < chapters.Count; i++)
-                Add(ChapterTime(chapters[i].Start), string.IsNullOrWhiteSpace(chapters[i].Title) ? $"第 {i + 1} 章" : chapters[i].Title);
+            {
+                if (mode == DescribeMode.Output)
+                    Add(ChapterTime(chapters[i].Start), string.IsNullOrWhiteSpace(chapters[i].Title) ? $"第 {i + 1} 章" : chapters[i].Title);
+                else
+                    Editable(ChapterTime(chapters[i].Start), new MediaField("chapter", i, "title"), chapters[i].Title);
+            }
         }
 
         // 额外数据: probed tags (known ones first), then tags only the user added, then a row to add one.
