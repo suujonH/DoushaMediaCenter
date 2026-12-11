@@ -53,7 +53,7 @@ public sealed record PlaybackState(
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
     bool Removable = false, bool CanClear = false, bool IsMissing = false, MetadataGroup? Group = null,
-    bool IsGroupHead = false)
+    bool IsGroupHead = false, bool IsNotDefault = false, bool IsForced = false)
 {
     public bool IsGroupChild => Group != null && !IsGroupHead;
     public bool IsEditable => EditKey != null;

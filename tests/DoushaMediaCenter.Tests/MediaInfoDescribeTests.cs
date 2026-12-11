@@ -64,6 +64,7 @@ public class MediaInfoDescribeTests
         edits.Set(sha, new MediaField("audio", 0, "title"), "国语");
         Assert.Equal("chi - 国语", store.Describe(sha).Single(e => e.Name == "音轨 1").Value);
         edits.Set(sha, new MediaField("audio", 0, "title"), null);
+        Assert.True(store.Describe(sha).Single(e => e.Name == "音轨 1").IsNotDefault);  // default edited to "0"
         Assert.False(language.IsMissing);  // set by the user
         var flag = rows.Single(e => e.EditKey == "audio:0:default");
         Assert.True(flag.IsFlagEdit);
@@ -151,6 +152,7 @@ public class MediaInfoDescribeTests
         var rows = new MediaInfoStore(db.Database).Describe(sha);
         var head = rows.Single(e => e.Name == "字幕 1");
         Assert.Equal(("chi - 简体", true), (head.Value, head.IsGroupHead));
+        Assert.Equal((false, false), (head.IsNotDefault, head.IsForced));  // default, not forced
         var details = rows.Where(e => e.Group == head.Group && !e.IsGroupHead).Select(e => (e.Name, e.Value)).ToList();
         Assert.Equal([("　格式", "subrip"), ("　默认", "是"), ("　强制", "否"), ("　语言", "chi"), ("　标题", "简体")], details);
     }

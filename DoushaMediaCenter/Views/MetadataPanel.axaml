@@ -57,6 +57,8 @@
                                               HorizontalAlignment="Center" VerticalAlignment="Center"
                                               Data="M0,0 L5,4 L0,8 Z" Fill="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                                     </Panel>
+                                    <!-- A track's "*" column (forced); every track keeps its width so names line up. -->
+                                    <TextBlock Text="*" Width="7" IsVisible="{Binding IsGroupHead}" Classes.blank="{Binding !IsForced}" />
                                     <!-- "−" deletes a tag the user may remove. -->
                                     <Button x:Name="RemoveButton" IsVisible="{Binding Removable}" ToolTip.Tip="删除"
                                             Classes="add" Padding="0" Width="16" Height="16" CornerRadius="8" Margin="-4,0,0,0"
@@ -65,7 +67,7 @@
                                     </Button>
                                     <!-- Names are in the normal text colour; a fixed field the file does not have is grey italics. -->
                                     <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis" Padding="0,0,3,0"
-                                               Classes.missing="{Binding IsMissing}" />
+                                               Classes.missing="{Binding IsMissing}" Classes.secondary="{Binding IsNotDefault}" />
                                 </StackPanel>
                                 <!-- Read-only values are grey; editable ones keep the normal text colour. -->
                                 <SelectableTextBlock Grid.Column="1" Text="{Binding DisplayValue}" TextWrapping="Wrap"
@@ -111,6 +113,13 @@
                     <Setter Property="MaxHeight" Value="0" />
                     <Setter Property="Opacity" Value="0" />
                     <Setter Property="IsHitTestVisible" Value="False" />
+                </Style>
+                <!-- A track that is not default: italic name. -->
+                <Style Selector="TextBlock.secondary">
+                    <Setter Property="FontStyle" Value="Italic" />
+                </Style>
+                <Style Selector="TextBlock.blank">
+                    <Setter Property="Opacity" Value="0" />
                 </Style>
                 <Style Selector="TextBlock.missing">
                     <Setter Property="FontStyle" Value="Italic" />

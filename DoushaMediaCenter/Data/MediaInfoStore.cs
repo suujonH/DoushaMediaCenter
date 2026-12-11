@@ -255,7 +255,10 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 // Each track folds. Its head row reads "语言 - 标题" (as edited); the details are under it.
                 group = new Playback.MetadataGroup($"audio:{n}");
                 var label = new[] { Effective(language, Text(r, 5)), Effective(title, probedTitle) }.Where(v => v.Length > 0);
-                entries.Add(new Playback.MetadataEntry($"音轨 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true));
+                // An edited flag is stored as "1"/"0".
+                var isDefault = edits.TryGetValue(new MediaField("audio", n, "default"), out var d) ? d == "1" : r.GetInt64(6) != 0;
+                entries.Add(new Playback.MetadataEntry($"音轨 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true,
+                    IsNotDefault: !isDefault));
                 Add("　编码", Text(r, 0));
                 Add("　声道", r.IsDBNull(1) ? $"{r.GetInt32(2)} 声道" : r.GetString(1));
                 Add("　采样率", r.IsDBNull(3) ? null : $"{r.GetInt64(3) / 1000.0:0.#} kHz");
@@ -287,7 +290,8 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 // Folds like an audio track: "语言 - 标题" on the head row, details under it.
                 group = new Playback.MetadataGroup($"subtitle:{n}");
                 var label = new[] { Effective(language, Text(r, 1)), Effective(title, probedTitle) }.Where(v => v.Length > 0);
-                entries.Add(new Playback.MetadataEntry($"字幕 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true));
+                entries.Add(new Playback.MetadataEntry($"字幕 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true,
+                    IsNotDefault: r.GetInt64(2) == 0, IsForced: r.GetInt64(3) != 0));
                 Add("　格式", r.GetString(0));
                 Add("　默认", r.GetInt64(2) != 0 ? "是" : "否");
                 Add("　强制", r.GetInt64(3) != 0 ? "是" : "否");
