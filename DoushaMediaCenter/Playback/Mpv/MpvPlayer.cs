@@ -9,6 +9,8 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
     private readonly Thread _eventThread;
     private MpvRenderContext? _renderContext;
     private string? _pendingOpen;
+    // A seek asked for before the file had loaded; done once it has.
+    private TimeSpan? _seekOnLoad;
     private volatile PlaybackState _state = PlaybackState.Empty;
     private bool _disposed;
 
@@ -50,6 +52,7 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
     public void Open(string path)
     {
         Logging.Log.Info("Player", $"Open {path}");
+        _seekOnLoad = null;
         // vo=libmpv fails if a file starts before the render context exists, which disables video for that file.
         if (_renderContext == null)
         {
@@ -62,6 +65,7 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
     public void Stop()
     {
         _pendingOpen = null;
+        _seekOnLoad = null;
         Command("stop");
     }
 
@@ -73,8 +77,30 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
 
     // Sent without waiting: the UI never blocks on a busy core. A newer seek replaces one mpv has not finished,
     // so a frame for a position the timeline already left is never shown.
-    public void Seek(TimeSpan position, bool exact = true) =>
+    public void Seek(TimeSpan position, bool exact = true)
+    {
+        if (!_state.IsLoaded)
+        {
+            _seekOnLoad = position;
+            return;
+        }
         Command(async: true, "seek", Seconds(position), exact ? "absolute+exact" : "absolute+keyframes");
+    }
+
+    // Set as properties: on a loaded file they switch at once, and they stay as options for the next file.
+    public void SelectTracks(TrackChoice? choice)
+    {
+        static string Id(int? index) => index is { } i ? (i + 1).ToString(CultureInfo.InvariantCulture) : "no";
+        var (aid, sid, secondary) = choice switch
+        {
+            null => ("auto", "auto", "no"),
+            { Subtitle: null, ForcedSubtitle: { } forced } => (Id(choice.Audio), Id(forced), "no"),
+            _ => (Id(choice.Audio), Id(choice.Subtitle), Id(choice.ForcedSubtitle)),
+        };
+        LibMpv.mpv_set_property_string(_mpv, "aid", aid);
+        LibMpv.mpv_set_property_string(_mpv, "sid", sid);
+        LibMpv.mpv_set_property_string(_mpv, "secondary-sid", secondary);
+    }
 
     public void SeekRelative(TimeSpan offset) => Command("seek", Seconds(offset), "relative");
 
@@ -127,6 +153,11 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
                     return;
                 case MpvEventId.FileLoaded:
                     Update(_state with { IsLoaded = true });
+                    if (_seekOnLoad is { } start)
+                    {
+                        _seekOnLoad = null;
+                        Command(async: true, "seek", Seconds(start), "absolute+exact");
+                    }
                     break;
                 case MpvEventId.EndFile:
                     var end = (MpvEventEndFile*)ev->Data;

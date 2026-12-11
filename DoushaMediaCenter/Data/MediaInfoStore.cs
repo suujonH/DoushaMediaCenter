@@ -192,14 +192,50 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 EditKey = null, Original = null, KeepKey = null, Removable = false, CanAdd = false, CanClear = false,
                 ShowClear = false, Warning = null, IsDropped = false,
             }).ToList(),
-            // View only: the one change is 额外数据's "×" (删除属性和个人信息), done in the file at once.
-            DescribeMode.Metadata => rows.Select(e => e with
-            {
-                EditKey = null, Original = null, KeepKey = null, Removable = false, CanAdd = false, Warning = null,
-                IsDropped = false,
-            }).ToList(),
+            DescribeMode.Metadata => PreviewRows(rows),
             _ => rows,
         };
+    }
+
+    /// <summary>Order of the groups in the preview (metadata panel).</summary>
+    private static readonly string[] PreviewOrder = ["文件", "视频", "章节", "音频", "字幕", "额外数据"];
+
+    /// <summary>
+    /// The preview (metadata panel): view only, so empty fields are left out; groups in <see cref="PreviewOrder"/>,
+    /// with how many tracks or chapters each has on its title row; track rows carry their kind for choosing what plays.
+    /// The one change is 额外数据's "×" (删除属性和个人信息), done in the file at once.
+    /// </summary>
+    private static List<Playback.MetadataEntry> PreviewRows(List<Playback.MetadataEntry> rows)
+    {
+        var shown = rows.Select(e => e with
+            {
+                EditKey = null, Original = null, KeepKey = null, Removable = false, CanAdd = false, Warning = null,
+                IsDropped = false, IsMissing = false,
+            })
+            .Where(e => e.IsHeader || e.IsGroupHead || e.CanSeek || e.Value.Length > 0).ToList();
+        var bySection = shown.GroupBy(e => e.Section?.Key ?? "").ToDictionary(g => g.Key, g => g.ToList());
+        var result = new List<Playback.MetadataEntry>();
+        foreach (var name in PreviewOrder.Concat(bySection.Keys.Select(k => k.Replace("section:", "")).Except(PreviewOrder)))
+        {
+            if (!bySection.TryGetValue($"section:{name}", out var section) || section.Count(e => !e.IsHeader) == 0)
+                continue;
+            var count = name switch
+            {
+                "视频" => 1,
+                "章节" => section.Count(e => e.CanSeek),
+                "音频" or "字幕" => section.Count(e => e.IsGroupHead),
+                _ => 0,
+            };
+            result.AddRange(section.Select(e => e switch
+            {
+                { IsHeader: true } when count > 0 => e with { Value = count.ToString() },
+                { IsGroupHead: true, Group.Key: var key } when key.StartsWith("audio:") || key.StartsWith("subtitle:") =>
+                    e with { TrackKind = key.Split(':')[0], TrackNumber = int.Parse(key.Split(':')[1]) },
+                _ => e,
+            }));
+        }
+        result.AddRange(bySection.GetValueOrDefault("") ?? []);
+        return result;
     }
 
     /// <summary>Fields stored in the container without re-encoding: tags, languages, titles and track flags.</summary>
@@ -445,6 +481,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                     Add(ChapterTime(chapters[i].Start), string.IsNullOrWhiteSpace(chapters[i].Title) ? $"第 {i + 1} 章" : chapters[i].Title);
                 else
                     Editable(ChapterTime(chapters[i].Start), new MediaField("chapter", i, "title"), chapters[i].Title);
+                entries[^1] = entries[^1] with { SeekTo = TimeSpan.FromMilliseconds(Math.Max(0, chapters[i].Start)) };
             }
         }
 

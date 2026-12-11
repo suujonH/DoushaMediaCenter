@@ -33,6 +33,9 @@
                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                     <PathIcon Width="10" Height="10" Data="M5.4,4 L12,10.6 L18.6,4 L20,5.4 L13.4,12 L20,18.6 L18.6,20 L12,13.4 L5.4,20 L4,18.6 L10.6,12 L4,5.4 Z" />
                                 </Button>
+                                <!-- How many tracks or chapters the group has (preview). -->
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding Value}" Margin="0,0,10,0" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                                 <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
                                            Foreground="{DynamicResource SystemControlForegroundAccentBrush}" />
                             </DockPanel>
@@ -78,6 +81,10 @@
                                                   HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                         <PathIcon Width="9" Height="9" Data="M2,12 L9,19 L22,5 L20,3 L9,15 L4,10 Z" />
                                     </ToggleButton>
+                                    <!-- Preview: the track that plays. A forced subtitle is always on. -->
+                                    <RadioButton x:Name="TrackRadio" IsVisible="{Binding IsTrackChoice}" IsChecked="{Binding IsPlaying, Mode=OneWay}"
+                                                 IsEnabled="{Binding !IsLockedOn}" Classes="track" MinWidth="0" MinHeight="0" Padding="0"
+                                                 VerticalAlignment="Center" />
                                     <!-- A track's "*" column (forced); every track keeps its width so names line up. -->
                                     <TextBlock Text="*" Width="7" IsVisible="{Binding IsGroupHead}" Classes.blank="{Binding !IsForced}" />
                                     <!-- "−" deletes a tag the user may remove. -->
@@ -88,7 +95,7 @@
                                     </Button>
                                     <!-- Names are in the normal text colour; a fixed field the file does not have is grey italics. -->
                                     <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis" Padding="0,0,3,0"
-                                               Classes.missing="{Binding IsMissing}"
+                                               Classes.missing="{Binding IsMissing}" Classes.seek="{Binding CanSeek}"
                                                Classes.dropped="{Binding IsDropped}" Classes.fold="{Binding IsGroupHead}" />
                                 </StackPanel>
                                 <!-- Read-only values are grey; editable ones keep the normal text colour. -->
@@ -173,6 +180,15 @@
                 </Style>
                 <Style Selector="TextBlock.blank">
                     <Setter Property="Opacity" Value="0" />
+                </Style>
+                <!-- Track radio buttons: small, so track rows keep the height of the others. -->
+                <Style Selector="RadioButton.track">
+                    <Setter Property="Margin" Value="0,-8,0,-8" />
+                    <Setter Property="RenderTransform" Value="scale(0.75)" />
+                </Style>
+                <!-- A chapter's time jumps the video there. -->
+                <Style Selector="TextBlock.seek">
+                    <Setter Property="Cursor" Value="Hand" />
                 </Style>
                 <Style Selector="TextBlock.missing">
                     <Setter Property="FontStyle" Value="Italic" />

@@ -22,8 +22,12 @@ public partial class MetadataPanel : UserControl
     // with tracks folded and titles open.
     private readonly HashSet<string> _expanded = [];
     private readonly HashSet<string> _folded = [];
-    // View-only mode: what 额外数据's "×" does instead of clearing stored edits.
+    // Preview mode: what 额外数据's "×" does instead of clearing stored edits, where a chapter click goes, and the
+    // tracks chosen to play.
     private Func<Task>? _clearFile;
+    private Action<TimeSpan>? _seek;
+    private Action<Playback.TrackChoice>? _tracksChanged;
+    private int? _audio, _subtitle, _forcedSubtitle;
 
     public MetadataPanel() : this(null)
     {
@@ -46,7 +50,9 @@ public partial class MetadataPanel : UserControl
             if (e.InitialPressMouseButton != MouseButton.Left || e.Source is not Control { DataContext: MetadataEntry entry } source)
                 return;
             var chain = source.GetSelfAndVisualAncestors().OfType<Control>().TakeWhile(c => c != Entries).ToList();
-            if (entry is { IsGroupHead: true, Group: { } group } && chain.Any(c => c.Classes.Contains("fold")))
+            if (entry is { SeekTo: { } at } && _seek != null && chain.Any(c => c.Classes.Contains("seek")))
+                _seek(at);
+            else if (entry is { IsGroupHead: true, Group: { } group } && chain.Any(c => c.Classes.Contains("fold")))
                 ToggleGroup(group);
             else if (entry is { IsFoldHeader: true, Section: { } section } && !chain.Any(c => c is Button))
                 ToggleGroup(section);
@@ -79,7 +85,10 @@ public partial class MetadataPanel : UserControl
         });
         Entries.AddHandler(ToggleButton.IsCheckedChangedEvent, (_, e) =>
         {
-            if (e.Source is CheckBox { DataContext: MetadataEntry { IsFlagEdit: true } entry } box && box.IsChecked != entry.IsChecked)
+            if (e.Source is RadioButton { DataContext: MetadataEntry { IsTrackChoice: true, IsLockedOn: false } choice } radio
+                && radio.IsChecked == true && !choice.IsPlaying)
+                ChooseTrack(choice);
+            else if (e.Source is CheckBox { DataContext: MetadataEntry { IsFlagEdit: true } entry } box && box.IsChecked != entry.IsChecked)
                 CommitFlag(entry, box.IsChecked == true);
             // Pressed (the default) keeps the track in the output; released leaves it out.
             else if (e.Source is ToggleButton { Name: "KeepButton", DataContext: MetadataEntry { CanDrop: true } track } keep
@@ -102,6 +111,8 @@ public partial class MetadataPanel : UserControl
     public void ShowRecorded(Func<IReadOnlyList<MetadataEntry>>? load, Action<string, string?>? save = null)
     {
         _clearFile = null;
+        _seek = null;
+        _tracksChanged = null;
         _load = load;
         _save = save;
         _recorded = load != null;
@@ -112,18 +123,42 @@ public partial class MetadataPanel : UserControl
     }
 
     /// <summary>
-    /// View only: nothing is edited here. 额外数据's "×" calls <paramref name="clearFile"/> (删除属性和个人信息, done in the file).
+    /// Preview of the selected video, view only. 额外数据's "×" calls <paramref name="clearFile"/> (删除属性和个人信息,
+    /// done in the file); a chapter's time calls <paramref name="seek"/>; the radio buttons choose the audio and subtitle
+    /// that play (reported now, with the defaults, and on every change). 文件 and 视频 start folded.
     /// </summary>
-    public void ShowFile(Func<IReadOnlyList<MetadataEntry>> load, Func<Task> clearFile)
+    public void ShowFile(Func<IReadOnlyList<MetadataEntry>> load, Func<Task> clearFile, Action<TimeSpan> seek,
+        Action<Playback.TrackChoice> tracksChanged)
     {
         _clearFile = clearFile;
+        _seek = seek;
+        _tracksChanged = tracksChanged;
         _load = load;
         _save = null;
         _recorded = true;
         _adding = false;
         _expanded.Clear();
         _folded.Clear();
+        _folded.UnionWith(["section:文件", "section:视频"]);
+        // Defaults: the first default track of each kind (audio: else the first track); a forced subtitle is always on.
+        var rows = load();
+        var audio = rows.Where(r => r.TrackKind == "audio").ToList();
+        var subtitles = rows.Where(r => r.TrackKind == "subtitle").ToList();
+        _audio = (audio.FirstOrDefault(r => !r.IsNotDefault) ?? audio.FirstOrDefault())?.TrackNumber;
+        _forcedSubtitle = subtitles.FirstOrDefault(r => r.IsForced)?.TrackNumber;
+        _subtitle = subtitles.FirstOrDefault(r => !r.IsForced && !r.IsNotDefault)?.TrackNumber;
         Entries.ItemsSource = LoadEntries();
+        tracksChanged(new Playback.TrackChoice(_audio, _subtitle, _forcedSubtitle));
+    }
+
+    private void ChooseTrack(MetadataEntry track)
+    {
+        if (track.TrackKind == "audio")
+            _audio = track.TrackNumber;
+        else
+            _subtitle = track.TrackNumber;
+        _tracksChanged?.Invoke(new Playback.TrackChoice(_audio, _subtitle, _forcedSubtitle));
+        Reload();
     }
 
     private void Show(PlaybackState state)
@@ -322,6 +357,13 @@ public partial class MetadataPanel : UserControl
     private IReadOnlyList<MetadataEntry> LoadEntries()
     {
         var rows = _load!();
+        if (_tracksChanged != null)
+            rows = rows.Select(r => r.TrackKind switch
+            {
+                "audio" => r with { IsPlaying = r.TrackNumber == _audio },
+                "subtitle" => r with { IsPlaying = r.IsForced || r.TrackNumber == _subtitle },
+                _ => r,
+            }).ToList();
         foreach (var group in rows.SelectMany(r => new[] { r.Group, r.Section }).OfType<MetadataGroup>().Distinct())
             group.IsExpanded = group.IsSection ? !_folded.Contains(group.Key) : _expanded.Contains(group.Key);
         return rows;

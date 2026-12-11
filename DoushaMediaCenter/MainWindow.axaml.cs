@@ -191,7 +191,8 @@ public partial class MainWindow : ChromeWindow
     {
         _shownJob = job;
         // View only; output settings are edited in 转码设置 (list menu).
-        _metadataPanel.ShowFile(() => App.Current.Transcode.DescribeFile(job.Sha256, job.FileName), () => DeleteTagsAsync(job));
+        _metadataPanel.ShowFile(() => App.Current.Transcode.DescribeFile(job.Sha256, job.FileName), () => DeleteTagsAsync(job),
+            _playerPanel.ShowAt, _player.SelectTracks);
         _playerPanel.CueVideo(job.Sha256, job.FileName, () => App.Current.Transcode.LocateSource(job),
             App.Current.Transcode.PreviewFrameAsync(job));
     }

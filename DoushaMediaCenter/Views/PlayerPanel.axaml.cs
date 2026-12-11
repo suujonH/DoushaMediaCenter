@@ -213,6 +213,7 @@ public partial class PlayerPanel : UserControl
         _cue = null;
         _loadedKey = null;
         SetPoster(null);
+        _player.SelectTracks(null);  // a file opened just for viewing plays the tracks mpv picks
         // loadfile keeps mpv's pause flag, so pausing first opens the file paused.
         _player.Pause();
         _player.Open(path);
@@ -246,20 +247,37 @@ public partial class PlayerPanel : UserControl
             Flash(resuming);
             return;
         }
-        var cue = _cue;
+        if (!OpenCue())
+            return;
+        _player.Play();
+        Flash(playing: true);
+        Focus();
+    }
+
+    /// <summary>Loads the cued video (paused state as it is); false when its file cannot be found.</summary>
+    private bool OpenCue()
+    {
+        var cue = _cue!;
         var path = cue.Locate();
         if (path == null)
         {
             ErrorText.Text = $"找不到「{cue.Title}」的原片或 NAS 归档";
             _cueError = true;
             Apply(_player.State);
-            return;
+            return false;
         }
         _loadedKey = cue.Key;
         _player.Open(path);
-        _player.Play();
-        Flash(playing: true);
-        Focus();
+        return true;
+    }
+
+    /// <summary>Shows the video at <paramref name="position"/>, paused (a cued video is opened for it).</summary>
+    public void ShowAt(TimeSpan position)
+    {
+        _player.Pause();
+        if (!_player.State.IsLoaded && (_cue == null || !OpenCue()))
+            return;
+        _player.Seek(position);
     }
 
     private DispatcherTimer? _flashTimer;

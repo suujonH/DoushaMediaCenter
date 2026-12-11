@@ -22,7 +22,14 @@ public interface IMediaPlayer : IDisposable
     void Seek(TimeSpan position, bool exact = true);
     void SeekRelative(TimeSpan offset);
     void StepFrame(bool forward = true);
+
+    /// <summary>Which tracks play, for this file and the ones opened after it; null = the player's own choice.</summary>
+    void SelectTracks(TrackChoice? choice);
 }
+
+/// <summary>Tracks to play, as 0-based indices among tracks of their kind; null = none.</summary>
+/// <param name="ForcedSubtitle">A forced subtitle, always shown (alongside <paramref name="Subtitle"/> when both are set).</param>
+public sealed record TrackChoice(int? Audio, int? Subtitle, int? ForcedSubtitle);
 
 public sealed record PlaybackState(
     string? Path,
@@ -57,11 +64,15 @@ public sealed record ChapterMark(TimeSpan Start, string? Title);
 /// <param name="IsGroupHead">The row of <paramref name="Group"/> that carries the fold triangle.</param>
 /// <param name="Section">The group title's fold state: set on the title row and on every row under it.</param>
 /// <param name="ShowClear">A group header with the "×" (see <paramref name="CanClear"/>).</param>
+/// <param name="SeekTo">A chapter row: clicking its time shows the video there.</param>
+/// <param name="TrackKind">Preview: a track head row ("audio"/"subtitle") with a radio button choosing what plays.</param>
+/// <param name="IsPlaying">Preview: the track is the one playing.</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
     bool Removable = false, bool CanClear = false, bool IsMissing = false, MetadataGroup? Group = null,
     bool IsGroupHead = false, bool IsNotDefault = false, bool IsForced = false, string? Warning = null,
-    string? KeepKey = null, bool IsDropped = false, MetadataGroup? Section = null, bool ShowClear = false)
+    string? KeepKey = null, bool IsDropped = false, MetadataGroup? Section = null, bool ShowClear = false,
+    TimeSpan? SeekTo = null, string? TrackKind = null, int TrackNumber = 0, bool IsPlaying = false)
 {
     /// <summary>True for a row (not the header) that sits under a foldable group title and is indented for it.</summary>
     public bool InSection => Section != null && !IsHeader;
@@ -89,6 +100,10 @@ public sealed record MetadataEntry(string Name, string Value, bool IsHeader = fa
     public bool IsSelectableValue => IsReadOnlyValue && !IsGroupHead;
     public bool IsPlainValue => IsReadOnlyValue && IsGroupHead;
     public bool IsKept => !IsDropped;
+    public bool IsTrackChoice => TrackKind != null;
+    /// <summary>A forced subtitle is always shown: its radio button is on and cannot be changed.</summary>
+    public bool IsLockedOn => TrackKind == "subtitle" && IsForced;
+    public bool CanSeek => SeekTo != null;
 }
 
 /// <summary>A foldable set of metadata rows; folded unless the user opened it.</summary>

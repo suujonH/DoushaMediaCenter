@@ -241,20 +241,28 @@ public class MediaInfoDescribeTests
     }
 
     [Fact]
-    public void MetadataModeIsViewOnlyAndShowsTheFile()
+    public void MetadataModeIsAViewOnlyPreview()
     {
         using var db = new TestDatabase();
         var sha = db.AddVideo();
         new MediaEditStore(db.Database).Set(sha, new MediaField("audio", 0, "language"), "chi");
         new MediaEditStore(db.Database).Set(sha, new MediaField("audio", 0, "keep"), "0");
+        db.Execute("INSERT INTO SubtitleInfo (Sha256, TrackIndex, Format, IsDefault, IsForced, IsHearingImpaired) VALUES ($s, 0, 'subrip', 0, 1, 0)",
+            ("$s", sha));
+        db.Execute("INSERT INTO Chapter (Sha256, ChapterIndex, Start, Tags) VALUES ($s, 0, 0, NULL), ($s, 1, 8000, '{\"title\":\"第一幕\"}')",
+            ("$s", sha));
         var rows = new MediaInfoStore(db.Database).Describe(sha, "a.mkv", DescribeMode.Metadata);
 
-        Assert.All(rows, e => Assert.False(e.IsEditable || e.Removable || e.CanAdd || e.CanDrop || e.IsDropped || e.HasWarning));
+        Assert.All(rows, e => Assert.False(e.IsEditable || e.Removable || e.CanAdd || e.CanDrop || e.IsDropped || e.HasWarning || e.IsMissing));
+        Assert.All(rows.Where(e => e is { IsHeader: false, IsGroupHead: false, CanSeek: false }), e => Assert.NotEqual("", e.Value));
         Assert.NotEqual("chi", rows.Single(e => e.Name == "音轨 1").Value);  // stored edits are not the file
-        // 额外数据 keeps only its "×" (删除属性和个人信息), enabled when there is something to delete.
-        var extra = rows.Single(e => e.Name == "额外数据");
-        Assert.True(extra.ShowClear);
-        Assert.Equal(rows.Any(e => e.Section == extra.Section && !e.IsHeader && e.Value.Length > 0), extra.CanClear);
+        // 文件, 视频, 章节, 音频, 字幕 (额外数据 only when the file has tags), with counts on the titles.
+        var headers = rows.Where(e => e.IsHeader).ToList();
+        Assert.Equal(["文件", "视频", "章节", "音频", "字幕"], headers.Select(h => h.Name));
+        Assert.Equal(["", "1", "2", "1", "1"], headers.Select(h => h.Value));
+        Assert.Equal([TimeSpan.Zero, TimeSpan.FromSeconds(8)], rows.Where(e => e.CanSeek).Select(e => e.SeekTo!.Value));
+        Assert.Equal(("audio", 0), rows.Where(e => e.IsTrackChoice).Select(e => (e.TrackKind, e.TrackNumber)).First());
+        Assert.True(rows.Single(e => e.TrackKind == "subtitle").IsLockedOn);  // forced: always on
     }
 
     [Fact]
