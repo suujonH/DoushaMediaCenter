@@ -55,7 +55,7 @@
                                         <PathIcon Width="9" Height="9" Data="M3,11 H21 V13 H3 Z" />
                                     </Button>
                                     <!-- Names are in the normal text colour; a fixed field the file does not have is grey italics. -->
-                                    <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis"
+                                    <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis" Padding="0,0,3,0"
                                                Classes.missing="{Binding IsMissing}" />
                                 </StackPanel>
                                 <!-- Read-only values are grey; editable ones keep the normal text colour. -->
@@ -78,8 +78,6 @@
                 <!-- The check box row is taller than a text row: centre its name against it. -->
                 <Style Selector="TextBlock.missing">
                     <Setter Property="FontStyle" Value="Italic" />
-                    <!-- Room for the slant of the last glyph, which would otherwise be cut off. -->
-                    <Setter Property="Padding" Value="0,0,3,0" />
                     <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                 </Style>
                 <Style Selector="StackPanel.flag">
