@@ -79,6 +79,8 @@
                 <!-- The check box row is taller than a text row: centre its name against it. -->
                 <Style Selector="TextBlock.missing">
                     <Setter Property="FontStyle" Value="Italic" />
+                    <!-- Room for the slant of the last glyph, which would otherwise be cut off. -->
+                    <Setter Property="Padding" Value="0,0,3,0" />
                     <Setter Property="Opacity" Value="0.6" />
                 </Style>
                 <Style Selector="StackPanel.flag">
