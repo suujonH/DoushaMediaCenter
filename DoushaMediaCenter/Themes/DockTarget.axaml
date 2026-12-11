@@ -77,4 +77,77 @@
             <Setter Property="IsVisible" Value="False" />
         </Style>
     </ControlTheme>
+
+    <!--
+    Whole-window drop targets, same style: no icons. A strip along each outer edge of the window (24 px, at most a
+    fifth of the pane under the pointer) docks the tab across that whole edge; the part of the window it would take
+    is tinted.
+    -->
+    <ControlTheme x:Key="{x:Type GlobalDockTarget}" TargetType="GlobalDockTarget">
+        <Setter Property="ClipToBounds" Value="False" />
+        <Setter Property="EdgeHitTestThickness" Value="24" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Panel>
+                    <ProportionalStackPanel Orientation="Horizontal">
+                        <Panel x:Name="PART_LeftIndicator" DockProperties.IndicatorDockOperation="Left"
+                               ProportionalStackPanel.Proportion="{x:Static DockSettings.GlobalDockingProportion}" />
+                        <Border />
+                        <Panel x:Name="PART_RightIndicator" DockProperties.IndicatorDockOperation="Right"
+                               ProportionalStackPanel.Proportion="{x:Static DockSettings.GlobalDockingProportion}" />
+                    </ProportionalStackPanel>
+                    <ProportionalStackPanel Orientation="Vertical">
+                        <Panel x:Name="PART_TopIndicator" DockProperties.IndicatorDockOperation="Top"
+                               ProportionalStackPanel.Proportion="{x:Static DockSettings.GlobalDockingProportion}" />
+                        <Border />
+                        <Panel x:Name="PART_BottomIndicator" DockProperties.IndicatorDockOperation="Bottom"
+                               ProportionalStackPanel.Proportion="{x:Static DockSettings.GlobalDockingProportion}" />
+                    </ProportionalStackPanel>
+                    <!-- Each zone spans the window; EdgeHitTestThickness keeps only the strip at its edge. -->
+                    <Panel x:Name="PART_SelectorPanel">
+                        <Panel x:Name="PART_TopSelector" Classes="selector" Background="Transparent"
+                               DockProperties.IndicatorDockOperation="Top" />
+                        <Panel x:Name="PART_BottomSelector" Classes="selector" Background="Transparent"
+                               DockProperties.IndicatorDockOperation="Bottom" />
+                        <Panel x:Name="PART_LeftSelector" Classes="selector" Background="Transparent"
+                               DockProperties.IndicatorDockOperation="Left" />
+                        <Panel x:Name="PART_RightSelector" Classes="selector" Background="Transparent"
+                               DockProperties.IndicatorDockOperation="Right" />
+                    </Panel>
+                    <Canvas IsHitTestVisible="False">
+                        <Border x:Name="PART_PreviewIndicator" Opacity="0.5"
+                                Canvas.Left="{TemplateBinding PreviewX}" Canvas.Top="{TemplateBinding PreviewY}"
+                                Width="{TemplateBinding PreviewWidth}" Height="{TemplateBinding PreviewHeight}"
+                                Background="{DynamicResource AppDockDropBrush}" />
+                    </Canvas>
+                </Panel>
+            </ControlTemplate>
+        </Setter>
+
+        <Style Selector="^/template/ ProportionalStackPanel > Panel">
+            <Setter Property="Background" Value="{DynamicResource AppDockDropBrush}" />
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style Selector="^/template/ Panel.selector">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="^:vertical /template/ Panel#PART_TopSelector, ^:vertical /template/ Panel#PART_BottomSelector">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="^:horizontal /template/ Panel#PART_LeftSelector, ^:horizontal /template/ Panel#PART_RightSelector">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="^[ShowIndicatorsOnly=True] /template/ Panel#PART_SelectorPanel">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="^/template/ Border#PART_PreviewIndicator">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="^:preview /template/ Border#PART_PreviewIndicator">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="^:preview /template/ ProportionalStackPanel > Panel">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+    </ControlTheme>
 </ResourceDictionary>
