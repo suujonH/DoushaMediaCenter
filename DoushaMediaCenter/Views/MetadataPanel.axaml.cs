@@ -18,8 +18,18 @@ public partial class MetadataPanel : UserControl
     private Action<string, string?>? _save;
     private bool _recorded;
     private bool _adding;
-    // Groups the user opened for the video shown now; a newly selected video starts folded.
+    // Tracks the user opened and group titles the user folded for the video shown now; a newly selected video starts
+    // with tracks folded and titles open.
     private readonly HashSet<string> _expanded = [];
+    private readonly HashSet<string> _folded = [];
+    // Metadata mode: changes not saved yet (MediaField key -> value; null never stored).
+    private readonly Dictionary<string, string?> _pending = [];
+    private Func<IReadOnlyDictionary<string, string?>, Task<bool>>? _commit;
+
+    /// <summary>True when metadata mode holds changes that are not saved yet.</summary>
+    public bool IsDirty => _pending.Count > 0;
+
+    public event Action? DirtyChanged;
 
     public MetadataPanel() : this(null)
     {
@@ -36,13 +46,16 @@ public partial class MetadataPanel : UserControl
             else if (e.Source is TextBox box)
                 Commit(box);
         });
-        // A group's triangle or name folds and unfolds it.
+        // A track's triangle or name folds and unfolds it; a group title folds when clicked (except its buttons).
         Entries.AddHandler(PointerReleasedEvent, (_, e) =>
         {
-            if (e.InitialPressMouseButton == MouseButton.Left && e.Source is Control
-                { DataContext: MetadataEntry { IsGroupHead: true, Group: { } group } } source
-                && source.GetSelfAndVisualAncestors().OfType<Control>().TakeWhile(c => c != Entries).Any(c => c.Classes.Contains("fold")))
+            if (e.InitialPressMouseButton != MouseButton.Left || e.Source is not Control { DataContext: MetadataEntry entry } source)
+                return;
+            var chain = source.GetSelfAndVisualAncestors().OfType<Control>().TakeWhile(c => c != Entries).ToList();
+            if (entry is { IsGroupHead: true, Group: { } group } && chain.Any(c => c.Classes.Contains("fold")))
                 ToggleGroup(group);
+            else if (entry is { IsFoldHeader: true, Section: { } section } && !chain.Any(c => c is Button))
+                ToggleGroup(section);
         }, RoutingStrategies.Bubble, handledEventsToo: true);
         // Right-click on any row of a track: leave it out of the output, or every other track of its kind.
         Entries.AddHandler(ContextRequestedEvent, (_, e) =>
@@ -94,12 +107,85 @@ public partial class MetadataPanel : UserControl
     /// </summary>
     public void ShowRecorded(Func<IReadOnlyList<MetadataEntry>>? load, Action<string, string?>? save = null)
     {
+        _commit = null;
+        ClearPending();
         _load = load;
         _save = save;
         _recorded = load != null;
         _adding = false;
         _expanded.Clear();
+        _folded.Clear();
         Entries.ItemsSource = load == null ? [] : LoadEntries();
+    }
+
+    /// <summary>
+    /// Metadata mode: only what needs no re-encoding is editable, and edits are held as pending changes (not stored)
+    /// until <see cref="SaveAsync"/>. <paramref name="load"/> gets the pending changes to lay over the file's values.
+    /// </summary>
+    public void ShowMetadata(Func<IReadOnlyDictionary<string, string?>, IReadOnlyList<MetadataEntry>> load,
+        Func<IReadOnlyDictionary<string, string?>, Task<bool>> commit)
+    {
+        ClearPending();
+        _commit = commit;
+        _load = () => load(_pending);
+        _save = SetPending;
+        _recorded = true;
+        _adding = false;
+        _expanded.Clear();
+        _folded.Clear();
+        Entries.ItemsSource = LoadEntries();
+    }
+
+    private void ClearPending()
+    {
+        var was = IsDirty;
+        _pending.Clear();
+        if (was)
+            DirtyChanged?.Invoke();
+    }
+
+    private void SetPending(string key, string? value)
+    {
+        var was = IsDirty;
+        if (value == null)
+            _pending.Remove(key);
+        else
+            _pending[key] = value;
+        if (was != IsDirty)
+            DirtyChanged?.Invoke();
+    }
+
+    /// <summary>Saves the pending changes; true if there were none or they were stored (they are then cleared).</summary>
+    public async Task<bool> SaveAsync()
+    {
+        FlushFocusedEdit();
+        if (!IsDirty || _commit == null)
+            return true;
+        if (!await _commit(new Dictionary<string, string?>(_pending)))
+            return false;
+        ClearPending();
+        return true;
+    }
+
+    /// <summary>Drops the pending changes and shows the file's values again.</summary>
+    public void DiscardChanges()
+    {
+        ClearPending();
+        _adding = false;
+        if (_load != null)
+            Entries.ItemsSource = LoadEntries();
+    }
+
+    /// <summary>Takes a text the user typed but has not confirmed yet (e.g. when Ctrl+S is pressed) into the pending changes.</summary>
+    private void FlushFocusedEdit()
+    {
+        if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is not TextBox { DataContext: MetadataEntry entry } box
+            || !Entries.IsVisualAncestorOf(box))
+            return;
+        if (entry.IsAddRow)
+            FinishAdding(box, force: true);
+        else
+            Commit(box);
     }
 
     private void Show(PlaybackState state)
@@ -186,15 +272,22 @@ public partial class MetadataPanel : UserControl
     internal void ToggleGroup(MetadataGroup group)
     {
         group.IsExpanded = !group.IsExpanded;
-        if (!group.IsExpanded)
+        if (group.IsSection)
         {
-            _expanded.Remove(group.Key);
-            return;
+            if (group.IsExpanded)
+                _folded.Remove(group.Key);
+            else
+                _folded.Add(group.Key);
         }
-        _expanded.Add(group.Key);
+        else if (group.IsExpanded)
+            _expanded.Add(group.Key);
+        else
+            _expanded.Remove(group.Key);
+        if (!group.IsExpanded)
+            return;
         // While the rows grow (0.3 s), follow the group's last row so the scroll eases along with them;
         // nothing moves when it is already in view.
-        var last = (Entries.ItemsSource as IEnumerable<MetadataEntry>)?.LastOrDefault(r => r.Group == group);
+        var last = (Entries.ItemsSource as IEnumerable<MetadataEntry>)?.LastOrDefault(r => r.Group == group || r.Section == group);
         var started = DateTime.UtcNow;
         var follow = new DispatcherTimer(TimeSpan.FromMilliseconds(15), DispatcherPriority.Render, (_, _) => { });
         follow.Tick += (_, _) =>
@@ -213,6 +306,7 @@ public partial class MetadataPanel : UserControl
         if (_load == null || _adding)
             return;
         _adding = true;
+        _folded.Remove("section:额外数据");  // the new row must be visible
         Entries.ItemsSource = LoadEntries().Append(new MetadataEntry("", "", IsAddRow: true)).ToList();
         Dispatcher.UIThread.Post(() => Boxes(null)?.Key.Focus(), DispatcherPriority.Background);
     }
@@ -285,8 +379,8 @@ public partial class MetadataPanel : UserControl
     private IReadOnlyList<MetadataEntry> LoadEntries()
     {
         var rows = _load!();
-        foreach (var group in rows.Select(r => r.Group).OfType<MetadataGroup>().Distinct())
-            group.IsExpanded = _expanded.Contains(group.Key);
+        foreach (var group in rows.SelectMany(r => new[] { r.Group, r.Section }).OfType<MetadataGroup>().Distinct())
+            group.IsExpanded = group.IsSection ? !_folded.Contains(group.Key) : _expanded.Contains(group.Key);
         return rows;
     }
 }

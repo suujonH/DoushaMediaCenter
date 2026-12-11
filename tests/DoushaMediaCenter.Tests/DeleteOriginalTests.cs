@@ -8,7 +8,7 @@ namespace DoushaMediaCenter.Tests;
 
 public class DeleteOriginalTests
 {
-    private static async Task<(bool OriginalExists, bool ArchiveExists, string State)> RunAsync(bool deleteOriginal, bool corruptArchive = false)
+    private static async Task<(bool OriginalExists, bool ArchiveExists, string State)> RunAsync()
     {
         using var db = new TestDatabase();
         var original = Path.Combine(db.Directory, "drop", "片段.ts");
@@ -24,15 +24,8 @@ public class DeleteOriginalTests
         var settings = new PipelineSettings();
         settings.Storage.ArchiveRoot = Path.Combine(db.Directory, "nas");
         settings.Storage.WorkingDirectory = Path.Combine(db.Directory, "work");
-        settings.Storage.DeleteOriginalAfterArchive = deleteOriginal;
         Directory.CreateDirectory(settings.Storage.ArchiveRoot);
         var group = new ConfirmGroup(store.Get("job")!, settings, store);
-        if (corruptArchive)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(group.ArchivePath)!);
-            await File.WriteAllBytesAsync(group.ArchivePath, new byte[bytes.Length]);  // same size, wrong content
-        }
-
         var archive = new ArchiveTask(group);
         await archive.ExecuteAsync(new TaskProgress(archive), CancellationToken.None);
         var finish = new FinishConfirmTask(group);
@@ -43,26 +36,11 @@ public class DeleteOriginalTests
     }
 
     [Fact]
-    public async Task OriginalIsKeptByDefault()
+    public async Task OriginalIsNeverDeleted()
     {
-        var (original, _, _) = await RunAsync(deleteOriginal: false);
+        var (original, archive, state) = await RunAsync();
         Assert.True(original);
-    }
-
-    [Fact]
-    public async Task OriginalIsDeletedAfterVerifiedArchive()
-    {
-        var (original, archive, state) = await RunAsync(deleteOriginal: true);
-        Assert.False(original);
         Assert.True(archive);
         Assert.Equal(nameof(JobState.Queued), state);
-    }
-
-    [Fact]
-    public async Task SameSizeButWrongArchiveIsCopiedAgainBeforeDeleting()
-    {
-        var (original, archive, _) = await RunAsync(deleteOriginal: true, corruptArchive: true);
-        Assert.False(original);
-        Assert.True(archive);
     }
 }

@@ -7,6 +7,17 @@ namespace DoushaMediaCenter.Data;
 /// Rows of MediaInfo (video files: container fields and the main video stream), AudioInfo (audio tracks, the only
 /// rows of an audio-only file), SubtitleInfo, ImageInfo (image files) and Chapter.
 /// </summary>
+/// <summary>What <see cref="MediaInfoStore.Describe(string, string?, DescribeMode, IReadOnlyDictionary{MediaField, string?}?)"/> shows.</summary>
+public enum DescribeMode
+{
+    /// <summary>The file as it is, read-only.</summary>
+    Preview,
+    /// <summary>The file with pending changes; only fields that need no re-encoding are editable.</summary>
+    Metadata,
+    /// <summary>The stored output edits, everything editable and checked.</summary>
+    Output,
+}
+
 public sealed class MediaInfoStore(ResourceDatabase database)
 {
     /// <summary>True if the file has been recorded as media.</summary>
@@ -163,30 +174,75 @@ public sealed class MediaInfoStore(ResourceDatabase database)
     /// </summary>
     /// <param name="preview">Read-only rows of what the file itself has: the user's edits (output settings) are not
     /// applied and nothing can be edited.</param>
-    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null, bool preview = false)
+    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null, bool preview = false) =>
+        Describe(sha256, fileName, preview ? DescribeMode.Preview : DescribeMode.Output);
+
+    /// <summary>
+    /// Rows for a <see cref="DescribeMode"/>. In Metadata mode the stored edits are ignored (the file is the truth) and
+    /// <paramref name="pending"/> (not yet saved changes; null values mean "as in the file") is laid over it.
+    /// </summary>
+    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName, DescribeMode mode,
+        IReadOnlyDictionary<MediaField, string?>? pending = null)
     {
-        var rows = DescribeRows(sha256, fileName, preview);
-        return preview
-            ? rows.Select(e => e with
+        var rows = DescribeRows(sha256, fileName, mode, pending);
+        return mode switch
+        {
+            DescribeMode.Preview => rows.Select(e => e with
             {
                 EditKey = null, Original = null, KeepKey = null, Removable = false, CanAdd = false, CanClear = false,
                 Warning = null, IsDropped = false,
-            }).ToList()
-            : rows;
+            }).ToList(),
+            // Only what can change without re-encoding stays editable; no keep toggles, no output warnings.
+            DescribeMode.Metadata => rows.Select(e => e.EditKey != null && IsMetadataField(MediaField.Parse(e.EditKey))
+                ? e with { KeepKey = null, Warning = null, IsDropped = false }
+                : e with
+                {
+                    EditKey = null, Original = null, KeepKey = null, Removable = false, IsMissing = false, Warning = null,
+                    IsDropped = false,
+                }).ToList(),
+            _ => rows,
+        };
     }
 
-    private List<Playback.MetadataEntry> DescribeRows(string sha256, string? fileName, bool preview)
+    /// <summary>Fields stored in the container without re-encoding: tags, languages, titles and track flags.</summary>
+    public static bool IsMetadataField(MediaField f) => f.Stream switch
     {
+        "file" => true,
+        "video" => f.Field == "language",
+        "audio" => f.Field is "language" or "title" or "default" or "forced",
+        "subtitle" => f.Field is "language" or "title" or "default" or "forced" or "hearingimpaired",
+        _ => false,
+    };
+
+    private List<Playback.MetadataEntry> DescribeRows(string sha256, string? fileName, DescribeMode mode,
+        IReadOnlyDictionary<MediaField, string?>? pending)
+    {
+        var preview = mode == DescribeMode.Preview;
         var entries = new List<Playback.MetadataEntry>();
         Playback.MetadataGroup? group = null;  // rows added while set fold under its head row
+        Playback.MetadataGroup? section = null;  // rows added while set fold under their group title
+        var sections = new Dictionary<string, Playback.MetadataGroup>();
+        Playback.MetadataGroup SectionOf(string name) =>
+            sections.TryGetValue(name, out var s) ? s : sections[name] = new Playback.MetadataGroup($"section:{name}", isSection: true);
         var dropped = false;  // rows added while set belong to a track left out of the output
-        void Header(string name) => entries.Add(new Playback.MetadataEntry(name, "", IsHeader: true));
+        void Header(string name)
+        {
+            section = SectionOf(name);
+            entries.Add(new Playback.MetadataEntry(name, "", IsHeader: true, Section: section));
+        }
         void Add(string name, string? value, string? warning = null)
         {
             if (!string.IsNullOrWhiteSpace(value))
-                entries.Add(new Playback.MetadataEntry(name, value, Group: group, IsDropped: dropped, Warning: dropped ? null : warning));
+                entries.Add(new Playback.MetadataEntry(name, value, Group: group, IsDropped: dropped, Warning: dropped ? null : warning,
+                    Section: section));
         }
-        var edits = preview ? new Dictionary<MediaField, string>() : new MediaEditStore(database).Load(sha256);
+        var edits = mode switch
+        {
+            DescribeMode.Output => new MediaEditStore(database).Load(sha256),
+            DescribeMode.Metadata => (pending ?? new Dictionary<MediaField, string?>())
+                .Where(p => p.Value != null && IsMetadataField(p.Key)).ToDictionary(p => p.Key, p => p.Value!),
+            _ => new Dictionary<MediaField, string>(),
+        };
         // probed null = the file has no such field (its name is then shown in grey italics, unless the user set it).
         // check: for output settings (codec, bit rate…), what the transcode cannot do with the edited value.
         // checkAlways: check the value even when it is the probed one (the source itself has what the output cannot keep).
@@ -201,7 +257,8 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             entries.Add(new Playback.MetadataEntry(name, edited ?? original, EditKey: field.ToString(), IsFlag: flag,
                 Original: changed ? original : null, Removable: removable,
                 IsMissing: probed == null && !edits.ContainsKey(field), Group: group,
-                Warning: (changed || checkAlways) && !dropped ? check?.Invoke(edited ?? original) : null, IsDropped: dropped));
+                Warning: (changed || checkAlways) && !dropped ? check?.Invoke(edited ?? original) : null, IsDropped: dropped,
+                Section: section));
         }
         // A flag's value: the user's edit ("1"/"0"), else the probed one.
         bool Flag(MediaField field, bool probed) => edits.TryGetValue(field, out var f) ? f == "1" : probed;
@@ -294,7 +351,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 var forced = new MediaField("audio", n, "forced");
                 bool? probedForced = r.IsDBNull(8) ? null : r.GetInt64(8) != 0;
                 entries.Add(new Playback.MetadataEntry($"音轨 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true,
-                    IsNotDefault: !isDefault, IsForced: Flag(forced, probedForced == true), KeepKey: keep.ToString(), IsDropped: dropped));
+                    IsNotDefault: !isDefault, IsForced: Flag(forced, probedForced == true), KeepKey: keep.ToString(), IsDropped: dropped, Section: section));
                 var channels = r.GetInt32(2);
                 long? audioBps = r.IsDBNull(4) ? null : r.GetInt64(4);
                 Editable("　编码", new MediaField("audio", n, "codec"), Text(r, 0), check: OutputCheck.AudioCodec);
@@ -319,6 +376,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
 
         // 字幕 is its own group after 音频, shown only when the file has subtitles.
         var subtitleHeader = entries.Count;
+        section = SectionOf("字幕");
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT Format, Language, IsDefault, IsForced, Tags, IsHearingImpaired FROM SubtitleInfo WHERE Sha256 = $sha256 ORDER BY TrackIndex";
@@ -339,7 +397,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 var isForced = new MediaField("subtitle", n, "forced");
                 entries.Add(new Playback.MetadataEntry($"字幕 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true,
                     IsNotDefault: !Flag(isDefault, r.GetInt64(2) != 0), IsForced: Flag(isForced, r.GetInt64(3) != 0),
-                    KeepKey: keep.ToString(), IsDropped: dropped));
+                    KeepKey: keep.ToString(), IsDropped: dropped, Section: section));
                 Add("　格式", r.GetString(0), OutputCheck.SubtitleFormat(r.GetString(0)));
                 Editable("　语言", language, Text(r, 1));
                 Editable("　标题", title, probedTitle);
@@ -352,11 +410,12 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             }
         }
         if (entries.Count > subtitleHeader)
-            entries.Insert(subtitleHeader, new Playback.MetadataEntry("字幕", "", IsHeader: true));
+            entries.Insert(subtitleHeader, new Playback.MetadataEntry("字幕", "", IsHeader: true, Section: section));
 
         // Chapters and attachments of the file go back under 文件, right before 视频.
         var videoHeader = entries.FindIndex(e => e.IsHeader && e.Name == "视频");
         var tail = entries.Count;
+        section = SectionOf("文件");
         var chapters = LoadChapters(sha256);
         if (chapters.Count > 0)
             Add("章节", $"{chapters.Count} 个");
@@ -380,7 +439,8 @@ public sealed class MediaInfoStore(ResourceDatabase database)
 
         // 额外数据: probed tags (known ones first), then tags only the user added, then a row to add one.
         var extraHeader = entries.Count;
-        entries.Add(new Playback.MetadataEntry("额外数据", "", IsHeader: true, CanAdd: true));
+        Header("额外数据");
+        entries[extraHeader] = entries[extraHeader] with { CanAdd = true };
         var keys = KnownTags.Select(t => t.Key).Where(k => AlwaysShownTags.Contains(k) || tags.ContainsKey(k)
                 || edits.ContainsKey(new MediaField("file", 0, k)))
             .Concat(tags.Keys.Where(k => !KnownTags.Any(t => string.Equals(t.Key, k, StringComparison.OrdinalIgnoreCase)))

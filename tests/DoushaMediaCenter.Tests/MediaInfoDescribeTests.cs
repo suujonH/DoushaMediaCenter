@@ -219,6 +219,68 @@ public class MediaInfoDescribeTests
     }
 
     [Fact]
+    public void MetadataModeIgnoresStoredEditsAndAppliesPending()
+    {
+        using var db = new TestDatabase();
+        var sha = db.AddVideo();
+        new MediaEditStore(db.Database).Set(sha, new MediaField("audio", 0, "language"), "chi");
+        new MediaEditStore(db.Database).Set(sha, new MediaField("audio", 0, "keep"), "0");
+        var store = new MediaInfoStore(db.Database);
+
+        var rows = store.Describe(sha, "a.mkv", DescribeMode.Metadata);
+        Assert.Equal("", rows.Single(e => e.EditKey == "audio:0:language").Value);  // stored edit not applied
+        Assert.All(rows, e => Assert.False(e.CanDrop || e.IsDropped || e.HasWarning));
+
+        var pending = new Dictionary<MediaField, string?>
+        {
+            [new MediaField("audio", 0, "language")] = "jpn",
+            [new MediaField("audio", 0, "default")] = "0",
+            [new MediaField("file", 0, "title")] = "新标题",
+            [new MediaField("video", 0, "codec")] = "av1",  // not a metadata field: ignored
+        };
+        rows = store.Describe(sha, "a.mkv", DescribeMode.Metadata, pending);
+        var language = rows.Single(e => e.EditKey == "audio:0:language");
+        Assert.Equal(("jpn", "", true), (language.Value, language.Original, language.IsEdited));
+        Assert.Equal("jpn", rows.Single(e => e.Name == "音轨 1").Value);
+        Assert.True(rows.Single(e => e.Name == "音轨 1").IsNotDefault);
+        Assert.Equal("新标题", rows.Single(e => e.EditKey == "file:0:title").Value);
+        Assert.NotEqual("av1", rows.Single(e => e.Name == "编码" && e.Group == null).Value);
+    }
+
+    [Fact]
+    public void OutputSettingsAreReadOnlyInMetadataMode()
+    {
+        using var db = new TestDatabase();
+        var sha = db.AddVideo();
+        var rows = new MediaInfoStore(db.Database).Describe(sha, "a.mkv", DescribeMode.Metadata);
+        foreach (var name in new[] { "编码", "分辨率", "码率", "　声道", "　采样率" })
+            Assert.All(rows.Where(e => e.Name == name), e => Assert.False(e.IsEditable));
+        Assert.True(rows.Single(e => e.EditKey == "video:0:language").IsEditable);
+        Assert.True(rows.Single(e => e.EditKey == "audio:0:default").IsFlagEdit);
+        Assert.True(rows.Single(e => e.EditKey == "file:0:title").IsEditable);
+        Assert.True(rows.Single(e => e.Name == "额外数据").CanAdd);
+    }
+
+    [Fact]
+    public void HeadersFoldTheirRows()
+    {
+        using var db = new TestDatabase();
+        var sha = db.AddVideo();
+        var rows = new MediaInfoStore(db.Database).Describe(sha, "a.mkv");
+        var headers = rows.Where(e => e.IsHeader).ToList();
+        Assert.All(headers, h =>
+        {
+            Assert.True(h.IsFoldHeader);
+            Assert.True(h.Section!.IsExpanded);  // open by default
+        });
+        var video = headers.Single(h => h.Name == "视频").Section;
+        Assert.Equal("分辨率", rows.Single(e => e.Section == video && e.Name == "分辨率").Name);
+        var track = rows.Single(e => e.Name == "音轨 1");
+        Assert.Equal(("section:音频", false), (track.Section!.Key, track.Group!.IsExpanded));  // tracks start folded
+        Assert.Equal("文件", rows.First(e => e.Section == headers[0].Section).Name);
+    }
+
+    [Fact]
     public void UnknownFileHasNoRows()
     {
         using var db = new TestDatabase();

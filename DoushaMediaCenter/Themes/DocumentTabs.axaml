@@ -1,0 +1,61 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:dmc="using:Dock.Model.Controls"
+                    xmlns:core="using:Dock.Model.Core"
+                    xmlns:converters="using:Dock.Avalonia.Converters"
+                    x:CompileBindings="True">
+
+    <!-- Tab close button like VS Code: a dot while the panel has unsaved changes, the × when hovered (or no changes). -->
+    <DataTemplate x:Key="DockDefaultDocumentCloseTemplate" x:DataType="core:IDockable">
+        <Button Command="{Binding Owner.Factory.CloseDockable}"
+                CommandParameter="{Binding}"
+                Classes.modified="{Binding IsModified}"
+                Theme="{Binding $parent[DocumentTabStrip].CloseButtonTheme}">
+            <Button.IsVisible>
+                <MultiBinding Converter="{x:Static BoolConverters.Or}">
+                    <Binding Path="IsModified" />
+                    <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <MultiBinding Converter="{x:Static converters:DockCapabilityConverters.CanCloseMultiConverter}">
+                            <Binding />
+                            <Binding Path="CanClose" />
+                            <Binding Path="DockCapabilityOverrides?.CanClose" Mode="OneWay" />
+                            <Binding Path="((core:IDock)Owner)?.DockCapabilityPolicy?.CanClose" Mode="OneWay" />
+                        </MultiBinding>
+                        <MultiBinding Converter="{x:Static converters:CanRemoveDockableConverter.Instance}">
+                            <Binding Path="((core:IDock)Owner).CanCloseLastDockable" FallbackValue="{x:True}" />
+                            <Binding Path="((core:IDock)Owner).VisibleDockables.Count" FallbackValue="0" />
+                        </MultiBinding>
+                        <MultiBinding Converter="{x:Static converters:DocumentCloseButtonVisibilityConverter.Instance}">
+                            <Binding Path="((dmc:IDocumentDock)Owner).CloseButtonShowMode" FallbackValue="Always" />
+                            <Binding Path="$parent[DocumentTabStripItem].IsSelected" />
+                        </MultiBinding>
+                    </MultiBinding>
+                </MultiBinding>
+            </Button.IsVisible>
+            <Panel>
+                <Path x:Name="PART_ClosePath" Classes="tabclose"
+                      Margin="{DynamicResource DockTabContentMargin}" Stretch="Uniform" UseLayoutRounding="False"
+                      Data="{DynamicResource DockIconCloseGeometry}"
+                      Fill="{Binding $parent[DocumentTabStripItem].Foreground}" />
+                <Ellipse Classes="tabdot" Width="8" Height="8" HorizontalAlignment="Center" VerticalAlignment="Center"
+                         Fill="{Binding $parent[DocumentTabStripItem].Foreground}" />
+            </Panel>
+            <Button.Styles>
+                <Style Selector="Button Ellipse.tabdot">
+                    <Setter Property="IsVisible" Value="False" />
+                </Style>
+                <Style Selector="Button.modified:not(:pointerover) Ellipse.tabdot">
+                    <Setter Property="IsVisible" Value="True" />
+                </Style>
+                <Style Selector="Button.modified:not(:pointerover) Path.tabclose">
+                    <Setter Property="Opacity" Value="0" />
+                </Style>
+            </Button.Styles>
+        </Button>
+    </DataTemplate>
+
+    <!-- The dot above replaces Dock's own modified marker next to the title. -->
+    <DataTemplate x:Key="AppNoModifiedTemplate" x:DataType="core:IDockable">
+        <Panel IsVisible="False" />
+    </DataTemplate>
+</ResourceDictionary>

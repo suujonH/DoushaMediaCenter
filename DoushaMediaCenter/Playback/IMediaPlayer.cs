@@ -50,12 +50,19 @@ public sealed record PlaybackState(
 /// <param name="Removable">A tag the user can delete (not one of the fixed ones such as 标题).</param>
 /// <param name="Group">Rows that fold together (an audio track and its fields); null for rows that always show.</param>
 /// <param name="IsGroupHead">The row of <paramref name="Group"/> that carries the fold triangle.</param>
+/// <param name="Section">The group title's fold state: set on the title row and on every row under it.</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
     bool Removable = false, bool CanClear = false, bool IsMissing = false, MetadataGroup? Group = null,
     bool IsGroupHead = false, bool IsNotDefault = false, bool IsForced = false, string? Warning = null,
-    string? KeepKey = null, bool IsDropped = false)
+    string? KeepKey = null, bool IsDropped = false, MetadataGroup? Section = null)
 {
+    /// <summary>True for a row (not the header) that sits under a foldable group title and is indented for it.</summary>
+    public bool InSection => Section != null && !IsHeader;
+    /// <summary>A header that folds its rows.</summary>
+    public bool IsFoldHeader => IsHeader && Section != null;
+    /// <summary>A row that can be folded away, by its track or by its group title.</summary>
+    public bool IsFoldable => IsGroupChild || InSection;
     public bool IsGroupChild => Group != null && !IsGroupHead;
     public bool IsEditable => EditKey != null;
     public bool IsEdited => Original != null;
@@ -79,12 +86,16 @@ public sealed record MetadataEntry(string Name, string Value, bool IsHeader = fa
 }
 
 /// <summary>A foldable set of metadata rows; folded unless the user opened it.</summary>
-public sealed class MetadataGroup(string key) : System.ComponentModel.INotifyPropertyChanged
+public sealed class MetadataGroup(string key, bool isSection = false) : System.ComponentModel.INotifyPropertyChanged
 {
-    private bool _isExpanded;
+    // A group title (section) starts open, a track starts folded.
+    private bool _isExpanded = isSection;
 
     /// <summary>Stays the same across reloads (e.g. "audio:0"), so an opened group stays open.</summary>
     public string Key { get; } = key;
+
+    /// <summary>A group title's fold state (文件, 视频…) rather than a track's.</summary>
+    public bool IsSection { get; } = isSection;
 
     public bool IsExpanded
     {

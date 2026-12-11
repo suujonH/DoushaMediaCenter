@@ -9,6 +9,7 @@
                 <ResourceInclude Source="avares://DoushaMediaCenter/Themes/TreeComboBox.axaml" />
                 <ResourceInclude Source="avares://DoushaMediaCenter/Themes/SettingControls.axaml" />
                 <ResourceInclude Source="avares://DoushaMediaCenter/Themes/DockTarget.axaml" />
+                <ResourceInclude Source="avares://DoushaMediaCenter/Themes/DocumentTabs.axaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>
@@ -16,5 +17,8 @@
         <FluentTheme />
         <DockFluentTheme />
         <StyleInclude Source="avares://DoushaMediaCenter/Themes/TitleBarMenu.axaml" />
+        <Style Selector="DocumentControl">
+            <Setter Property="ModifiedTemplate" Value="{StaticResource AppNoModifiedTemplate}" />
+        </Style>
     </Application.Styles>
 </Application>

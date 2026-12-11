@@ -51,6 +51,26 @@ public sealed class FileStore(ResourceDatabase database)
             : null;
     }
 
+    /// <summary>Records where the file was last seen (nothing happens for an unknown hash).</summary>
+    public void SetLocalPath(string sha256, string? path)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE File SET LocalPath = $path WHERE Sha256 = $sha256 AND LocalPath IS NOT $path";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        command.Parameters.AddWithValue("$path", (object?)path ?? DBNull.Value);
+        command.ExecuteNonQuery();
+    }
+
+    public string? GetLocalPath(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT LocalPath FROM File WHERE Sha256 = $sha256";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        return command.ExecuteScalar() as string;
+    }
+
     /// <summary>Marks an already recorded file as added by the user.</summary>
     public void MarkImported(string sha256)
     {

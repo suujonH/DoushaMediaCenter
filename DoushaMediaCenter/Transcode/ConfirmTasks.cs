@@ -21,7 +21,6 @@ public sealed class ConfirmGroup : TaskGroup
         ArchiveRoot = settings.Storage.ArchiveRoot?.Trim() ?? throw new InvalidOperationException("未设置 NAS 归档目录");
         WorkingDirectory = settings.Storage.EffectiveWorkingDirectory;
         Distribution = settings.Storage.Distribution;
-        DeleteOriginal = settings.Storage.DeleteOriginalAfterArchive;
         ArchivePath = Archive.FullPath(ArchiveRoot, job.Sha256, job.FileName);
         LocalPath = new[] { job.SourcePath, Library.LocalPaths.Find(job.Sha256) }
             .FirstOrDefault(path => path != null && File.Exists(path) && new FileInfo(path).Length == job.SourceSize);
@@ -41,12 +40,6 @@ public sealed class ConfirmGroup : TaskGroup
     public string WorkingDirectory { get; }
     public S3Location Distribution { get; }
     public string ArchivePath { get; }
-
-    /// <summary>Delete the user's original after the archive copy is verified.</summary>
-    public bool DeleteOriginal { get; }
-
-    /// <summary>Set once this run has checked the archive copy's SHA-256 (copied or re-hashed).</summary>
-    public bool ArchiveVerified { get; set; }
 
     /// <summary>The local original if it is still there unchanged (same size); else the archive copy is read.</summary>
     public string? LocalPath { get; }
@@ -174,21 +167,8 @@ public sealed class ArchiveTask(ConfirmGroup job) : TrackedTask(TaskKind.Upload,
         var existing = new FileInfo(job.ArchivePath);
         if (existing.Exists && existing.Length == job.Job.SourceSize)
         {
-            // A size match is enough to skip the copy, but not to delete the original: hash the archive copy first.
-            if (!job.DeleteOriginal || job.LocalPath == null)
-            {
-                progress.Report(1, "已在归档中");
-                return;
-            }
-            var hash = await Archive.HashAsync(job.ArchivePath, (done, total, text) =>
-                progress.Report(total == 0 ? null : (double)done / total, text), cancellationToken);
-            if (hash == job.Job.Sha256)
-            {
-                job.ArchiveVerified = true;
-                progress.Report(1, "已在归档中 · 校验通过");
-                return;
-            }
-            Log.Warning("Archive", $"Archive copy of {job.Job.FileName} does not match its SHA-256; copying again");
+            progress.Report(1, "已在归档中");
+            return;
         }
         if (job.LocalPath is not { } source)
             throw new FileNotFoundException("本地文件不存在，归档中也没有");
@@ -198,7 +178,6 @@ public sealed class ArchiveTask(ConfirmGroup job) : TrackedTask(TaskKind.Upload,
         {
             progress.Report(total == 0 ? null : (double)done / total, text);
         }, cancellationToken);
-        job.ArchiveVerified = true;
         Log.Info("Archive", $"Archived {job.Job.FileName} to {job.ArchivePath}");
         progress.Report(1, "已归档 · 校验通过");
     }
@@ -237,8 +216,8 @@ public sealed class UploadSourceTask(ConfirmGroup job) : TrackedTask(TaskKind.Up
 }
 
 /// <summary>
-/// Deletes the local original if it lives in the app's working directory (a copy the app made), or, when
-/// "归档后删除原片" is on and the archive copy was verified this run, the user's own file; then hands the job to the workers.
+/// Deletes the local copy if it lives in the app's working directory (a copy the app made); the user's own files are
+/// never deleted. Then hands the job to the workers.
 /// </summary>
 public sealed class FinishConfirmTask(ConfirmGroup job) : TrackedTask(TaskKind.Save, "排队等待 Worker")
 {
@@ -250,16 +229,6 @@ public sealed class FinishConfirmTask(ConfirmGroup job) : TrackedTask(TaskKind.S
             Archive.TryDelete(local);
             message += " · 已删除工作目录中的副本";
             Log.Info("Archive", $"Deleted working copy {local}");
-        }
-        else if (job.LocalPath is { } original && job.DeleteOriginal && job.ArchiveVerified
-                 && !string.Equals(Path.GetFullPath(original), Path.GetFullPath(job.ArchivePath), StringComparison.OrdinalIgnoreCase))
-        {
-            Archive.TryDelete(original);
-            if (!File.Exists(original))
-            {
-                message += " · 已删除原片";
-                Log.Info("Archive", $"Deleted original {original} (archived at {job.ArchivePath})");
-            }
         }
         if (job.Store.Get(job.Job.Id) is { State: JobState.Archiving })
             job.Store.SetState(job.Job.Id, JobState.Queued);

@@ -15,6 +15,15 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
 {
     private readonly MediaInfoStore _media = new(database);
 
+    // Paths of dropped files are saved in File.LocalPath from now on.
+    private readonly bool _pathsSaved = SavePaths(database);
+
+    private static bool SavePaths(ResourceDatabase database)
+    {
+        Library.LocalPaths.Use(database);
+        return true;
+    }
+
     public TranscodeStore Store { get; } = new(database);
 
     public JsonSettings<PipelineSettings> Settings => settings;
@@ -28,6 +37,10 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
             .FirstOrDefault(p => p != null && File.Exists(p));
     }
 
+    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName, DescribeMode mode,
+        IReadOnlyDictionary<string, string?> pending) =>
+        _media.Describe(sha256, fileName, mode, pending.ToDictionary(p => MediaField.Parse(p.Key), p => p.Value));
+
     public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null, bool preview = false) =>
         _media.Describe(sha256, fileName, preview);
 
@@ -36,6 +49,226 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
     {
         new MediaEditStore(database).Set(sha256, MediaField.Parse(key), value);
         Log.Info("Metadata", $"{key} of {sha256[..12]}… = {value ?? "(原值)"}");
+    }
+
+    /// <summary>Sends a file to the Windows Recycle Bin; replaceable so tests do not fill the user's bin.</summary>
+    public static Action<string> RecycleFile { get; set; } = path =>
+        Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+            Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+
+    /// <summary>
+    /// Writes metadata edits into the file itself: a lossless ffmpeg remux (a .ts becomes .mkv), then the new content
+    /// replaces the old in the NAS archive (if it was archived) and in the local copy (the old local file goes to the
+    /// Recycle Bin), and everything recorded for the old hash moves to the new one. Unfinished jobs of the file go back
+    /// to awaiting confirmation; nothing is queued or uploaded. Returns the new SHA-256.
+    /// </summary>
+    /// <param name="changes">MediaField keys ("audio:0:language", "file:0:publisher"…); a null value keeps the file's own.</param>
+    public async Task<string> SaveMetadataAsync(string sha256, IReadOnlyDictionary<string, string?> changes, CancellationToken cancellationToken = default)
+    {
+        var fileStore = new FileStore(database);
+        var old = fileStore.Get(sha256) ?? throw new InvalidOperationException("数据库中没有这个文件的记录");
+        var jobs = Store.List().Where(j => j.Sha256 == sha256).ToList();
+        if (jobs.Any(j => j.State is JobState.Archiving or JobState.Running))
+            throw new InvalidOperationException("文件正在确认编码或转码，请先取消或等待结束");
+
+        // The local copy must be the very content that was recorded; otherwise only the archive is used.
+        var local = jobs.Select(j => j.SourcePath).Append(Library.LocalPaths.Find(sha256))
+            .FirstOrDefault(p => p != null && File.Exists(p) && new FileInfo(p).Length == old.Size);
+        var root = settings.Value.Storage.ArchiveRoot?.Trim();
+        var archived = string.IsNullOrEmpty(root)
+            ? null
+            : jobs.Select(j => j.FileName).Append(local is null ? null : Path.GetFileName(local))
+                .Where(n => !string.IsNullOrEmpty(n)).Select(n => Archive.FullPath(root, sha256, n!)).Distinct()
+                .FirstOrDefault(File.Exists);
+        var source = local ?? archived
+            ?? throw new InvalidOperationException("本地文件和 NAS 归档副本都不存在，无法写入元数据");
+
+        var plan = await MetadataRewriter.PlanAsync(source, changes, cancellationToken);
+        if (plan.Applied.Count == 0)
+        {
+            Log.Info("Metadata", $"{sha256[..12]}…: 没有需要写入文件的修改");
+            return sha256;
+        }
+
+        var displayName = local != null ? Path.GetFileName(local)
+            : jobs.Select(j => j.FileName).FirstOrDefault(n => Path.GetExtension(n).Length > 0) ?? Path.GetFileName(archived!);
+        var newFileName = Path.ChangeExtension(displayName, plan.Extension);
+        string? localTarget = null;
+        string temp;
+        if (local != null)
+        {
+            localTarget = Path.Combine(Path.GetDirectoryName(local)!, newFileName);
+            if (!string.Equals(localTarget, local, StringComparison.OrdinalIgnoreCase))
+            {
+                for (var n = 2; File.Exists(localTarget); n++)
+                    localTarget = Path.Combine(Path.GetDirectoryName(local)!, $"{Path.GetFileNameWithoutExtension(newFileName)} ({n}){plan.Extension}");
+                newFileName = Path.GetFileName(localTarget);
+            }
+            temp = localTarget + ".part";
+        }
+        else
+        {
+            var work = settings.Value.Storage.EffectiveWorkingDirectory;
+            Directory.CreateDirectory(work);
+            temp = Path.Combine(work, $"{Guid.NewGuid():N}.part");
+        }
+
+        string? newArchive = null, movedLocal = null;
+        var committed = false;
+        try
+        {
+            Log.Info("Metadata", $"正在写入元数据：{displayName}");
+            await MetadataRewriter.RemuxAsync(source, temp, plan, cancellationToken);
+            var newSha = await Archive.HashAsync(temp, (_, _, _) => { }, cancellationToken);
+            if (newSha == sha256)
+            {
+                // Already what the file says: only the stored edits are obsolete.
+                File.Delete(temp);
+                foreach (var field in plan.Applied)
+                    new MediaEditStore(database).Set(sha256, field, null);
+                return sha256;
+            }
+            if (fileStore.Get(newSha) != null)
+                throw new InvalidOperationException("数据库中已有内容相同的文件，无法替换");
+
+            var info = new FileInfo(temp);
+            var head = new byte[MimeType.HeadLength];
+            int read;
+            await using (var stream = new FileStream(temp, FileMode.Open, FileAccess.Read, FileShare.Read))
+                read = await stream.ReadAsync(head, cancellationToken);
+            var record = new FileRecord(newSha, info.Length, new DateTimeOffset(info.LastWriteTimeUtc), MimeType.Detect(head.AsSpan(0, read), newFileName));
+
+            // Only a file that was archived before is archived again; Confirm archives the others when needed.
+            if (!string.IsNullOrEmpty(root) && archived != null)
+            {
+                newArchive = Archive.FullPath(root, newSha, newFileName);
+                await Archive.CopyVerifiedAsync(temp, newArchive, newSha, (_, _, _) => { }, cancellationToken);
+            }
+            var inPlace = local != null && string.Equals(localTarget, local, StringComparison.OrdinalIgnoreCase);
+            if (local != null && !inPlace)
+            {
+                File.Move(temp, localTarget!);
+                movedLocal = localTarget;
+            }
+            FileRekey.Run(database, sha256, record, localTarget, newFileName, plan.Applied);
+            committed = true;
+
+            // Committed: now the old copies go. The user's local file is only ever recycled.
+            if (local != null)
+            {
+                RecycleFile(local);
+                if (inPlace)
+                    File.Move(temp, localTarget!);
+                Library.LocalPaths.Remember(newSha, localTarget!);
+            }
+            else
+                Archive.TryDelete(temp);
+            if (archived != null && newArchive != null && !string.Equals(archived, newArchive, StringComparison.OrdinalIgnoreCase))
+                Archive.TryDelete(archived);
+            Log.Info("Metadata", $"已写入元数据：{newFileName}（SHA-256 {sha256[..12]}… → {newSha[..12]}…）");
+
+            await ReprobeAsync(newSha, localTarget ?? newArchive ?? source, cancellationToken);
+            foreach (var job in jobs.Where(j => j.State != JobState.Completed))
+            {
+                try
+                {
+                    Store.SetPlan(job.Id, job.Preset, CreatePlan(newSha, settings.Value.FindPreset(job.Preset)));
+                }
+                catch (InvalidOperationException e)
+                {
+                    Log.Warning("Metadata", $"任务 {job.Id} 的编码方案未更新：{e.Message}");
+                }
+            }
+            if (localTarget != null)
+            {
+                foreach (var job in jobs)
+                    Store.SetSource(job.Id, localTarget, newFileName);
+            }
+            return newSha;
+        }
+        catch
+        {
+            // Before the database switched over, leave everything as it was.
+            if (!committed)
+            {
+                if (movedLocal != null)
+                    Archive.TryDelete(movedLocal);
+                if (newArchive != null)
+                    Archive.TryDelete(newArchive);
+                Archive.TryDelete(temp);
+            }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Reads the rewritten file's streams again (container, tags, flags, chapters). Bit rates and frame timing come from
+    /// a packet analysis that a stream copy does not change, so the recorded values are kept.
+    /// </summary>
+    private async Task ReprobeAsync(string sha256, string path, CancellationToken cancellationToken)
+    {
+        MediaProbeResult? probe;
+        try
+        {
+            probe = await Ffprobe.ProbeAsync(path, cancellationToken);
+        }
+        catch (Exception e) when (e is InvalidOperationException or TimeoutException or IOException)
+        {
+            Log.Warning("Metadata", $"重新读取流信息失败：{e.Message}");
+            return;
+        }
+        if (probe == null)
+        {
+            Log.Warning("Metadata", $"重新读取流信息失败：{path}");
+            return;
+        }
+
+        long? videoBitRate = null;
+        bool? variable = null, interlaced = null;
+        var audio = new Dictionary<int, (long BitRate, long Duration)>();
+        using (var connection = database.Open())
+        {
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT BitRate, IsVariableFrameRate, Interlaced FROM MediaInfo WHERE Sha256 = $sha";
+                command.Parameters.AddWithValue("$sha", sha256);
+                using var reader = command.ExecuteReader();
+                if (reader.Read())
+                {
+                    videoBitRate = reader.GetInt64(0);
+                    variable = reader.IsDBNull(1) ? null : reader.GetInt64(1) != 0;
+                    interlaced = reader.IsDBNull(2) ? null : reader.GetInt64(2) != 0;
+                }
+            }
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT TrackIndex, BitRate, Duration FROM AudioInfo WHERE Sha256 = $sha";
+                command.Parameters.AddWithValue("$sha", sha256);
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                    audio[reader.GetInt32(0)] = (reader.GetInt64(1), reader.GetInt64(2));
+            }
+        }
+
+        var result = probe with
+        {
+            Video = probe.Video is { } v
+                ? v with
+                {
+                    BitRate = videoBitRate ?? v.BitRate ?? 0,
+                    Rotation = v.Rotation ?? 0,
+                    IsVariableFrameRate = variable ?? v.IsVariableFrameRate,
+                    IsInterlaced = interlaced ?? v.IsInterlaced ?? false,
+                }
+                : null,
+            Audio = probe.Audio.Select(a => a with
+            {
+                BitRate = audio.TryGetValue(a.TrackIndex, out var kept) ? kept.BitRate : a.BitRate ?? 0,
+                Duration = audio.TryGetValue(a.TrackIndex, out kept) ? kept.Duration : a.Duration ?? (long)Math.Round((probe.Duration ?? 0) * 1000),
+                ChannelLayout = a.ChannelLayout ?? $"{a.Channels} channels",
+            }).ToList(),
+        };
+        await Task.Run(() => _media.Replace(sha256, result), cancellationToken);
     }
 
     public FrameCache Frames { get; } = new();
@@ -63,6 +296,7 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
             Log.Warning("Transcode", $"Not added, not a readable video: {path}");
             return null;
         }
+        Library.LocalPaths.Remember(sha256, path);
         try
         {
             var id = await Task.Run(() => AddRecorded(sha256, path, preset, confirm));

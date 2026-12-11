@@ -1,0 +1,208 @@
+using System.Diagnostics;
+
+using System.Text;
+using System.Text.Json;
+using DoushaMediaCenter.Data;
+
+namespace DoushaMediaCenter.Library;
+
+/// <summary>What a lossless metadata rewrite does: ffmpeg options for the changes, the output container and the edits it covers.</summary>
+/// <param name="Arguments">ffmpeg output options (metadata and dispositions).</param>
+/// <param name="Applied">The edits written into the file; their MediaEdit rows are obsolete afterwards.</param>
+/// <param name="Format">ffmpeg muxer name of the output.</param>
+public sealed record RewritePlan(IReadOnlyList<string> Arguments, IReadOnlyList<MediaField> Applied, string Extension, string Format, bool UseMetadataTags);
+
+/// <summary>Remuxes a media file with changed tags, languages and track flags, without re-encoding.</summary>
+public static class MetadataRewriter
+{
+    /// <summary>The extension the rewritten file gets: transport streams become Matroska, other containers stay.</summary>
+    public static string TargetExtension(string fileName)
+    {
+        var extension = Path.GetExtension(fileName);
+        return extension.Equals(".ts", StringComparison.OrdinalIgnoreCase) ? ".mkv" : extension;
+    }
+
+    public static async Task<RewritePlan> PlanAsync(string source, IReadOnlyDictionary<string, string?> changes, CancellationToken cancellationToken)
+    {
+        var probe = await Ffprobe.ProbeAsync(source, cancellationToken) ?? throw new InvalidOperationException("无法读取文件的流信息");
+        var streams = await ReadStreamsAsync(source, cancellationToken);
+
+        // ffmpeg specifier of a probed stream: type letter and ordinal among streams of that type (stays valid when data streams are left out).
+        string? Specifier(int streamIndex)
+        {
+            var stream = streams.FirstOrDefault(s => s.Index == streamIndex);
+            if (stream == null)
+                return null;
+            var letter = stream.Type switch { "video" => 'v', "audio" => 'a', "subtitle" => 's', _ => '\0' };
+            return letter == '\0' ? null : $"{letter}:{streams.Count(s => s.Type == stream.Type && s.Index < streamIndex)}";
+        }
+
+        var arguments = new List<string>();
+        var applied = new List<MediaField>();
+        var tags = new List<(string Specifier, string Key, string Value, MediaField Field)>();
+        var flags = new Dictionary<int, (string Specifier, HashSet<string> Current, List<MediaField> Fields)>();
+        foreach (var (key, value) in changes)
+        {
+            if (value == null)
+                continue;
+            MediaField field;
+            try
+            {
+                field = MediaField.Parse(key);
+            }
+            catch (Exception e) when (e is FormatException or IndexOutOfRangeException)
+            {
+                throw new InvalidOperationException($"无法识别的元数据字段：{key}");
+            }
+            if (field.Stream == "file")
+            {
+                arguments.AddRange(["-metadata", $"{field.Field}={value}"]);
+                applied.Add(field);
+                continue;
+            }
+            var streamIndex = field.Stream switch
+            {
+                "video" when field.TrackIndex == 0 => probe.Video?.StreamIndex,
+                "audio" => probe.Audio.FirstOrDefault(a => a.TrackIndex == field.TrackIndex)?.StreamIndex,
+                "subtitle" => probe.Subtitles?.FirstOrDefault(s => s.TrackIndex == field.TrackIndex)?.StreamIndex,
+                _ => null,
+            };
+            if (field.Field is "language" or "title")
+            {
+                var specifier = streamIndex is { } i ? Specifier(i) : null;
+                if (specifier == null)
+                    throw new InvalidOperationException($"文件中没有 {field.Stream} 轨道 {field.TrackIndex}");
+                tags.Add((specifier, field.Field, value, field));
+            }
+            else if (field.Field is "default" or "forced" || field.Field == "hearingimpaired" && field.Stream == "subtitle")
+            {
+                if (streamIndex is not { } index || Specifier(index) is not { } specifier)
+                    throw new InvalidOperationException($"文件中没有 {field.Stream} 轨道 {field.TrackIndex}");
+                if (!flags.TryGetValue(index, out var entry))
+                    flags[index] = entry = (specifier, streams.First(s => s.Index == index).Dispositions.ToHashSet(), []);
+                var name = field.Field == "hearingimpaired" ? "hearing_impaired" : field.Field;
+                if (value == "1")
+                    entry.Current.Add(name);
+                else
+                    entry.Current.Remove(name);
+                entry.Fields.Add(field);
+            }
+            // Anything else (codec, resolution, keep…) is an output setting for transcoding, not written here.
+        }
+
+        foreach (var (specifier, key, value, field) in tags)
+        {
+            arguments.AddRange([$"-metadata:s:{specifier}", $"{key}={value}"]);
+            applied.Add(field);
+        }
+        foreach (var (specifier, current, fields) in flags.Values)
+        {
+            arguments.AddRange([$"-disposition:{specifier}", current.Count == 0 ? "0" : string.Join('+', current.Order())]);
+            applied.AddRange(fields);
+        }
+
+        var extension = TargetExtension(Path.GetFileName(source));
+        var mp4Family = extension.ToLowerInvariant() is ".mp4" or ".m4v" or ".mov" or ".m4a";
+        return new RewritePlan(arguments, applied, extension, FormatFor(extension, probe.Container), mp4Family);
+    }
+
+    private static string FormatFor(string extension, string? container) => extension.ToLowerInvariant() switch
+    {
+        ".mkv" or ".mka" => "matroska",
+        ".webm" => "webm",
+        ".mp4" or ".m4v" or ".m4a" => "mp4",
+        ".mov" => "mov",
+        ".avi" => "avi",
+        ".ts" => "mpegts",
+        _ => container?.Split(',')[0] ?? throw new InvalidOperationException($"不支持封装为 {extension}"),
+    };
+
+    /// <summary>Writes <paramref name="output"/> (not in place) as a stream copy of <paramref name="source"/> with the plan applied.</summary>
+    public static async Task RemuxAsync(string source, string output, RewritePlan plan, CancellationToken cancellationToken)
+    {
+        var start = new ProcessStartInfo(Ffprobe.LocateTool("ffmpeg.exe"))
+        {
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        // Data streams (timecodes, broadcast signalling) cannot go into most containers; the probe records them only.
+        foreach (var argument in new[] { "-v", "error", "-nostdin", "-y", "-ignore_unknown", "-i", source, "-map", "0", "-map", "-0:d", "-c", "copy", "-map_chapters", "0" })
+            start.ArgumentList.Add(argument);
+        foreach (var argument in plan.Arguments)
+            start.ArgumentList.Add(argument);
+        if (plan.UseMetadataTags)
+        {
+            start.ArgumentList.Add("-movflags");
+            start.ArgumentList.Add("use_metadata_tags");
+        }
+        start.ArgumentList.Add("-f");
+        start.ArgumentList.Add(plan.Format);
+        start.ArgumentList.Add(output);
+
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffmpeg 未能启动");
+        var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            TryDelete(output);
+            throw;
+        }
+        if (process.ExitCode != 0 || !File.Exists(output))
+        {
+            TryDelete(output);
+            throw new InvalidOperationException($"ffmpeg 重新封装失败：{(await error).Trim()}");
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private sealed record RawStream(int Index, string Type, IReadOnlyList<string> Dispositions);
+
+    private static async Task<List<RawStream>> ReadStreamsAsync(string path, CancellationToken cancellationToken)
+    {
+        var start = new ProcessStartInfo(Ffprobe.LocateTool("ffprobe.exe"))
+        {
+            ArgumentList = { "-v", "error", "-print_format", "json", "-show_streams", path },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe 未能启动");
+        var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        await process.WaitForExitAsync(cancellationToken);
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"ffprobe 无法读取文件：{(await error).Trim()}");
+        using var document = JsonDocument.Parse(await output);
+        var list = new List<RawStream>();
+        if (document.RootElement.TryGetProperty("streams", out var streams))
+        {
+            foreach (var stream in streams.EnumerateArray())
+            {
+                var set = new List<string>();
+                if (stream.TryGetProperty("disposition", out var disposition))
+                    set.AddRange(disposition.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Number && p.Value.GetInt32() != 0).Select(p => p.Name));
+                list.Add(new RawStream(stream.GetProperty("index").GetInt32(),
+                    stream.TryGetProperty("codec_type", out var type) ? type.GetString() ?? "" : "", set));
+            }
+        }
+        return list;
+    }
+}
