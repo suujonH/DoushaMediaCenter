@@ -221,6 +221,8 @@ public static class CatalogWriter
         {
             Language = Get("subtitle", s.TrackIndex, "language") is { } l ? OrNull(l) : s.Language,
             Title = Get("subtitle", s.TrackIndex, "title") is { } t ? OrNull(t) : s.Title,
+            IsDefault = Get("subtitle", s.TrackIndex, "default") is { } d ? d == "1" : s.IsDefault,
+            IsForced = Get("subtitle", s.TrackIndex, "forced") is { } f ? f == "1" : s.IsForced,
         }).ToList();
         return entry with
         {

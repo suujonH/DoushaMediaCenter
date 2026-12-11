@@ -44,7 +44,7 @@ public class MediaInfoDescribeTests
         Assert.Equal("", entries["音轨 1"]);  // no language, no title
         Assert.Equal("stereo", entries["　声道"]);
         Assert.Equal("48 kHz", entries["　采样率"]);
-        Assert.False(entries.ContainsKey("HDR"));
+        Assert.Equal("SDR", entries["HDR"]);
     }
 
     [Fact]
@@ -154,7 +154,29 @@ public class MediaInfoDescribeTests
         Assert.Equal(("chi - 简体", true), (head.Value, head.IsGroupHead));
         Assert.Equal((false, false), (head.IsNotDefault, head.IsForced));  // default, not forced
         var details = rows.Where(e => e.Group == head.Group && !e.IsGroupHead).Select(e => (e.Name, e.Value)).ToList();
-        Assert.Equal([("　格式", "subrip"), ("　默认", "是"), ("　强制", "否"), ("　语言", "chi"), ("　标题", "简体")], details);
+        Assert.Equal([("　格式", "subrip"), ("　语言", "chi"), ("　标题", "简体"), ("　默认", "是"), ("　强制", "否")], details);
+    }
+
+    [Fact]
+    public void OutputSettingsAreCheckedAndTracksCanBeLeftOut()
+    {
+        using var db = new TestDatabase();
+        var sha = db.AddVideo();
+        var store = new MediaInfoStore(db.Database);
+        var edits = new MediaEditStore(db.Database);
+        edits.Set(sha, new MediaField("video", 0, "resolution"), "1280×720");
+        edits.Set(sha, new MediaField("video", 0, "codec"), "av1");
+        edits.Set(sha, new MediaField("audio", 0, "channels"), "5.1");
+        var rows = store.Describe(sha);
+        Assert.Null(rows.Single(e => e.Name == "分辨率").Warning);
+        Assert.NotNull(rows.Single(e => e.Name == "编码" && e.Group == null).Warning);
+        Assert.Equal("不会增加声道，原为 2", rows.Single(e => e.Name == "　声道").Warning);
+        Assert.True(rows.Single(e => e.Name == "音轨 1").IsKept);
+
+        edits.Set(sha, new MediaField("audio", 0, "keep"), "0");
+        rows = store.Describe(sha);
+        Assert.All(rows.Where(e => e.Group != null), e => Assert.True(e.IsDropped));
+        Assert.Null(rows.Single(e => e.Name == "　声道").Warning);  // a left-out track is not checked
     }
 
     [Fact]

@@ -3,6 +3,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using DoushaMediaCenter.Playback;
 
 namespace DoushaMediaCenter.Views;
@@ -35,13 +36,27 @@ public partial class MetadataPanel : UserControl
             else if (e.Source is TextBox box)
                 Commit(box);
         });
-        // Anywhere on a group's head row, even over its selectable text.
+        // A group's triangle or name folds and unfolds it.
         Entries.AddHandler(PointerReleasedEvent, (_, e) =>
         {
             if (e.InitialPressMouseButton == MouseButton.Left && e.Source is Control
-                { DataContext: MetadataEntry { IsGroupHead: true, Group: { } group } })
+                { DataContext: MetadataEntry { IsGroupHead: true, Group: { } group } } source
+                && source.GetSelfAndVisualAncestors().OfType<Control>().TakeWhile(c => c != Entries).Any(c => c.Classes.Contains("fold")))
                 ToggleGroup(group);
         }, RoutingStrategies.Bubble, handledEventsToo: true);
+        // Right-click on any row of a track: leave it out of the output, or every other track of its kind.
+        Entries.AddHandler(ContextRequestedEvent, (_, e) =>
+        {
+            if (_save == null || e.Source is not Control { DataContext: MetadataEntry { Group: { } group } } source
+                || (Entries.ItemsSource as IEnumerable<MetadataEntry>)?.FirstOrDefault(r => r.Group == group && r.CanDrop) is not { } track)
+                return;
+            var disable = new MenuItem { Header = track.IsDropped ? "启用" : "禁用" };
+            disable.Click += (_, _) => SetKept([(track, track.IsDropped)]);
+            var others = new MenuItem { Header = "禁用其他" };
+            others.Click += (_, _) => SetKept(TracksOfKind(track).Select(t => (t, t == track)));
+            new ContextMenu { ItemsSource = new[] { disable, others } }.Open(source);
+            e.Handled = true;
+        });
         Entries.AddHandler(Button.ClickEvent, (_, e) =>
         {
             if (e.Source is Button { Name: "AddButton" })
@@ -59,6 +74,13 @@ public partial class MetadataPanel : UserControl
         {
             if (e.Source is CheckBox { DataContext: MetadataEntry { IsFlagEdit: true } entry } box && box.IsChecked != entry.IsChecked)
                 CommitFlag(entry, box.IsChecked == true);
+            // Pressed (the default) keeps the track in the output; released leaves it out.
+            else if (e.Source is ToggleButton { Name: "KeepButton", DataContext: MetadataEntry { CanDrop: true } track } keep
+                     && keep.IsChecked != track.IsKept && _save != null)
+            {
+                _save(track.KeepKey!, keep.IsChecked == true ? null : "0");
+                Reload();
+            }
         });
         if (player == null)
             return;
@@ -146,6 +168,20 @@ public partial class MetadataPanel : UserControl
         Reload();
     }
 
+    /// <summary>The head rows of the tracks of the same kind (audio or subtitle) as <paramref name="track"/>.</summary>
+    private IEnumerable<MetadataEntry> TracksOfKind(MetadataEntry track)
+    {
+        var kind = track.KeepKey!.Split(':')[0] + ":";
+        return (Entries.ItemsSource as IEnumerable<MetadataEntry>)?.Where(r => r.CanDrop && r.KeepKey!.StartsWith(kind)) ?? [];
+    }
+
+    private void SetKept(IEnumerable<(MetadataEntry Track, bool Keep)> tracks)
+    {
+        foreach (var (track, keep) in tracks.ToList())
+            _save!(track.KeepKey!, keep ? null : "0");
+        Reload();
+    }
+
     /// <summary>Opens or closes a group; it stays so while this video is shown.</summary>
     internal void ToggleGroup(MetadataGroup group)
     {
@@ -156,13 +192,19 @@ public partial class MetadataPanel : UserControl
             return;
         }
         _expanded.Add(group.Key);
-        // Once the rows have grown (0.3 s), scroll just enough to show the group's last row, if it is below view.
+        // While the rows grow (0.3 s), follow the group's last row so the scroll eases along with them;
+        // nothing moves when it is already in view.
         var last = (Entries.ItemsSource as IEnumerable<MetadataEntry>)?.LastOrDefault(r => r.Group == group);
-        DispatcherTimer.RunOnce(() =>
+        var started = DateTime.UtcNow;
+        var follow = new DispatcherTimer(TimeSpan.FromMilliseconds(15), DispatcherPriority.Render, (_, _) => { });
+        follow.Tick += (_, _) =>
         {
             if (group.IsExpanded && last != null && Entries.ContainerFromItem(last) is { } row)
                 row.BringIntoView();
-        }, TimeSpan.FromMilliseconds(320));
+            if (!group.IsExpanded || DateTime.UtcNow - started > TimeSpan.FromMilliseconds(340))
+                follow.Stop();
+        };
+        follow.Start();
     }
 
     /// <summary>Shows an empty row at the end with the cursor in its name box.</summary>
@@ -213,12 +255,13 @@ public partial class MetadataPanel : UserControl
         if (_save == null)
             return;
         Set(entry, on);
-        // One default per kind: turning one on turns the others of the same kind off.
+        // One default per kind: turning one on turns the others of the same kind off. Forced is free.
         var kind = entry.EditKey!.Split(':')[0];
-        if (on)
+        if (on && entry.EditKey.EndsWith(":default"))
         {
             foreach (var other in Entries.ItemsSource!.OfType<MetadataEntry>()
-                         .Where(o => o.IsFlagEdit && o != entry && o.EditKey!.StartsWith(kind + ":") && o.IsChecked))
+                         .Where(o => o.IsFlagEdit && o != entry && o.EditKey!.StartsWith(kind + ":") && o.EditKey.EndsWith(":default")
+                                     && o.IsChecked))
                 Set(other, false);
         }
         Reload();

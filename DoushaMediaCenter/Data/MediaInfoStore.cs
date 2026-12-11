@@ -165,24 +165,33 @@ public sealed class MediaInfoStore(ResourceDatabase database)
     {
         var entries = new List<Playback.MetadataEntry>();
         Playback.MetadataGroup? group = null;  // rows added while set fold under its head row
+        var dropped = false;  // rows added while set belong to a track left out of the output
         void Header(string name) => entries.Add(new Playback.MetadataEntry(name, "", IsHeader: true));
         void Add(string name, string? value)
         {
             if (!string.IsNullOrWhiteSpace(value))
-                entries.Add(new Playback.MetadataEntry(name, value, Group: group));
+                entries.Add(new Playback.MetadataEntry(name, value, Group: group, IsDropped: dropped));
         }
         var edits = new MediaEditStore(database).Load(sha256);
         // probed null = the file has no such field (its name is then shown in grey italics, unless the user set it).
-        void Editable(string name, MediaField field, string? probed, bool flag = false, bool removable = false)
+        // check: for output settings (codec, bit rate…), what the transcode cannot do with the edited value.
+        void Editable(string name, MediaField field, string? probed, bool flag = false, bool removable = false,
+            Func<string, string?>? check = null)
         {
             if (field.Field == "language" && probed == "und")
                 probed = "";  // undetermined: shown as empty, but the field is there
             var original = string.IsNullOrWhiteSpace(probed) ? "" : probed.Trim();
             var edited = edits.TryGetValue(field, out var e) ? flag ? e == "1" ? "是" : "否" : e : null;
+            var changed = edited != null && edited != original;
             entries.Add(new Playback.MetadataEntry(name, edited ?? original, EditKey: field.ToString(), IsFlag: flag,
-                Original: edited != null && edited != original ? original : null, Removable: removable,
-                IsMissing: probed == null && !edits.ContainsKey(field), Group: group));
+                Original: changed ? original : null, Removable: removable,
+                IsMissing: probed == null && !edits.ContainsKey(field), Group: group,
+                Warning: changed && !dropped ? check?.Invoke(edited!) : null, IsDropped: dropped));
         }
+        // A flag's value: the user's edit ("1"/"0"), else the probed one.
+        bool Flag(MediaField field, bool probed) => edits.TryGetValue(field, out var f) ? f == "1" : probed;
+        static string YesNo(bool on) => on ? "是" : "否";
+        static string? Unchanged(string _) => OutputCheck.Unsupported;
         // The value a field shows: the user's edit, else the probed one ("und" counts as empty).
         string Effective(MediaField field, string? probed) =>
             (edits.TryGetValue(field, out var e) ? e : probed is "und" ? "" : probed?.Trim()) ?? "";
@@ -224,16 +233,22 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             Add("容器", Text(r, 1));
             Add("时长", r.IsDBNull(2) ? null : TimeSpan.FromMilliseconds(r.GetInt64(2)).ToString(@"h\:mm\:ss"));
 
+            // The picture's settings are what the output should be; each edit is checked against what transcoding can do.
             Header("视频");
-            Add("编码", string.Join(" ", new[] { Text(r, 3), Text(r, 4) }.Where(x => x != null)));
-            Add("分辨率", $"{Text(r, 6)}×{Text(r, 7)}");
-            if (!r.IsDBNull(8) && !r.IsDBNull(9) && r.GetInt64(9) > 0)
-                Add("帧率", $"{r.GetInt64(8) / (double)r.GetInt64(9):0.###} fps" + (Text(r, 10) == "1" ? "（可变）" : ""));
-            Add("像素格式", Text(r, 5));
-            Add("扫描", r.IsDBNull(11) ? "未检测" : r.GetInt64(11) != 0 ? "隔行" : "逐行");
-            Add("HDR", Text(r, 12) is "smpte2084" ? "HDR10 (PQ)" : Text(r, 12) is "arib-std-b67" ? "HLG" : null);
-            Add("码率", Kbps(r.IsDBNull(13) ? null : r.GetInt64(13)));
-            Add("旋转", r.IsDBNull(16) || r.GetInt64(16) == 0 ? null : $"{r.GetInt64(16)}°");
+            var (width, height) = (r.IsDBNull(6) ? 0 : r.GetInt32(6), r.IsDBNull(7) ? 0 : r.GetInt32(7));
+            long? videoBps = r.IsDBNull(13) ? null : r.GetInt64(13);
+            MediaField Video(string field) => new("video", 0, field);
+            Editable("编码", Video("codec"), Text(r, 3), check: OutputCheck.VideoCodec);
+            Editable("档次", Video("profile"), Text(r, 4), check: Unchanged);
+            Editable("分辨率", Video("resolution"), width > 0 ? $"{width}×{height}" : null, check: v => OutputCheck.Resolution(v, width, height));
+            Editable("帧率", Video("framerate"), !r.IsDBNull(8) && !r.IsDBNull(9) && r.GetInt64(9) > 0
+                ? $"{r.GetInt64(8) / (double)r.GetInt64(9):0.###} fps" + (Text(r, 10) == "1" ? "（可变）" : "") : null, check: Unchanged);
+            Editable("像素格式", Video("pixelformat"), Text(r, 5), check: Unchanged);
+            Editable("扫描", Video("scan"), r.IsDBNull(11) ? null : r.GetInt64(11) != 0 ? "隔行" : "逐行", check: OutputCheck.Scan);
+            Editable("HDR", Video("hdr"), Text(r, 12) is "smpte2084" ? "HDR10 (PQ)" : Text(r, 12) is "arib-std-b67" ? "HLG" : "SDR",
+                check: OutputCheck.Hdr);
+            Editable("码率", Video("bitrate"), videoBps is > 0 ? Kbps(videoBps) : null, check: v => OutputCheck.BitRate(v, videoBps));
+            Editable("旋转", Video("rotation"), $"{(r.IsDBNull(16) ? 0 : r.GetInt64(16))}°", check: Unchanged);
             Editable("语言", new MediaField("video", 0, "language"), Text(r, 15));
             tags.Remove("language");
             dataStreams = Text(r, 17);
@@ -256,17 +271,26 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 group = new Playback.MetadataGroup($"audio:{n}");
                 var label = new[] { Effective(language, Text(r, 5)), Effective(title, probedTitle) }.Where(v => v.Length > 0);
                 // An edited flag is stored as "1"/"0".
-                var isDefault = edits.TryGetValue(new MediaField("audio", n, "default"), out var d) ? d == "1" : r.GetInt64(6) != 0;
+                // A track the user switched off is left out of the output.
+                var keep = new MediaField("audio", n, "keep");
+                dropped = edits.GetValueOrDefault(keep) == "0";
+                var isDefault = Flag(new MediaField("audio", n, "default"), r.GetInt64(6) != 0);
                 entries.Add(new Playback.MetadataEntry($"音轨 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true,
-                    IsNotDefault: !isDefault));
-                Add("　编码", Text(r, 0));
-                Add("　声道", r.IsDBNull(1) ? $"{r.GetInt32(2)} 声道" : r.GetString(1));
-                Add("　采样率", r.IsDBNull(3) ? null : $"{r.GetInt64(3) / 1000.0:0.#} kHz");
-                Add("　码率", r.IsDBNull(4) ? null : Kbps(r.GetInt64(4)));
+                    IsNotDefault: !isDefault, KeepKey: keep.ToString(), IsDropped: dropped));
+                var channels = r.GetInt32(2);
+                long? audioBps = r.IsDBNull(4) ? null : r.GetInt64(4);
+                Editable("　编码", new MediaField("audio", n, "codec"), Text(r, 0), check: OutputCheck.AudioCodec);
+                Editable("　声道", new MediaField("audio", n, "channels"), r.IsDBNull(1) ? $"{channels} 声道" : r.GetString(1),
+                    check: v => OutputCheck.Channels(v, channels));
+                Editable("　采样率", new MediaField("audio", n, "samplerate"), r.IsDBNull(3) ? null : $"{r.GetInt64(3) / 1000.0:0.#} kHz",
+                    check: Unchanged);
+                Editable("　码率", new MediaField("audio", n, "bitrate"), audioBps is > 0 ? Kbps(audioBps) : null,
+                    check: v => OutputCheck.BitRate(v, audioBps));
                 Editable("　语言", language, Text(r, 5));
                 Editable("　标题", title, probedTitle);
-                Editable("　默认", new MediaField("audio", n, "default"), r.GetInt64(6) != 0 ? "是" : "否", flag: true);
+                Editable("　默认", new MediaField("audio", n, "default"), YesNo(r.GetInt64(6) != 0), flag: true);
                 group = null;
+                dropped = false;
                 n++;
             }
             if (n == 0)
@@ -290,14 +314,20 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 // Folds like an audio track: "语言 - 标题" on the head row, details under it.
                 group = new Playback.MetadataGroup($"subtitle:{n}");
                 var label = new[] { Effective(language, Text(r, 1)), Effective(title, probedTitle) }.Where(v => v.Length > 0);
+                var keep = new MediaField("subtitle", n, "keep");
+                dropped = edits.GetValueOrDefault(keep) == "0";
+                var isDefault = new MediaField("subtitle", n, "default");
+                var isForced = new MediaField("subtitle", n, "forced");
                 entries.Add(new Playback.MetadataEntry($"字幕 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true,
-                    IsNotDefault: r.GetInt64(2) == 0, IsForced: r.GetInt64(3) != 0));
+                    IsNotDefault: !Flag(isDefault, r.GetInt64(2) != 0), IsForced: Flag(isForced, r.GetInt64(3) != 0),
+                    KeepKey: keep.ToString(), IsDropped: dropped));
                 Add("　格式", r.GetString(0));
-                Add("　默认", r.GetInt64(2) != 0 ? "是" : "否");
-                Add("　强制", r.GetInt64(3) != 0 ? "是" : "否");
                 Editable("　语言", language, Text(r, 1));
                 Editable("　标题", title, probedTitle);
+                Editable("　默认", isDefault, YesNo(r.GetInt64(2) != 0), flag: true);
+                Editable("　强制", isForced, YesNo(r.GetInt64(3) != 0), flag: true);
                 group = null;
+                dropped = false;
                 n++;
             }
         }

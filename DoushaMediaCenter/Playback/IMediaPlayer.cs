@@ -53,7 +53,8 @@ public sealed record PlaybackState(
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
     bool Removable = false, bool CanClear = false, bool IsMissing = false, MetadataGroup? Group = null,
-    bool IsGroupHead = false, bool IsNotDefault = false, bool IsForced = false)
+    bool IsGroupHead = false, bool IsNotDefault = false, bool IsForced = false, string? Warning = null,
+    string? KeepKey = null, bool IsDropped = false)
 {
     public bool IsGroupChild => Group != null && !IsGroupHead;
     public bool IsEditable => EditKey != null;
@@ -65,7 +66,16 @@ public sealed record MetadataEntry(string Name, string Value, bool IsHeader = fa
     public bool IsChecked => Value == "是";
     public bool IsUnset => IsEditable && Value.Length == 0;
     public string DisplayValue => IsUnset ? "未设置" : Value;
-    public string? EditTip => IsEdited ? $"已修改，原值：{(Original!.Length == 0 ? "未设置" : Original)}" : null;
+    public string? EditTip => (Warning, IsEdited ? $"已修改，原值：{(Original!.Length == 0 ? "未设置" : Original)}" : null) switch
+    {
+        ({ } w, { } e) => w + "\n" + e,
+        var (w, e) => w ?? e,
+    };
+    public bool HasWarning => Warning != null;
+    public bool CanDrop => KeepKey != null;
+    public bool IsSelectableValue => IsReadOnlyValue && !IsGroupHead;
+    public bool IsPlainValue => IsReadOnlyValue && IsGroupHead;
+    public bool IsKept => !IsDropped;
 }
 
 /// <summary>A foldable set of metadata rows; folded unless the user opened it.</summary>

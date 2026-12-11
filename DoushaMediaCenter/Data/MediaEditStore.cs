@@ -2,7 +2,8 @@ namespace DoushaMediaCenter.Data;
 
 /// <summary>
 /// Which metadata field a user edit is for: Stream is "file", "video", "audio" or "subtitle"; TrackIndex is the
-/// ordinal among streams of that kind (0 for file/video); Field is "language", "title" or "default" for tracks, and
+/// ordinal among streams of that kind (0 for file/video); Field is "language", "title", "default", "forced" or "keep"
+/// ("0" = left out of the output) for tracks, an output setting (codec, resolution, bitrate…) for video and audio, and
 /// for the file any tag key (title, publisher… or one the user made up).
 /// </summary>
 public readonly record struct MediaField(string Stream, int TrackIndex, string Field)
