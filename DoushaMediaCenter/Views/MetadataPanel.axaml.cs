@@ -35,17 +35,16 @@ public partial class MetadataPanel : UserControl
             else if (e.Source is TextBox box)
                 Commit(box);
         });
+        // Anywhere on a group's head row, even over its selectable text.
+        Entries.AddHandler(PointerReleasedEvent, (_, e) =>
+        {
+            if (e.InitialPressMouseButton == MouseButton.Left && e.Source is Control
+                { DataContext: MetadataEntry { IsGroupHead: true, Group: { } group } })
+                ToggleGroup(group);
+        }, RoutingStrategies.Bubble, handledEventsToo: true);
         Entries.AddHandler(Button.ClickEvent, (_, e) =>
         {
-            if (e.Source is Button { Name: "ExpandButton", DataContext: MetadataEntry { Group: { } group } })
-            {
-                group.IsExpanded = !group.IsExpanded;
-                if (group.IsExpanded)
-                    _expanded.Add(group.Key);
-                else
-                    _expanded.Remove(group.Key);
-            }
-            else if (e.Source is Button { Name: "AddButton" })
+            if (e.Source is Button { Name: "AddButton" })
                 StartAdding();
             else if (e.Source is Button { Name: "ClearButton" })
                 ClearTags();
@@ -145,6 +144,16 @@ public partial class MetadataPanel : UserControl
             _save(row.EditKey!, (row.Original ?? row.Value).Length > 0 ? "" : null);
         _adding = false;
         Reload();
+    }
+
+    /// <summary>Opens or closes a group; it stays so while this video is shown.</summary>
+    internal void ToggleGroup(MetadataGroup group)
+    {
+        group.IsExpanded = !group.IsExpanded;
+        if (group.IsExpanded)
+            _expanded.Add(group.Key);
+        else
+            _expanded.Remove(group.Key);
     }
 
     /// <summary>Shows an empty row at the end with the cursor in its name box.</summary>
