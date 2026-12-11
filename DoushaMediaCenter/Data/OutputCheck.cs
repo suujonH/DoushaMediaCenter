@@ -43,8 +43,16 @@ public static partial class OutputCheck
         return sourceBps is > 0 and var s && kbps * 1000 > s ? $"不会超过原码率 {s / 1000} kb/s" : null;
     }
 
+    /// <summary>The worker encodes AAC, Opus or FLAC.</summary>
     public static string? AudioCodec(string value) =>
-        value.Trim().Equals("aac", StringComparison.OrdinalIgnoreCase) ? null : "目前音频只能输出 AAC";
+        value.Trim().ToLowerInvariant() is "aac" or "opus" or "flac" ? null : "音频只能输出 AAC、Opus 或 FLAC";
+
+    /// <summary>The worker always resamples audio to 48 kHz.</summary>
+    public static string? SampleRate(string value) =>
+        SampleRatePattern().Match(value) is { Success: true } m
+        && double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) * (m.Groups[2].Value.Length > 0 ? 1000 : 1) is 48 or 48000
+            ? null
+            : "输出固定为 48 kHz";
 
     /// <summary>Channels as a count ("2", "6 声道") or a layout ("stereo", "5.1"); never more than the source.</summary>
     public static string? Channels(string value, int sourceChannels)
@@ -55,6 +63,13 @@ public static partial class OutputCheck
     }
 
     public const string Unsupported = "目前不能修改，输出保持原值";
+
+    /// <summary>HLS marks only subtitles as forced (EXT-X-MEDIA FORCED); an audio track's flag is lost.</summary>
+    public static string? AudioForced(string value) => value == "是" ? "HLS 输出不支持音轨的强制标记，会被忽略" : null;
+
+    /// <summary>Text subtitles become WebVTT and PGS is kept; other picture formats cannot be output.</summary>
+    public static string? SubtitleFormat(string format) =>
+        Transcode.TranscodePlanner.CanOutputSubtitle(format) ? null : $"{format} 字幕目前无法输出，会被跳过";
 
     public static double? ParseKbps(string value)
     {
@@ -81,6 +96,9 @@ public static partial class OutputCheck
 
     [GeneratedRegex(@"^\s*(\d+(?:\.\d+)?)\s*([kKmM]?)(?:b(?:ps|/s|it/s)?)?\s*$")]
     private static partial Regex BitRatePattern();
+
+    [GeneratedRegex(@"^\s*(\d+(?:\.\d+)?)\s*(k?)(?:hz)?\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex SampleRatePattern();
 
     [GeneratedRegex(@"^(\d)\.(\d)")]
     private static partial Regex LayoutPattern();

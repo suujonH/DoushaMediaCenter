@@ -57,11 +57,11 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         {
             Run(connection,
                 "INSERT INTO AudioInfo (Sha256, TrackIndex, Codec, Profile, SampleRate, Channels, ChannelLayout, BitRate, " +
-                "Duration, IsDefault, Language, Tags) VALUES ($sha256, $track, $codec, $profile, $rate, $channels, $layout, " +
-                "$bitrate, $duration, $default, $lang, $tags)",
+                "Duration, IsDefault, IsForced, Language, Tags) VALUES ($sha256, $track, $codec, $profile, $rate, $channels, $layout, " +
+                "$bitrate, $duration, $default, $forced, $lang, $tags)",
                 ("$sha256", sha256), ("$track", a.TrackIndex), ("$codec", a.Codec), ("$profile", a.Profile),
                 ("$rate", a.SampleRate), ("$channels", a.Channels), ("$layout", a.ChannelLayout), ("$bitrate", a.BitRate),
-                ("$duration", a.Duration), ("$default", a.IsDefault ? 1 : 0), ("$lang", a.Language), ("$tags", Json(a.Tags)));
+                ("$duration", a.Duration), ("$default", a.IsDefault ? 1 : 0), ("$forced", a.IsForced ? 1 : 0), ("$lang", a.Language), ("$tags", Json(a.Tags)));
         }
 
         foreach (var st in result.Subtitles ?? [])
@@ -167,16 +167,17 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         Playback.MetadataGroup? group = null;  // rows added while set fold under its head row
         var dropped = false;  // rows added while set belong to a track left out of the output
         void Header(string name) => entries.Add(new Playback.MetadataEntry(name, "", IsHeader: true));
-        void Add(string name, string? value)
+        void Add(string name, string? value, string? warning = null)
         {
             if (!string.IsNullOrWhiteSpace(value))
-                entries.Add(new Playback.MetadataEntry(name, value, Group: group, IsDropped: dropped));
+                entries.Add(new Playback.MetadataEntry(name, value, Group: group, IsDropped: dropped, Warning: dropped ? null : warning));
         }
         var edits = new MediaEditStore(database).Load(sha256);
         // probed null = the file has no such field (its name is then shown in grey italics, unless the user set it).
         // check: for output settings (codec, bit rate…), what the transcode cannot do with the edited value.
+        // checkAlways: check the value even when it is the probed one (the source itself has what the output cannot keep).
         void Editable(string name, MediaField field, string? probed, bool flag = false, bool removable = false,
-            Func<string, string?>? check = null)
+            Func<string, string?>? check = null, bool checkAlways = false)
         {
             if (field.Field == "language" && probed == "und")
                 probed = "";  // undetermined: shown as empty, but the field is there
@@ -186,7 +187,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             entries.Add(new Playback.MetadataEntry(name, edited ?? original, EditKey: field.ToString(), IsFlag: flag,
                 Original: changed ? original : null, Removable: removable,
                 IsMissing: probed == null && !edits.ContainsKey(field), Group: group,
-                Warning: changed && !dropped ? check?.Invoke(edited!) : null, IsDropped: dropped));
+                Warning: (changed || checkAlways) && !dropped ? check?.Invoke(edited ?? original) : null, IsDropped: dropped));
         }
         // A flag's value: the user's edit ("1"/"0"), else the probed one.
         bool Flag(MediaField field, bool probed) => edits.TryGetValue(field, out var f) ? f == "1" : probed;
@@ -257,7 +258,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         Header("音频");
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT Codec, ChannelLayout, Channels, SampleRate, BitRate, Language, IsDefault, Tags FROM AudioInfo " +
+            command.CommandText = "SELECT Codec, ChannelLayout, Channels, SampleRate, BitRate, Language, IsDefault, Tags, IsForced FROM AudioInfo " +
                                   "WHERE Sha256 = $sha256 ORDER BY TrackIndex";
             command.Parameters.AddWithValue("$sha256", sha256);
             using var r = command.ExecuteReader();
@@ -275,20 +276,25 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 var keep = new MediaField("audio", n, "keep");
                 dropped = edits.GetValueOrDefault(keep) == "0";
                 var isDefault = Flag(new MediaField("audio", n, "default"), r.GetInt64(6) != 0);
+                // IsForced is NULL for files analyzed before the column existed: the field shows as missing.
+                var forced = new MediaField("audio", n, "forced");
+                bool? probedForced = r.IsDBNull(8) ? null : r.GetInt64(8) != 0;
                 entries.Add(new Playback.MetadataEntry($"音轨 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true,
-                    IsNotDefault: !isDefault, KeepKey: keep.ToString(), IsDropped: dropped));
+                    IsNotDefault: !isDefault, IsForced: Flag(forced, probedForced == true), KeepKey: keep.ToString(), IsDropped: dropped));
                 var channels = r.GetInt32(2);
                 long? audioBps = r.IsDBNull(4) ? null : r.GetInt64(4);
                 Editable("　编码", new MediaField("audio", n, "codec"), Text(r, 0), check: OutputCheck.AudioCodec);
                 Editable("　声道", new MediaField("audio", n, "channels"), r.IsDBNull(1) ? $"{channels} 声道" : r.GetString(1),
                     check: v => OutputCheck.Channels(v, channels));
                 Editable("　采样率", new MediaField("audio", n, "samplerate"), r.IsDBNull(3) ? null : $"{r.GetInt64(3) / 1000.0:0.#} kHz",
-                    check: Unchanged);
+                    check: OutputCheck.SampleRate, checkAlways: true);
                 Editable("　码率", new MediaField("audio", n, "bitrate"), audioBps is > 0 ? Kbps(audioBps) : null,
                     check: v => OutputCheck.BitRate(v, audioBps));
                 Editable("　语言", language, Text(r, 5));
                 Editable("　标题", title, probedTitle);
                 Editable("　默认", new MediaField("audio", n, "default"), YesNo(r.GetInt64(6) != 0), flag: true);
+                Editable("　强制", forced, probedForced is { } pf ? YesNo(pf) : null, flag: true, check: OutputCheck.AudioForced,
+                    checkAlways: true);
                 group = null;
                 dropped = false;
                 n++;
@@ -320,7 +326,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 entries.Add(new Playback.MetadataEntry($"字幕 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true,
                     IsNotDefault: !Flag(isDefault, r.GetInt64(2) != 0), IsForced: Flag(isForced, r.GetInt64(3) != 0),
                     KeepKey: keep.ToString(), IsDropped: dropped));
-                Add("　格式", r.GetString(0));
+                Add("　格式", r.GetString(0), OutputCheck.SubtitleFormat(r.GetString(0)));
                 Editable("　语言", language, Text(r, 1));
                 Editable("　标题", title, probedTitle);
                 Editable("　默认", isDefault, YesNo(r.GetInt64(2) != 0), flag: true);

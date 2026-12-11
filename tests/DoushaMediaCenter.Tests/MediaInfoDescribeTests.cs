@@ -182,6 +182,30 @@ public class MediaInfoDescribeTests
     }
 
     [Fact]
+    public void WarnsAboutWhatTheOutputCannotKeep()
+    {
+        using var db = new TestDatabase();
+        var sha = db.AddVideo();
+        db.Execute("INSERT INTO SubtitleInfo (Sha256, TrackIndex, Format, IsDefault, IsForced, IsHearingImpaired) " +
+                   "VALUES ($sha, 0, 'VobSub', 0, 0, 0), ($sha, 1, 'SRT', 0, 0, 0)", ("$sha", sha));
+        var store = new MediaInfoStore(db.Database);
+        var formats = store.Describe(sha).Where(e => e.Name == "　格式").ToList();
+        Assert.NotNull(formats[0].Warning);  // a picture format the transcode skips
+        Assert.Null(formats[1].Warning);
+
+        var forced = store.Describe(sha).Single(e => e.EditKey == "audio:0:forced");
+        Assert.True(forced.IsMissing);  // analyzed before IsForced was recorded
+        new MediaEditStore(db.Database).Set(sha, new MediaField("audio", 0, "forced"), "1");
+        rowsForced();
+        void rowsForced()
+        {
+            var rows = store.Describe(sha);
+            Assert.NotNull(rows.Single(e => e.EditKey == "audio:0:forced").Warning);  // HLS has no forced audio
+            Assert.True(rows.Single(e => e.Name == "音轨 1").IsForced);
+        }
+    }
+
+    [Fact]
     public void UnknownFileHasNoRows()
     {
         using var db = new TestDatabase();

@@ -85,7 +85,7 @@
                                            Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                                 <SelectableTextBlock Grid.Column="1" Text="{Binding DisplayValue}" TextWrapping="Wrap"
                                                      IsVisible="{Binding IsSelectableValue}" Classes.dropped="{Binding IsDropped}"
-                                                     Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                                                     Classes="readonly" Classes.warn="{Binding HasWarning}" ToolTip.Tip="{Binding Warning}" />
                                 <!-- Edited in place: looks like text until hovered or focused. -->
                                 <!-- An output setting the transcode cannot honour is orange; the tooltip says why. -->
                                 <TextBox Grid.Column="1" Classes="inline" Classes.edited="{Binding IsEdited}"
@@ -93,6 +93,7 @@
                                          IsVisible="{Binding IsTextEdit}" Text="{Binding Value, Mode=OneWay}"
                                          ToolTip.Tip="{Binding EditTip}" />
                                 <CheckBox Grid.Column="1" Classes.edited="{Binding IsEdited}" Padding="4,0" MinHeight="0"
+                                          Classes.warn="{Binding HasWarning}"
                                           IsVisible="{Binding IsFlagEdit}" IsChecked="{Binding IsChecked, Mode=OneWay}"
                                           Content="{Binding Value}" ToolTip.Tip="{Binding EditTip}" />
                             </Grid>
@@ -136,6 +137,15 @@
                 <!-- A track left out of the output, and its rows, fade. -->
                 <Style Selector=":is(Control).dropped">
                     <Setter Property="Opacity" Value="0.4" />
+                </Style>
+                <Style Selector="SelectableTextBlock.readonly">
+                    <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                </Style>
+                <Style Selector="SelectableTextBlock.readonly.warn">
+                    <Setter Property="Foreground" Value="#D97706" />
+                </Style>
+                <Style Selector="CheckBox.warn">
+                    <Setter Property="Foreground" Value="#D97706" />
                 </Style>
                 <Style Selector="TextBox.warn">
                     <Setter Property="Foreground" Value="#D97706" />

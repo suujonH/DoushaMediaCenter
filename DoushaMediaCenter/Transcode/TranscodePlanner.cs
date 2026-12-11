@@ -119,6 +119,9 @@ public static class TranscodePlanner
         return kbps;
     }
 
+    /// <summary>Whether a subtitle of this format makes it into the output.</summary>
+    public static bool CanOutputSubtitle(string format) => SubtitleFormat(format) != null;
+
     private static string? SubtitleFormat(string format) =>
         TextSubtitles.Contains(format) ? "webvtt" : string.Equals(format, "PGS", StringComparison.OrdinalIgnoreCase) ? "pgs" : null;
 }

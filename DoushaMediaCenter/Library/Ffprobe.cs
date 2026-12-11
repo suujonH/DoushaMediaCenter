@@ -20,7 +20,8 @@ public sealed record VideoStreamInfo(
 /// <param name="TrackIndex">0-based among the file's audio streams (ffmpeg's a:N).</param>
 public sealed record AudioStreamInfo(
     int StreamIndex, int TrackIndex, string? Codec, string? Profile, int? SampleRate, int? Channels,
-    string? ChannelLayout, long? BitRate, bool IsDefault, string? Language, IReadOnlyDictionary<string, string>? Tags, long? Duration = null);
+    string? ChannelLayout, long? BitRate, bool IsDefault, string? Language, IReadOnlyDictionary<string, string>? Tags, long? Duration = null,
+    bool IsForced = false);
 
 /// <param name="TrackIndex">0-based among the file's subtitle streams (ffmpeg's s:N).</param>
 /// <param name="Format">Subtitle format name (SRT, ASS, PGS…).</param>
@@ -197,7 +198,8 @@ public static class Ffprobe
                     break;
                 case "audio":
                     ((List<AudioStreamInfo>)audio).Add(new AudioStreamInfo(index, audio.Count, Str(s, "codec_name"), Str(s, "profile"),
-                        Int(s, "sample_rate"), Int(s, "channels"), Str(s, "channel_layout"), bitRate, isDefault, language, streamTags));
+                        Int(s, "sample_rate"), Int(s, "channels"), Str(s, "channel_layout"), bitRate, isDefault, language, streamTags,
+                        IsForced: Flag(s, "forced")));
                     break;
             }
         }

@@ -46,9 +46,13 @@ public class OutputCheckTests
     }
 
     [Fact]
-    public void AudioOnlyAac()
+    public void AudioWhatTheWorkerEncodes()
     {
         Assert.Null(OutputCheck.AudioCodec("AAC"));
-        Assert.NotNull(OutputCheck.AudioCodec("opus"));
+        Assert.Null(OutputCheck.AudioCodec("opus"));
+        Assert.NotNull(OutputCheck.AudioCodec("eac3"));
+        Assert.Null(OutputCheck.SampleRate("48 kHz"));
+        Assert.Null(OutputCheck.SampleRate("48000"));
+        Assert.NotNull(OutputCheck.SampleRate("44.1 kHz"));
     }
 }
