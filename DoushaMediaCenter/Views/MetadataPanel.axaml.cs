@@ -150,10 +150,19 @@ public partial class MetadataPanel : UserControl
     internal void ToggleGroup(MetadataGroup group)
     {
         group.IsExpanded = !group.IsExpanded;
-        if (group.IsExpanded)
-            _expanded.Add(group.Key);
-        else
+        if (!group.IsExpanded)
+        {
             _expanded.Remove(group.Key);
+            return;
+        }
+        _expanded.Add(group.Key);
+        // Once the rows have grown (0.3 s), scroll just enough to show the group's last row, if it is below view.
+        var last = (Entries.ItemsSource as IEnumerable<MetadataEntry>)?.LastOrDefault(r => r.Group == group);
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (group.IsExpanded && last != null && Entries.ContainerFromItem(last) is { } row)
+                row.BringIntoView();
+        }, TimeSpan.FromMilliseconds(320));
     }
 
     /// <summary>Shows an empty row at the end with the cursor in its name box.</summary>
