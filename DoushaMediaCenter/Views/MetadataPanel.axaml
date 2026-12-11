@@ -179,7 +179,7 @@
                     <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                 </Style>
                 <!-- While the user types into a missing field, its name looks normal; left empty, it goes back. -->
-                <Style Selector="Border:focus-within TextBlock.missing">
+                <Style Selector="Border.row:focus-within TextBlock.missing">
                     <Setter Property="FontStyle" Value="Normal" />
                     <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseHighBrush}" />
                 </Style>
