@@ -38,12 +38,14 @@ public partial class TranscodePanel : UserControl
         InitializeComponent();
         _service = service;
         Jobs.ItemsSource = _rows;
+        // Click selects one job; Ctrl adds or removes one, Shift a range. The player and metadata show the job
+        // picked last; when that one is deselected, another selected job (or none).
         Jobs.SelectionChanged += (_, e) =>
         {
             if (e.AddedItems.OfType<JobRow>().LastOrDefault() is { } added)
-                JobSelected?.Invoke(added.Record);
-            else if (Jobs.SelectedItems?.Count is null or 0)
-                JobSelected?.Invoke(null);
+                Show(added);
+            else if (_shown == null || e.RemovedItems.Contains(_shown))
+                Show(SelectedRows().LastOrDefault());
         };
 
         _refresh.Tick += (_, _) =>
@@ -209,6 +211,14 @@ public partial class TranscodePanel : UserControl
         RemoveItem.IsEnabled = SelectedRows().Any(r => r.Record.IsFinished);
         CopyErrorItem.IsEnabled = SelectedRows().Any(r => r.Error != null);
         LibraryItem.IsEnabled = SelectedRows().Count > 0;
+    }
+
+    private JobRow? _shown;
+
+    private void Show(JobRow? row)
+    {
+        _shown = row;
+        JobSelected?.Invoke(row?.Record);
     }
 
     private List<JobRow> SelectedRows() => Jobs.SelectedItems?.OfType<JobRow>().ToList() ?? [];

@@ -24,7 +24,7 @@
         <Panel>
             <TextBlock x:Name="EmptyText" Text="把视频文件拖到这里，或点“加入转码…”" HorizontalAlignment="Center"
                        VerticalAlignment="Center" Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-            <ListBox x:Name="Jobs" SelectionMode="Multiple,Toggle" Background="Transparent">
+            <ListBox x:Name="Jobs" SelectionMode="Multiple" Background="Transparent">
                 <ListBox.ContextMenu>
                     <ContextMenu x:Name="JobMenu">
                         <MenuItem x:Name="ConfirmItem" Header="确认编码" />
