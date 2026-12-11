@@ -142,6 +142,20 @@ public class MediaInfoDescribeTests
     }
 
     [Fact]
+    public void SubtitleTracksFoldLikeAudio()
+    {
+        using var db = new TestDatabase();
+        var sha = db.AddVideo();
+        db.Execute("INSERT INTO SubtitleInfo (Sha256, TrackIndex, Format, IsDefault, IsForced, IsHearingImpaired, Language, Tags) " +
+                   "VALUES ($sha, 0, 'subrip', 1, 0, 0, 'chi', '{\"title\":\"简体\"}')", ("$sha", sha));
+        var rows = new MediaInfoStore(db.Database).Describe(sha);
+        var head = rows.Single(e => e.Name == "字幕 1");
+        Assert.Equal(("chi - 简体", true), (head.Value, head.IsGroupHead));
+        var details = rows.Where(e => e.Group == head.Group && !e.IsGroupHead).Select(e => (e.Name, e.Value)).ToList();
+        Assert.Equal([("　格式", "subrip"), ("　默认", "是"), ("　强制", "否"), ("　语言", "chi"), ("　标题", "简体")], details);
+    }
+
+    [Fact]
     public void UnknownFileHasNoRows()
     {
         using var db = new TestDatabase();

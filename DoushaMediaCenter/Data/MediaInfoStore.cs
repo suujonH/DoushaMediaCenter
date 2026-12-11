@@ -281,10 +281,19 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             var n = 0;
             while (r.Read())
             {
-                var flags = (r.GetInt64(2) != 0 ? " · 默认" : "") + (r.GetInt64(3) != 0 ? " · 强制" : "");
-                Add($"字幕 {n + 1}", r.GetString(0) + flags);
-                Editable("　语言", new MediaField("subtitle", n, "language"), Text(r, 1));
-                Editable("　标题", new MediaField("subtitle", n, "title"), ParseTags(Text(r, 4)).GetValueOrDefault("title"));
+                var language = new MediaField("subtitle", n, "language");
+                var title = new MediaField("subtitle", n, "title");
+                var probedTitle = ParseTags(Text(r, 4)).GetValueOrDefault("title");
+                // Folds like an audio track: "语言 - 标题" on the head row, details under it.
+                group = new Playback.MetadataGroup($"subtitle:{n}");
+                var label = new[] { Effective(language, Text(r, 1)), Effective(title, probedTitle) }.Where(v => v.Length > 0);
+                entries.Add(new Playback.MetadataEntry($"字幕 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true));
+                Add("　格式", r.GetString(0));
+                Add("　默认", r.GetInt64(2) != 0 ? "是" : "否");
+                Add("　强制", r.GetInt64(3) != 0 ? "是" : "否");
+                Editable("　语言", language, Text(r, 1));
+                Editable("　标题", title, probedTitle);
+                group = null;
                 n++;
             }
         }
