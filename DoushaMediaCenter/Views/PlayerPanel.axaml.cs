@@ -17,6 +17,8 @@ public partial class PlayerPanel : UserControl
 
     private readonly MpvPlayer _player;
     private bool _updatingSlider;
+    // True while the user holds the slider: the player's position must not move the thumb under the pointer.
+    private bool _scrubbing;
 
     public PlayerPanel() : this(null!)
     {
@@ -41,6 +43,9 @@ public partial class PlayerPanel : UserControl
 
         PlayPauseButton.Click += (_, _) => PlayOrToggle();
         PositionSlider.ValueChanged += OnSliderValueChanged;
+        PositionSlider.AddHandler(PointerPressedEvent, (_, _) => _scrubbing = true, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        PositionSlider.AddHandler(PointerReleasedEvent, (_, _) => EndScrub(), Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        PositionSlider.AddHandler(PointerCaptureLostEvent, (_, _) => EndScrub(), handledEventsToo: true);
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -93,10 +98,22 @@ public partial class PlayerPanel : UserControl
         TitleChanged?.Invoke(_cue != null && (_loadedKey == _cue.Key || !state.IsLoaded) ? _cue.Title
             : state.IsLoaded && state.Path != null ? Path.GetFileName(state.Path) : null);
 
+        if (_scrubbing)
+            return;
         _updatingSlider = true;
         PositionSlider.Maximum = Math.Max(state.Duration.TotalSeconds, 1);
         PositionSlider.Value = state.Position.TotalSeconds;
         _updatingSlider = false;
+    }
+
+    /// <summary>Pointer let go: land exactly where the thumb is, then follow the player again.</summary>
+    private void EndScrub()
+    {
+        if (!_scrubbing)
+            return;
+        _scrubbing = false;
+        if (PositionSlider.IsEnabled)
+            _player.Seek(TimeSpan.FromSeconds(PositionSlider.Value));
     }
 
     private const string DefaultHint = "拖入视频";
