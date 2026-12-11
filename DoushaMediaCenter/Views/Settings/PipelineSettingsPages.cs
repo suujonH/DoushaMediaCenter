@@ -16,6 +16,8 @@ public sealed class StorageSettingsView : UserControl
         form.Folder("归档目录", () => storage.ArchiveRoot, v => storage.ArchiveRoot = v, @"\\nas\MediaArchive");
         form.Note("原始文件永久保存在这里，按 <SHA-256 前两位>/<SHA-256>.<扩展名> 存放。");
         AddTest(form, "测试归档目录", () => Task.Run(() => TestFolder(storage.ArchiveRoot)));
+        form.Toggle("归档后删除原片", () => storage.DeleteOriginalAfterArchive, v => storage.DeleteOriginalAfterArchive = v);
+        form.Note("开启后，确认编码时 NAS 副本经 SHA-256 校验无误，才删除拖入的原文件（相当于移动到 NAS）。之后播放读取 NAS 副本。");
 
         AddBucket(form, "S3 分发桶", "待转码的源文件（source/<SHA-256>），转码结束后自动删除。", storage.Distribution);
         AddBucket(form, "S3 媒体桶", "转码产物（media/<SHA-256>/），由 Worker 上传，播放端读取。", storage.Media);

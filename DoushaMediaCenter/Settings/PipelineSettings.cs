@@ -61,6 +61,12 @@ public sealed class StorageSettings
     /// </summary>
     public string? WorkingDirectory { get; set; }
 
+    /// <summary>
+    /// Also delete the user's original once its archive copy is verified (SHA-256), making 确认编码 a move to the NAS.
+    /// Off by default.
+    /// </summary>
+    public bool DeleteOriginalAfterArchive { get; set; }
+
     /// <summary>S3 distribution bucket: sources waiting for transcoding (source/&lt;sha256&gt;).</summary>
     public S3Location Distribution { get; set; } = new();
 
