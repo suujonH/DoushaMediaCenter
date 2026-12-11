@@ -10,18 +10,19 @@ public partial class SettingsWindow : ChromeWindow
         InitializeComponent();
 
         var pages = SettingsPages.Create();
-        CategoryPicker.ItemsSource = pages;
-        CategoryPicker.PropertyChanged += (_, e) =>
+        Categories.ItemsSource = pages;
+        Categories.SelectionChanged += (_, _) =>
         {
-            if (e.Property == TreeComboBox.SelectedItemProperty)
-                PageHost.Content = (CategoryPicker.SelectedItem as SettingsPage)?.Content;
+            // A grouping node without a page of its own keeps the current page.
+            if (Categories.SelectedItem is SettingsPage { Content: { } content })
+                PageHost.Content = content;
         };
-        CategoryPicker.SelectedItem = pages.FirstOrDefault();
+        Categories.SelectedItem = pages.FirstOrDefault();
     }
 
     public void SelectPage(string title)
     {
-        if (CategoryPicker.ItemsSource?.OfType<SettingsPage>().FirstOrDefault(p => p.Title == title) is { } page)
-            CategoryPicker.SelectedItem = page;
+        if (Categories.ItemsSource?.OfType<SettingsPage>().FirstOrDefault(p => p.Title == title) is { } page)
+            Categories.SelectedItem = page;
     }
 }

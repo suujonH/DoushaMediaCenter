@@ -4,19 +4,21 @@
                        xmlns:settings="using:DoushaMediaCenter.Settings"
                        x:Class="DoushaMediaCenter.Views.SettingsWindow"
                        Title="设置"
-                       Width="720" Height="480" MinWidth="420" MinHeight="300"
+                       Width="860" Height="540" MinWidth="560" MinHeight="320"
                        CanMinimize="False"
                        WindowStartupLocation="CenterOwner">
-    <DockPanel Margin="20,16">
-        <controls:TreeComboBox x:Name="CategoryPicker" DockPanel.Dock="Top" Margin="0,0,0,16">
-            <controls:TreeComboBox.ItemTemplate>
+    <!-- Categories on the left, the chosen page on the right. -->
+    <Grid ColumnDefinitions="180,*">
+        <Border Background="{DynamicResource SystemControlBackgroundBaseLowBrush}" Opacity="0.6" />
+        <TreeView x:Name="Categories" Margin="8,12" Background="Transparent">
+            <TreeView.ItemTemplate>
                 <TreeDataTemplate DataType="settings:SettingsPage" ItemsSource="{Binding Children}">
                     <TextBlock Text="{Binding Title}" />
                 </TreeDataTemplate>
-            </controls:TreeComboBox.ItemTemplate>
-        </controls:TreeComboBox>
-        <ScrollViewer>
-            <ContentControl x:Name="PageHost" />
+            </TreeView.ItemTemplate>
+        </TreeView>
+        <ScrollViewer Grid.Column="1">
+            <ContentControl x:Name="PageHost" Margin="20,16" />
         </ScrollViewer>
-    </DockPanel>
+    </Grid>
 </controls:ChromeWindow>
