@@ -101,9 +101,13 @@ public partial class PlayerPanel : UserControl
         Poster.IsVisible = !state.IsLoaded && Poster.Source != null;
         ErrorText.IsVisible = !state.IsLoaded && _cueError;
         TransportBar.IsEnabled = state.IsLoaded || _cue != null;
-        PositionSlider.IsEnabled = state.IsLoaded;
+        // Before a cued video is opened, the bar uses its recorded length; dragging opens it there, paused.
+        var cued = !state.IsLoaded && _cue is { Duration: not null };
+        var duration = cued ? _cue!.Duration!.Value : state.Duration;
+        var position = cued ? _cueSeek ?? TimeSpan.Zero : state.Position;
+        PositionSlider.IsEnabled = state.IsLoaded || cued;
         PlayPauseIcon.Data = !state.IsLoaded || state.IsPaused ? PlayGeometry : PauseGeometry;
-        TimeText.Text = $"{Format(state.Position, state.Duration)} / {Format(state.Duration, state.Duration)}";
+        TimeText.Text = $"{Format(position, duration)} / {Format(duration, duration)}";
         // A cued job keeps its own name even when its NAS copy (named by hash) is what plays.
         TitleChanged?.Invoke(_cue != null && (_loadedKey == _cue.Key || !state.IsLoaded) ? _cue.Title
             : state.IsLoaded && state.Path != null ? Path.GetFileName(state.Path) : null);
@@ -113,20 +117,21 @@ public partial class PlayerPanel : UserControl
         if (_scrubbing)
             return;
         _updatingSlider = true;
-        PositionSlider.Maximum = Math.Max(state.Duration.TotalSeconds, 1);
-        PositionSlider.Value = state.Position.TotalSeconds;
+        PositionSlider.Maximum = Math.Max(duration.TotalSeconds, 1);
+        PositionSlider.Value = position.TotalSeconds;
         _updatingSlider = false;
     }
 
     private string? HoverText(double x)
     {
         var state = _player.State;
-        if (!state.IsLoaded || state.Duration <= TimeSpan.Zero)
+        var duration = state.IsLoaded ? state.Duration : _cue?.Duration ?? TimeSpan.Zero;
+        if (duration <= TimeSpan.Zero)
             return null;
         var inset = ChapterTicks.Inset;
         var fraction = Math.Clamp((x - inset) / Math.Max(1, PositionSlider.Bounds.Width - 2 * inset), 0, 1);
-        var time = state.Duration * fraction;
-        var text = Format(time, state.Duration);
+        var time = duration * fraction;
+        var text = Format(time, duration);
         var index = -1;
         for (var i = 0; i < state.Chapters.Count && state.Chapters[i].Start <= time; i++)
             index = i;
@@ -180,20 +185,25 @@ public partial class PlayerPanel : UserControl
             _player.Seek(TimeSpan.FromSeconds(PositionSlider.Value));
     }
 
-    private sealed record Cue(string Key, string Title, Func<string?> Locate);
+    private sealed record Cue(string Key, string Title, Func<string?> Locate, TimeSpan? Duration);
+
+    // Where the bar was dragged to while the cued video is still opening.
+    private TimeSpan? _cueSeek;
 
     private Cue? _cue;
     private string? _loadedKey;
 
     /// <summary>
     /// Prepares a video without reading it: the file is only located (and opened) when play is pressed.
-    /// Re-cueing what is already loaded keeps it playing.
+    /// Re-cueing what is already loaded keeps it playing. <paramref name="duration"/> (recorded) lets the bar be dragged
+    /// before the file is opened.
     /// </summary>
-    public void CueVideo(string key, string title, Func<string?> locate, Task<string?> poster)
+    public void CueVideo(string key, string title, Func<string?> locate, Task<string?> poster, TimeSpan? duration = null)
     {
         if (key == _loadedKey && _player.State.IsLoaded)
             return;
-        var cue = _cue = new Cue(key, title, locate);
+        var cue = _cue = new Cue(key, title, locate, duration is { Ticks: > 0 } ? duration : null);
+        _cueSeek = null;
         _cueError = false;
         SetPoster(null);
         poster.ContinueWith(t => Dispatcher.UIThread.Post(() =>
@@ -305,8 +315,21 @@ public partial class PlayerPanel : UserControl
     private void OnSliderValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
         // While dragging, show the nearest keyframe as soon as possible; letting go lands exactly (EndScrub).
-        if (!_updatingSlider)
-            _player.Seek(TimeSpan.FromSeconds(e.NewValue), exact: !_scrubbing);
+        if (_updatingSlider)
+            return;
+        var to = TimeSpan.FromSeconds(e.NewValue);
+        if (!_player.State.IsLoaded && _cue != null)
+        {
+            // Not opened yet: open it paused (once) and land there when it has loaded.
+            _cueSeek = to;
+            if (_loadedKey != _cue.Key)
+                ShowAt(to);
+            else
+                _player.Seek(to);
+            Apply(_player.State);
+            return;
+        }
+        _player.Seek(to, exact: !_scrubbing);
     }
 
     private void OnVideoAreaPressed(object? sender, PointerPressedEventArgs e)

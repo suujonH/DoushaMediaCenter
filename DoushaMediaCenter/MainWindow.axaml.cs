@@ -204,7 +204,7 @@ public partial class MainWindow : ChromeWindow
             .Select(j => (j.Sha256, (Func<IReadOnlyList<Playback.MetadataEntry>>)(() => App.Current.Transcode.DescribeFile(j.Sha256, j.FileName)),
                 (Func<Task>)(() => DeleteTagsAsync(j)))));
         _playerPanel.CueVideo(job.Sha256, job.FileName, () => App.Current.Transcode.LocateSource(job),
-            App.Current.Transcode.PreviewFrameAsync(job));
+            App.Current.Transcode.PreviewFrameAsync(job), App.Current.Transcode.RecordedDuration(job.Sha256));
     }
 
     /// <summary>删除属性和个人信息: shows what goes, then rewrites the file (archive and local copy) with a progress bar.</summary>

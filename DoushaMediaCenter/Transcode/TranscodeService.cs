@@ -95,6 +95,10 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
             .FirstOrDefault(p => p != null && File.Exists(p));
     }
 
+    /// <summary>The video's length as probed when it was added; null if unknown.</summary>
+    public TimeSpan? RecordedDuration(string sha256) =>
+        _media.LoadSource(sha256)?.DurationMs is { } ms ? TimeSpan.FromMilliseconds(ms) : null;
+
     /// <summary>The file as it is (metadata panel, view only).</summary>
     public IReadOnlyList<Playback.MetadataEntry> DescribeFile(string sha256, string? fileName) =>
         WithArchive(_media.Describe(sha256, fileName, DescribeMode.Metadata), sha256, fileName);
