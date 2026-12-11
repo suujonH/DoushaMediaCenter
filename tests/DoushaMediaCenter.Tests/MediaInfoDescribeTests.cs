@@ -32,7 +32,7 @@ public class MediaInfoDescribeTests
         // Tags live under 额外数据, file facts under 文件.
         var extra = rows.SkipWhile(e => e.Name != "额外数据").ToList();
         Assert.Contains(extra, e => e.Name == "标题");
-        Assert.DoesNotContain(extra, e => e.Name == "SHA-256");
+        Assert.DoesNotContain(rows, e => e.Name == "SHA-256");
         Assert.Contains("stereo", entries["音轨 1"]);
         Assert.False(entries.ContainsKey("HDR"));
     }

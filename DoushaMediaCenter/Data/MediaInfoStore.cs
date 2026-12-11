@@ -290,7 +290,6 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             {
             }
         }
-        Add("SHA-256", sha256);
         var moved = entries.GetRange(tail, entries.Count - tail);
         entries.RemoveRange(tail, moved.Count);
         entries.InsertRange(videoHeader, moved);
