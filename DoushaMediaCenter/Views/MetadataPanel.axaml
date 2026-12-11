@@ -63,7 +63,7 @@
                                     <ColumnDefinition Width="Auto" SharedSizeGroup="Name" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,24,0" Classes.flag="{Binding IsFlagEdit}">
+                                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,24,0" VerticalAlignment="Center">
                                     <!-- Triangle showing whether the group is open. -->
                                     <Panel IsVisible="{Binding IsGroupHead}" Width="14" Height="14" Margin="-6,2,0,0" VerticalAlignment="Top"
                                            Classes="fold" Background="Transparent">
@@ -116,7 +116,7 @@
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
             <ItemsControl.Styles>
-                <!-- The check box row is taller than a text row: centre its name against it. -->
+                <!-- Names are centred against their value, however many lines it wraps to. -->
                 <!-- Folding: 0.3 s for both the triangle and the rows. -->
                 <Style Selector="Path.chevron">
                     <Setter Property="RenderTransform" Value="rotate(0deg)" />
@@ -182,9 +182,6 @@
                 <Style Selector="Border:focus-within TextBlock.missing">
                     <Setter Property="FontStyle" Value="Normal" />
                     <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseHighBrush}" />
-                </Style>
-                <Style Selector="StackPanel.flag">
-                    <Setter Property="VerticalAlignment" Value="Center" />
                 </Style>
                 <Style Selector="TextBox.inline">
                     <Setter Property="MinHeight" Value="0" />
