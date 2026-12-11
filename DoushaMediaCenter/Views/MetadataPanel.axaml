@@ -54,15 +54,15 @@
                                             VerticalAlignment="Center" HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                         <PathIcon Width="9" Height="9" Data="M3,11 H21 V13 H3 Z" />
                                     </Button>
+                                    <!-- A fixed field the file does not have: name in grey italics. -->
                                     <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis"
+                                               Classes.missing="{Binding IsMissing}"
                                                Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-                                    <!-- Pencil: a field the user can set. -->
-                                    <PathIcon IsVisible="{Binding IsEditable}" Width="10" Height="10" VerticalAlignment="Center"
-                                              ToolTip.Tip="可编辑" Opacity="0.6"
-                                              Data="M3,17.25 V21 H6.75 L17.81,9.94 L14.06,6.19 Z M20.71,7.04 C21.1,6.65 21.1,6.02 20.71,5.63 L18.37,3.29 C17.98,2.9 17.35,2.9 16.96,3.29 L15.13,5.12 L18.88,8.87 Z" />
                                 </StackPanel>
+                                <!-- Read-only values are grey; editable ones keep the normal text colour. -->
                                 <SelectableTextBlock Grid.Column="1" Text="{Binding DisplayValue}" TextWrapping="Wrap"
-                                                     IsVisible="{Binding IsReadOnlyValue}" />
+                                                     IsVisible="{Binding IsReadOnlyValue}"
+                                                     Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                                 <!-- Edited in place: looks like text until hovered or focused. -->
                                 <TextBox Grid.Column="1" Classes="inline" Classes.edited="{Binding IsEdited}"
                                          IsVisible="{Binding IsTextEdit}" Text="{Binding Value, Mode=OneWay}"
@@ -77,6 +77,10 @@
             </ItemsControl.ItemTemplate>
             <ItemsControl.Styles>
                 <!-- The check box row is taller than a text row: centre its name against it. -->
+                <Style Selector="TextBlock.missing">
+                    <Setter Property="FontStyle" Value="Italic" />
+                    <Setter Property="Opacity" Value="0.6" />
+                </Style>
                 <Style Selector="StackPanel.flag">
                     <Setter Property="VerticalAlignment" Value="Center" />
                 </Style>

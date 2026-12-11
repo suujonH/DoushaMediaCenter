@@ -10,7 +10,7 @@ public class MediaInfoDescribeTests
     {
         using var db = new TestDatabase();
         var sha = db.AddVideo();
-        db.Execute("UPDATE MediaInfo SET Interlaced = 1, Tags = '{\"title\":\"测试\"}' WHERE Sha256 = $sha", ("$sha", sha));
+        db.Execute("UPDATE MediaInfo SET Interlaced = 1, Tags = '{\"title\":\"测试\",\"comment\":\"\"}' WHERE Sha256 = $sha", ("$sha", sha));
 
         var rows = new MediaInfoStore(db.Database).Describe(sha, "a.mkv");
         Assert.Equal(["文件", "视频", "音频", "额外数据"], rows.Where(e => e.IsHeader).Select(e => e.Name));
@@ -24,6 +24,10 @@ public class MediaInfoDescribeTests
         Assert.True(rows.Single(e => e.Name == "注释").IsUnset);  // editable, shown though empty
         Assert.Equal("是", entries["　默认"]);
         Assert.True(rows.Single(e => e.Name == "发行商").IsUnset);
+        // Absent fixed field: name in italics; present (even empty) or with a value: normal.
+        Assert.True(rows.Single(e => e.Name == "发行商").IsMissing);
+        Assert.False(rows.Single(e => e.Name == "注释").IsMissing);
+        Assert.False(rows.Single(e => e.Name == "标题").IsMissing);
         Assert.True(rows.Single(e => e.Name == "额外数据").CanAdd);
         // Tags live under 额外数据, file facts under 文件.
         var extra = rows.SkipWhile(e => e.Name != "额外数据").ToList();
