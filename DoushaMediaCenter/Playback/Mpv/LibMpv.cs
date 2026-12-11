@@ -25,6 +25,9 @@ internal static unsafe partial class LibMpv
     [LibraryImport(Lib)]
     public static partial int mpv_command(nint ctx, nint* args);
 
+    [LibraryImport(Lib)]
+    public static partial int mpv_command_async(nint ctx, ulong replyUserdata, nint* args);
+
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int mpv_observe_property(nint ctx, ulong replyUserdata, string name, MpvFormat format);
 

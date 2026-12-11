@@ -60,10 +60,10 @@ public partial class PlayerPanel : UserControl
                 PlayOrToggle();
                 break;
             case Key.Left:
-                _player.SeekRelative(TimeSpan.FromSeconds(-5));
+                SeekBy(TimeSpan.FromSeconds(-5));
                 break;
             case Key.Right:
-                _player.SeekRelative(TimeSpan.FromSeconds(5));
+                SeekBy(TimeSpan.FromSeconds(5));
                 break;
             case Key.OemComma:
                 _player.StepFrame(forward: false);
@@ -101,6 +101,29 @@ public partial class PlayerPanel : UserControl
         PositionSlider.Maximum = Math.Max(state.Duration.TotalSeconds, 1);
         PositionSlider.Value = state.Position.TotalSeconds;
         _updatingSlider = false;
+    }
+
+    // Arrow keys: each press moves the target from the last one (not from where the picture got to), shows the
+    // nearest keyframe at once, and lands exactly once the keys stop.
+    private TimeSpan? _keyTarget;
+    private DispatcherTimer? _keySettle;
+
+    private void SeekBy(TimeSpan offset)
+    {
+        var state = _player.State;
+        var target = (_keyTarget ?? state.Position) + offset;
+        target = target < TimeSpan.Zero ? TimeSpan.Zero : state.Duration > TimeSpan.Zero && target > state.Duration ? state.Duration : target;
+        _keyTarget = target;
+        _player.Seek(target, exact: false);
+        _keySettle ??= new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Normal, (_, _) =>
+        {
+            _keySettle!.Stop();
+            if (_keyTarget is { } final)
+                _player.Seek(final);
+            _keyTarget = null;
+        });
+        _keySettle.Stop();
+        _keySettle.Start();
     }
 
     /// <summary>Pointer let go: land exactly where the thumb is, then follow the player again.</summary>
@@ -219,8 +242,9 @@ public partial class PlayerPanel : UserControl
 
     private void OnSliderValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
+        // While dragging, show the nearest keyframe as soon as possible; letting go lands exactly (EndScrub).
         if (!_updatingSlider)
-            _player.Seek(TimeSpan.FromSeconds(e.NewValue));
+            _player.Seek(TimeSpan.FromSeconds(e.NewValue), exact: !_scrubbing);
     }
 
     private void OnVideoAreaPressed(object? sender, PointerPressedEventArgs e)

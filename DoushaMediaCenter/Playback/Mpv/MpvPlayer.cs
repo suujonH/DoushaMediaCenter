@@ -70,8 +70,10 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
 
     public void TogglePause() => Command("cycle", "pause");
 
+    // Sent without waiting: the UI never blocks on a busy core. A newer seek replaces one mpv has not finished,
+    // so a frame for a position the timeline already left is never shown.
     public void Seek(TimeSpan position, bool exact = true) =>
-        Command("seek", Seconds(position), exact ? "absolute+exact" : "absolute+keyframes");
+        Command(async: true, "seek", Seconds(position), exact ? "absolute+exact" : "absolute+keyframes");
 
     public void SeekRelative(TimeSpan offset) => Command("seek", Seconds(offset), "relative");
 
@@ -170,7 +172,9 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
             throw new InvalidOperationException($"mpv option {name}={value} failed: {LibMpv.ErrorString(err)}");
     }
 
-    private void Command(params string[] args)
+    private void Command(params string[] args) => Command(async: false, args);
+
+    private void Command(bool async, params string[] args)
     {
         if (_disposed)
             return;
@@ -181,7 +185,11 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
             for (var i = 0; i < args.Length; i++)
                 native[i] = Marshal.StringToCoTaskMemUTF8(args[i]);
             native[args.Length] = 0;
-            LibMpv.mpv_command(_mpv, native);
+            // mpv copies the arguments of an async command, so they can be freed right away.
+            if (async)
+                LibMpv.mpv_command_async(_mpv, 0, native);
+            else
+                LibMpv.mpv_command(_mpv, native);
         }
         finally
         {
