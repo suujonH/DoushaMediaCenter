@@ -43,13 +43,14 @@ public sealed record PlaybackState(
 /// <param name="EditKey">Set when the user can change this field (a Data.MediaField key); an empty value means "not set yet".</param>
 /// <param name="IsFlag">A yes/no field (Value "是"/"否"), edited with a check box.</param>
 /// <param name="Original">The probed value when the user changed it; null if unchanged.</param>
+/// <param name="IsAddRow">The row for adding a field of the user's own (name + value).</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
-    bool IsFlag = false, string? Original = null)
+    bool IsFlag = false, string? Original = null, bool IsAddRow = false)
 {
     public bool IsEditable => EditKey != null;
     public bool IsEdited => Original != null;
-    public bool IsValue => !IsHeader;
-    public bool IsReadOnlyValue => !IsHeader && !IsEditable;
+    public bool IsValue => !IsHeader && !IsAddRow;
+    public bool IsReadOnlyValue => IsValue && !IsEditable;
     public bool IsTextEdit => IsEditable && !IsFlag;
     public bool IsFlagEdit => IsEditable && IsFlag;
     public bool IsChecked => Value == "是";

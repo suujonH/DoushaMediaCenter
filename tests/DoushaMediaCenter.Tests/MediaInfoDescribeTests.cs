@@ -23,6 +23,12 @@ public class MediaInfoDescribeTests
         Assert.Equal("测试", entries["标题"]);
         Assert.True(rows.Single(e => e.Name == "注释").IsUnset);  // editable, shown though empty
         Assert.Equal("是", entries["　默认"]);
+        Assert.True(rows.Single(e => e.Name == "发行商").IsUnset);
+        Assert.True(rows[^1].IsAddRow);
+        // Tags live under 额外数据, file facts under 文件.
+        var extra = rows.SkipWhile(e => e.Name != "额外数据").ToList();
+        Assert.Contains(extra, e => e.Name == "标题");
+        Assert.DoesNotContain(extra, e => e.Name == "SHA-256");
         Assert.Contains("stereo", entries["音轨 1"]);
         Assert.False(entries.ContainsKey("HDR"));
     }
@@ -43,6 +49,10 @@ public class MediaInfoDescribeTests
         var flag = rows.Single(e => e.EditKey == "audio:0:default");
         Assert.True(flag.IsFlagEdit);
         Assert.Equal(("否", "是"), (flag.Value, flag.Original));
+
+        edits.Set(sha, new MediaField("file", 0, "出品年份"), "2023");
+        Assert.Equal("2023", store.Describe(sha).Single(e => e.EditKey == "file:0:出品年份").Value);
+        Assert.Equal("publisher", MediaInfoStore.TagKey("发行商"));
 
         edits.Set(sha, new MediaField("audio", 0, "language"), null);
         Assert.False(store.Describe(sha).Single(e => e.EditKey == "audio:0:language").IsEdited);

@@ -66,6 +66,15 @@ public partial class MetadataPanel : UserControl
     {
         if (e.Source is not TextBox { DataContext: MetadataEntry entry } box)
             return;
+        if (entry.IsAddRow)
+        {
+            if (e.Key == Key.Enter)
+            {
+                AddField(box);
+                e.Handled = true;
+            }
+            return;
+        }
         if (e.Key == Key.Enter)
         {
             Commit(box);
@@ -87,6 +96,29 @@ public partial class MetadataPanel : UserControl
             return;
         var probed = entry.Original ?? entry.Value;
         _save(entry.EditKey!, text == probed ? null : text);
+        Reload();
+    }
+
+    /// <summary>Adds the field typed in the add row (both boxes filled) as a file tag.</summary>
+    private void AddField(TextBox box)
+    {
+        if (Avalonia.VisualTree.VisualExtensions.FindAncestorOfType<Grid>(box) is not { } row || _save == null)
+            return;
+        var key = row.Children.OfType<TextBox>().First(t => t.Name == "AddKey");
+        var value = row.Children.OfType<TextBox>().First(t => t.Name == "AddValue");
+        var name = (key.Text ?? "").Trim();
+        var text = (value.Text ?? "").Trim();
+        if (name.Length == 0)
+        {
+            key.Focus();
+            return;
+        }
+        if (text.Length == 0)
+        {
+            value.Focus();
+            return;
+        }
+        _save($"file:0:{Data.MediaInfoStore.TagKey(name)}", text);
         Reload();
     }
 

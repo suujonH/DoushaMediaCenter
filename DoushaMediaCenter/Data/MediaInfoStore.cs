@@ -137,17 +137,26 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         return source with { Audio = audio, Subtitles = subtitles };
     }
 
-    /// <summary>Well-known tags shown under 文件 with Chinese names; the rest go to 额外数据 as they are.</summary>
-    private static readonly (string Key, string Name)[] FileTags =
-        [("title", "标题"), ("comment", "注释"), ("description", "描述"), ("artist", "艺术家"), ("album", "专辑"),
-         ("date", "日期"), ("genre", "类型"), ("encoder", "封装工具"), ("creation_time", "创建时间")];
+    /// <summary>Chinese names of well-known tags, in display order; other tags show their own key.</summary>
+    private static readonly (string Key, string Name)[] KnownTags =
+        [("title", "标题"), ("publisher", "发行商"), ("comment", "注释"), ("description", "描述"), ("artist", "艺术家"),
+         ("album_artist", "专辑艺术家"), ("album", "专辑"), ("date", "日期"), ("genre", "类型"), ("copyright", "版权"),
+         ("encoder", "封装工具"), ("creation_time", "创建时间")];
 
-    /// <summary>Tags users can set; shown even when empty so it is clear what can be added.</summary>
-    private static readonly HashSet<string> EditableFileTags = ["title", "comment"];
+    /// <summary>额外数据 fields listed even when empty, so it is clear they can be filled in.</summary>
+    private static readonly HashSet<string> AlwaysShownTags = ["title", "publisher", "comment"];
+
+    /// <summary>Tag key for what the user typed: a Chinese name of a well-known tag maps to its key.</summary>
+    public static string TagKey(string nameOrKey) =>
+        KnownTags.FirstOrDefault(t => t.Name == nameOrKey).Key ?? nameOrKey;
+
+    /// <summary>Name shown for a tag key.</summary>
+    public static string TagName(string key) =>
+        KnownTags.FirstOrDefault(t => string.Equals(t.Key, key, StringComparison.OrdinalIgnoreCase)).Name ?? key;
 
     /// <summary>
-    /// The recorded media info as rows grouped under 文件 / 视频 / 音频 / 额外数据. Fields the user can edit are
-    /// marked and listed even when empty. Empty if the file was never analyzed.
+    /// The recorded media info as rows grouped under 文件 / 视频 / 音频 / 额外数据. 额外数据 holds the file's tags
+    /// (title, publisher… and any the user adds); fields the user can edit are marked. Empty if never analyzed.
     /// </summary>
     public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null)
     {
@@ -185,6 +194,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
 
         using var connection = database.Open();
         Dictionary<string, string> tags;
+        string? dataStreams;
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT f.Size, m.Container, m.Duration, m.Codec, m.Profile, m.PixelFormat, m.Width, m.Height, " +
@@ -202,14 +212,6 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             Add("大小", r.IsDBNull(0) ? null : Size.Format(r.GetInt64(0)));
             Add("容器", Text(r, 1));
             Add("时长", r.IsDBNull(2) ? null : TimeSpan.FromMilliseconds(r.GetInt64(2)).ToString(@"h\:mm\:ss"));
-            foreach (var (key, name) in FileTags)
-            {
-                tags.Remove(key, out var value);
-                if (EditableFileTags.Contains(key))
-                    Editable(name, new MediaField("file", 0, key), value);
-                else
-                    Add(name, value);
-            }
 
             Header("视频");
             Add("编码", string.Join(" ", new[] { Text(r, 3), Text(r, 4) }.Where(x => x != null)));
@@ -223,20 +225,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             Add("旋转", r.IsDBNull(16) || r.GetInt64(16) == 0 ? null : $"{r.GetInt64(16)}°");
             Editable("语言", new MediaField("video", 0, "language"), Text(r, 15));
             tags.Remove("language");
-
-            // Extra data, filled below with subtitles, chapters, data streams and leftover tags.
-            if (Text(r, 17) is { } data)
-            {
-                try
-                {
-                    var codecs = JsonSerializer.Deserialize<List<string>>(data);
-                    if (codecs is { Count: > 0 })
-                        tags["数据流"] = string.Join("、", codecs);
-                }
-                catch (JsonException)
-                {
-                }
-            }
+            dataStreams = Text(r, 17);
         }
 
         Header("音频");
@@ -266,7 +255,9 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 Add("音轨", "无");
         }
 
-        Header("额外数据");
+        // Streams and attachments of the file go back under 文件, right before 视频.
+        var videoHeader = entries.FindIndex(e => e.IsHeader && e.Name == "视频");
+        var tail = entries.Count;
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT Format, Language, IsDefault, IsForced, Tags FROM SubtitleInfo WHERE Sha256 = $sha256 ORDER BY TrackIndex";
@@ -288,9 +279,35 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         var pictures = new FileStore(database).ListChildren(sha256, DerivationKind.Extract).Count;
         if (pictures > 0)
             Add("内嵌图片", $"{pictures} 张");
-        foreach (var (key, value) in tags.OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase))
-            Add(key, value);
+        if (dataStreams != null)
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<List<string>>(dataStreams) is { Count: > 0 } codecs)
+                    Add("数据流", string.Join("、", codecs));
+            }
+            catch (JsonException)
+            {
+            }
+        }
         Add("SHA-256", sha256);
+        var moved = entries.GetRange(tail, entries.Count - tail);
+        entries.RemoveRange(tail, moved.Count);
+        entries.InsertRange(videoHeader, moved);
+
+        // 额外数据: probed tags (known ones first), then tags only the user added, then a row to add one.
+        Header("额外数据");
+        var keys = KnownTags.Select(t => t.Key).Where(k => AlwaysShownTags.Contains(k) || tags.ContainsKey(k)
+                || edits.ContainsKey(new MediaField("file", 0, k)))
+            .Concat(tags.Keys.Where(k => !KnownTags.Any(t => string.Equals(t.Key, k, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+            .Concat(edits.Keys.Where(f => f.Stream == "file" && !tags.ContainsKey(f.Field)
+                    && !KnownTags.Any(t => string.Equals(t.Key, f.Field, StringComparison.OrdinalIgnoreCase)))
+                .Select(f => f.Field).Order())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        foreach (var key in keys)
+            Editable(TagName(key), new MediaField("file", 0, key), tags.GetValueOrDefault(key));
+        entries.Add(new Playback.MetadataEntry("添加字段", "", IsAddRow: true));
         return entries;
     }
 

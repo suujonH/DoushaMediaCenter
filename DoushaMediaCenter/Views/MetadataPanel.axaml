@@ -13,6 +13,11 @@
                             <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13"
                                        Foreground="{DynamicResource SystemControlForegroundAccentBrush}" />
                         </Border>
+                        <!-- Add a field of the user's own: name, value, Enter. -->
+                        <Grid IsVisible="{Binding IsAddRow}" Margin="12,6" ColumnDefinitions="Auto,*">
+                            <TextBox x:Name="AddKey" Classes="inline" Watermark="＋ 字段名" MinWidth="90" Margin="-5,0,8,0" />
+                            <TextBox x:Name="AddValue" Grid.Column="1" Classes="inline" Watermark="值，回车添加" />
+                        </Grid>
                         <Border IsVisible="{Binding IsValue}" Padding="12,5" BorderThickness="0,0,0,1"
                                 BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
                             <Grid>
@@ -20,7 +25,7 @@
                                     <ColumnDefinition Width="Auto" SharedSizeGroup="Name" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,24,0">
+                                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,24,0" Classes.flag="{Binding IsFlagEdit}">
                                     <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis"
                                                Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                                     <!-- Pencil: a field the user can set. -->
@@ -43,6 +48,10 @@
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
             <ItemsControl.Styles>
+                <!-- The check box row is taller than a text row: centre its name against it. -->
+                <Style Selector="StackPanel.flag">
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
                 <Style Selector="TextBox.inline">
                     <Setter Property="MinHeight" Value="0" />
                     <Setter Property="Padding" Value="4,1" />
