@@ -53,6 +53,13 @@ public class MediaInfoDescribeTests
         edits.Set(sha, new MediaField("file", 0, "出品年份"), "2023");
         Assert.Equal("2023", store.Describe(sha).Single(e => e.EditKey == "file:0:出品年份").Value);
         Assert.Equal("publisher", MediaInfoStore.TagKey("发行商"));
+        var tagRows = store.Describe(sha);
+        Assert.True(tagRows.Single(e => e.EditKey == "file:0:出品年份").Removable);
+        Assert.False(tagRows.Single(e => e.EditKey == "file:0:title").Removable);
+        edits.Set(sha, new MediaField("file", 0, "出品年份"), "");
+        Assert.DoesNotContain(store.Describe(sha), e => e.EditKey == "file:0:出品年份");
+        edits.Set(sha, new MediaField("file", 0, "title"), "");
+        Assert.Contains(store.Describe(sha), e => e.EditKey == "file:0:title");
 
         edits.Set(sha, new MediaField("audio", 0, "language"), null);
         Assert.False(store.Describe(sha).Single(e => e.EditKey == "audio:0:language").IsEdited);

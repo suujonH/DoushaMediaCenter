@@ -37,6 +37,12 @@ public partial class MetadataPanel : UserControl
         {
             if (e.Source is Button { Name: "AddButton" })
                 StartAdding();
+            else if (e.Source is Button { Name: "RemoveButton", DataContext: MetadataEntry { Removable: true } entry } && _save != null)
+            {
+                // A field only the user added goes away; one from the source is hidden by an empty value.
+                _save(entry.EditKey!, entry.Original == "" ? null : "");
+                Reload();
+            }
         });
         Entries.AddHandler(ToggleButton.IsCheckedChangedEvent, (_, e) =>
         {

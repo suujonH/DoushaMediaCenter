@@ -41,6 +41,12 @@
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,24,0" Classes.flag="{Binding IsFlagEdit}">
+                                    <!-- "−" deletes a tag the user may remove. -->
+                                    <Button x:Name="RemoveButton" IsVisible="{Binding Removable}" ToolTip.Tip="删除"
+                                            Classes="add" Padding="0" Width="16" Height="16" CornerRadius="8" Margin="-4,0,0,0"
+                                            VerticalAlignment="Center" HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                                        <PathIcon Width="9" Height="9" Data="M3,11 H21 V13 H3 Z" />
+                                    </Button>
                                     <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis"
                                                Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                                     <!-- Pencil: a field the user can set. -->

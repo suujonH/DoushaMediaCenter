@@ -168,12 +168,12 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 entries.Add(new Playback.MetadataEntry(name, value));
         }
         var edits = new MediaEditStore(database).Load(sha256);
-        void Editable(string name, MediaField field, string? probed, bool flag = false)
+        void Editable(string name, MediaField field, string? probed, bool flag = false, bool removable = false)
         {
             var original = string.IsNullOrWhiteSpace(probed) ? "" : probed.Trim();
             var edited = edits.TryGetValue(field, out var e) ? flag ? e == "1" ? "是" : "否" : e : null;
             entries.Add(new Playback.MetadataEntry(name, edited ?? original, EditKey: field.ToString(), IsFlag: flag,
-                Original: edited != null && edited != original ? original : null));
+                Original: edited != null && edited != original ? original : null, Removable: removable));
         }
         static Dictionary<string, string> ParseTags(string? json)
         {
@@ -306,7 +306,14 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 .Select(f => f.Field).Order())
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         foreach (var key in keys)
-            Editable(TagName(key), new MediaField("file", 0, key), tags.GetValueOrDefault(key));
+        {
+            var field = new MediaField("file", 0, key);
+            var fixedTag = AlwaysShownTags.Contains(key);
+            // An empty value deletes a tag (the source's own tags stay in the file, just not shown or published).
+            if (!fixedTag && edits.TryGetValue(field, out var value) && value.Length == 0)
+                continue;
+            Editable(TagName(key), field, tags.GetValueOrDefault(key), removable: !fixedTag);
+        }
         return entries;
     }
 
