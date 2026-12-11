@@ -48,10 +48,14 @@ public sealed record PlaybackState(
 /// <param name="CanClear">A group header whose "×" clears its fields; false = there is nothing to clear.</param>
 /// <param name="IsMissing">An editable field the file does not have at all (an empty value counts as having it).</param>
 /// <param name="Removable">A tag the user can delete (not one of the fixed ones such as 标题).</param>
+/// <param name="Group">Rows that fold together (an audio track and its fields); null for rows that always show.</param>
+/// <param name="IsGroupHead">The row of <paramref name="Group"/> that carries the fold triangle.</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
-    bool Removable = false, bool CanClear = false, bool IsMissing = false)
+    bool Removable = false, bool CanClear = false, bool IsMissing = false, MetadataGroup? Group = null,
+    bool IsGroupHead = false)
 {
+    public bool IsGroupChild => Group != null && !IsGroupHead;
     public bool IsEditable => EditKey != null;
     public bool IsEdited => Original != null;
     public bool IsValue => !IsHeader && !IsAddRow;
@@ -62,4 +66,30 @@ public sealed record MetadataEntry(string Name, string Value, bool IsHeader = fa
     public bool IsUnset => IsEditable && Value.Length == 0;
     public string DisplayValue => IsUnset ? "未设置" : Value;
     public string? EditTip => IsEdited ? $"已修改，原值：{(Original!.Length == 0 ? "未设置" : Original)}" : null;
+}
+
+/// <summary>A foldable set of metadata rows; folded unless the user opened it.</summary>
+public sealed class MetadataGroup(string key) : System.ComponentModel.INotifyPropertyChanged
+{
+    private bool _isExpanded;
+
+    /// <summary>Stays the same across reloads (e.g. "audio:0"), so an opened group stays open.</summary>
+    public string Key { get; } = key;
+
+    public bool IsExpanded
+    {
+        get => _isExpanded;
+        set
+        {
+            if (_isExpanded == value)
+                return;
+            _isExpanded = value;
+            PropertyChanged?.Invoke(this, new(nameof(IsExpanded)));
+            PropertyChanged?.Invoke(this, new(nameof(IsCollapsed)));
+        }
+    }
+
+    public bool IsCollapsed => !IsExpanded;
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 }

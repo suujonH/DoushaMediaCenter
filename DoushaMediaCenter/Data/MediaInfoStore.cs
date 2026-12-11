@@ -164,11 +164,12 @@ public sealed class MediaInfoStore(ResourceDatabase database)
     public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null)
     {
         var entries = new List<Playback.MetadataEntry>();
+        Playback.MetadataGroup? group = null;  // rows added while set fold under its head row
         void Header(string name) => entries.Add(new Playback.MetadataEntry(name, "", IsHeader: true));
         void Add(string name, string? value)
         {
             if (!string.IsNullOrWhiteSpace(value))
-                entries.Add(new Playback.MetadataEntry(name, value));
+                entries.Add(new Playback.MetadataEntry(name, value, Group: group));
         }
         var edits = new MediaEditStore(database).Load(sha256);
         // probed null = the file has no such field (its name is then shown in grey italics, unless the user set it).
@@ -180,7 +181,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             var edited = edits.TryGetValue(field, out var e) ? flag ? e == "1" ? "是" : "否" : e : null;
             entries.Add(new Playback.MetadataEntry(name, edited ?? original, EditKey: field.ToString(), IsFlag: flag,
                 Original: edited != null && edited != original ? original : null, Removable: removable,
-                IsMissing: probed == null && !edits.ContainsKey(field)));
+                IsMissing: probed == null && !edits.ContainsKey(field), Group: group));
         }
         static Dictionary<string, string> ParseTags(string? json)
         {
@@ -252,10 +253,14 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                     r.IsDBNull(3) ? null : $"{r.GetInt64(3) / 1000.0:0.#} kHz",
                     r.IsDBNull(4) ? null : Kbps(r.GetInt64(4)),
                 };
-                Add($"音轨 {n + 1}", string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p))));
+                // Each track folds: its head row shows, its fields only when opened.
+                group = new Playback.MetadataGroup($"audio:{n}");
+                entries.Add(new Playback.MetadataEntry($"音轨 {n + 1}", string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p))),
+                    Group: group, IsGroupHead: true));
                 Editable("　语言", new MediaField("audio", n, "language"), Text(r, 5));
                 Editable("　标题", new MediaField("audio", n, "title"), ParseTags(Text(r, 7)).GetValueOrDefault("title"));
                 Editable("　默认", new MediaField("audio", n, "default"), r.GetInt64(6) != 0 ? "是" : "否", flag: true);
+                group = null;
                 n++;
             }
             if (n == 0)

@@ -17,6 +17,8 @@ public partial class MetadataPanel : UserControl
     private Action<string, string?>? _save;
     private bool _recorded;
     private bool _adding;
+    // Groups the user opened for the video shown now; a newly selected video starts folded.
+    private readonly HashSet<string> _expanded = [];
 
     public MetadataPanel() : this(null)
     {
@@ -35,7 +37,15 @@ public partial class MetadataPanel : UserControl
         });
         Entries.AddHandler(Button.ClickEvent, (_, e) =>
         {
-            if (e.Source is Button { Name: "AddButton" })
+            if (e.Source is Button { Name: "ExpandButton", DataContext: MetadataEntry { Group: { } group } })
+            {
+                group.IsExpanded = !group.IsExpanded;
+                if (group.IsExpanded)
+                    _expanded.Add(group.Key);
+                else
+                    _expanded.Remove(group.Key);
+            }
+            else if (e.Source is Button { Name: "AddButton" })
                 StartAdding();
             else if (e.Source is Button { Name: "ClearButton" })
                 ClearTags();
@@ -67,7 +77,8 @@ public partial class MetadataPanel : UserControl
         _save = save;
         _recorded = load != null;
         _adding = false;
-        Entries.ItemsSource = load?.Invoke() ?? [];
+        _expanded.Clear();
+        Entries.ItemsSource = load == null ? [] : LoadEntries();
     }
 
     private void Show(PlaybackState state)
@@ -142,7 +153,7 @@ public partial class MetadataPanel : UserControl
         if (_load == null || _adding)
             return;
         _adding = true;
-        Entries.ItemsSource = _load().Append(new MetadataEntry("", "", IsAddRow: true)).ToList();
+        Entries.ItemsSource = LoadEntries().Append(new MetadataEntry("", "", IsAddRow: true)).ToList();
         Dispatcher.UIThread.Post(() => Boxes(null)?.Key.Focus(), DispatcherPriority.Background);
     }
 
@@ -205,7 +216,16 @@ public partial class MetadataPanel : UserControl
     {
         if (_load != null)
             Dispatcher.UIThread.Post(() => Entries.ItemsSource = _adding
-                ? _load().Append(new MetadataEntry("", "", IsAddRow: true)).ToList()
-                : _load());
+                ? LoadEntries().Append(new MetadataEntry("", "", IsAddRow: true)).ToList()
+                : LoadEntries());
+    }
+
+    /// <summary>The rows, with groups the user opened still open (an edit reloads everything).</summary>
+    private IReadOnlyList<MetadataEntry> LoadEntries()
+    {
+        var rows = _load!();
+        foreach (var group in rows.Select(r => r.Group).OfType<MetadataGroup>().Distinct())
+            group.IsExpanded = _expanded.Contains(group.Key);
+        return rows;
     }
 }
