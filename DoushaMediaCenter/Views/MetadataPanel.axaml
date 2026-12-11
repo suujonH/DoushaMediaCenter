@@ -43,7 +43,6 @@
                         <!-- Rows of a folded group shrink away; see Border.child below. -->
                         <!-- A group's head row (e.g. 音轨 1) folds and unfolds the group wherever it is clicked. -->
                         <Border IsVisible="{Binding IsValue}" Padding="12,5" BorderThickness="0,0,0,1" Background="Transparent"
-                                Classes.head="{Binding IsGroupHead}"
                                 Classes.child="{Binding IsGroupChild}" Classes.collapsed="{Binding Group.IsCollapsed, FallbackValue=False}"
                                 BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
                             <Grid>
@@ -97,9 +96,6 @@
                 </Style>
                 <Style Selector="Path.chevron.open">
                     <Setter Property="RenderTransform" Value="rotate(90deg)" />
-                </Style>
-                <Style Selector="Border.head">
-                    <Setter Property="Cursor" Value="Hand" />
                 </Style>
                 <Style Selector="Border.child">
                     <Setter Property="MaxHeight" Value="44" />
