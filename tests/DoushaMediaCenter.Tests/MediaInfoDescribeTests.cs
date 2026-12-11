@@ -256,10 +256,11 @@ public class MediaInfoDescribeTests
         Assert.All(rows, e => Assert.False(e.IsEditable || e.Removable || e.CanAdd || e.CanDrop || e.IsDropped || e.HasWarning || e.IsMissing));
         Assert.All(rows.Where(e => e is { IsHeader: false, IsGroupHead: false, CanSeek: false }), e => Assert.NotEqual("", e.Value));
         Assert.NotEqual("chi", rows.Single(e => e.Name == "音轨 1").Value);  // stored edits are not the file
-        // 文件, 视频, 章节, 音频, 字幕 (额外数据 only when the file has tags), with counts on the titles.
+        // 文件, 视频, 章节, 音频, 字幕 (额外数据 only when the file has tags); 章节/音频/字幕 titles show their count.
         var headers = rows.Where(e => e.IsHeader).ToList();
         Assert.Equal(["文件", "视频", "章节", "音频", "字幕"], headers.Select(h => h.Name));
-        Assert.Equal(["", "1", "2", "1", "1"], headers.Select(h => h.Value));
+        Assert.Equal(["", "", "(2)", "(1)", "(1)"], headers.Select(h => h.Value));
+        Assert.Equal(["音频"], headers.Where(h => h.ShowTrackFilter).Select(h => h.Name));
         Assert.Equal([TimeSpan.Zero, TimeSpan.FromSeconds(8)], rows.Where(e => e.CanSeek).Select(e => e.SeekTo!.Value));
         Assert.Equal(("audio", 0), rows.Where(e => e.IsTrackChoice).Select(e => (e.TrackKind, e.TrackNumber)).First());
         Assert.True(rows.Single(e => e.TrackKind == "subtitle").IsLockedOn);  // forced: always on

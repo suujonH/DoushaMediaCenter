@@ -10,7 +10,7 @@
                 <DataTemplate x:DataType="playback:MetadataEntry">
                     <Panel>
                         <!-- Group title: 文件 / 视频 / 音频 / 额外数据 -->
-                        <Border IsVisible="{Binding IsHeader}" Padding="12,6,8,6" Classes="header"
+                        <Border IsVisible="{Binding IsHeader}" Padding="12,6,8,6"
                                 Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
                             <DockPanel>
                                 <!-- Triangle: the header folds all its rows (click anywhere on it). -->
@@ -33,20 +33,18 @@
                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                     <PathIcon Width="10" Height="10" Data="M5.4,4 L12,10.6 L18.6,4 L20,5.4 L13.4,12 L20,18.6 L18.6,20 L12,13.4 L5.4,20 L4,18.6 L10.6,12 L4,5.4 Z" />
                                 </Button>
-                                <!-- How many tracks or chapters the group has (preview). -->
-                                <TextBlock DockPanel.Dock="Right" Text="{Binding Value}" Margin="0,0,10,0" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                                <!-- Preview, on 音频: list only the audio and subtitle tracks that play (Active), or all (ALL). -->
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" IsVisible="{Binding ShowTrackFilter}"
+                                            VerticalAlignment="Center" Margin="0,0,4,0">
+                                    <Button x:Name="ActiveButton" Content="Active" Classes="tag" Classes.selected="{Binding ActiveOnly}" />
+                                    <Button x:Name="AllButton" Content="ALL" Classes="tag" Classes.selected="{Binding !ActiveOnly}" />
+                                </StackPanel>
+                                <!-- How many tracks or chapters the group has (preview), e.g. 章节 (5). -->
                                 <StackPanel Orientation="Horizontal" Spacing="4">
                                     <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
                                                Foreground="{DynamicResource SystemControlForegroundAccentBrush}" />
-                                    <!-- Pin (文件, 视频): shown on hover or while pinned; pinned rows stay while the group is folded. -->
-                                    <Button x:Name="PinButton" IsVisible="{Binding CanPin}" Classes="add pin"
-                                            Classes.pinned="{Binding Section.IsPinned, FallbackValue=False}"
-                                            Padding="0" Width="20" Height="20" CornerRadius="3" VerticalAlignment="Center"
-                                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
-                                        <PathIcon Width="12" Height="12"
-                                                  Data="M8,2 H16 V4 L15,5 V10 L18,13 V15 H13 V21 L12,23 L11,21 V15 H6 V13 L9,10 V5 L8,4 Z" />
-                                    </Button>
+                                    <TextBlock Text="{Binding Value}" FontSize="13" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                                 </StackPanel>
                             </DockPanel>
                         </Border>
@@ -67,7 +65,8 @@
                         <!-- Rows fold with their header (section) and, for a track's rows, with the track (group). -->
                         <controls:Fold IsVisible="{Binding IsValue}" Classes.head="{Binding IsGroupHead}"
                                        Classes.child="{Binding IsFoldable}" Classes.collapsed="{Binding Group.IsCollapsed, FallbackValue=False}"
-                                       Classes.sectioncollapsed="{Binding Section.IsCollapsed, FallbackValue=False}">
+                                       Classes.sectioncollapsed="{Binding Section.IsCollapsed, FallbackValue=False}"
+                                       Classes.pinned="{Binding IsPinned}">
                         <Border Classes="row" BorderThickness="0,0,0,1" Background="Transparent"
                                 Classes.section="{Binding InSection}" Classes.head="{Binding IsGroupHead}"
                                 BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
@@ -122,6 +121,13 @@
                                     <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis" Padding="0,0,3,0"
                                                Classes.missing="{Binding IsMissing}" Classes.seek="{Binding CanSeek}"
                                                Classes.dropped="{Binding IsDropped}" Classes.fold="{Binding IsGroupHead}" />
+                                    <!-- Pin (fields of 文件, 视频): shown on hover or while pinned; a pinned field stays while its group is folded. -->
+                                    <Button x:Name="PinButton" IsVisible="{Binding CanPin}" Classes="add pin" Classes.pinned="{Binding IsPinned}"
+                                            Padding="0" Width="18" Height="18" CornerRadius="3" VerticalAlignment="Center"
+                                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                                        <PathIcon Width="11" Height="11"
+                                                  Data="M8,2 H16 V4 L15,5 V10 L18,13 V15 H13 V21 L12,23 L11,21 V15 H6 V13 L9,10 V5 L8,4 Z" />
+                                    </Button>
                                 </StackPanel>
                                 <!-- Read-only values are grey; editable ones keep the normal text colour. -->
                                 <!-- A track's summary (语言 - 标题) is plain text: not selectable, clicks do nothing. -->
@@ -176,7 +182,7 @@
                     </Setter>
                 </Style>
                 <!-- A track's head row stays while its track is folded; only a folded header hides it. -->
-                <Style Selector="controls|Fold.child.collapsed:not(.head), controls|Fold.child.sectioncollapsed">
+                <Style Selector="controls|Fold.child.collapsed:not(.head), controls|Fold.child.sectioncollapsed:not(.pinned)">
                     <Setter Property="Reveal" Value="0" />
                     <Setter Property="Opacity" Value="0" />
                     <Setter Property="IsHitTestVisible" Value="False" />
@@ -215,7 +221,7 @@
                         </Transitions>
                     </Setter>
                 </Style>
-                <Style Selector="Border.header:pointerover Button.pin, Button.pin.pinned">
+                <Style Selector="Border.row:pointerover Button.pin, Button.pin.pinned">
                     <Setter Property="Opacity" Value="1" />
                 </Style>
                 <Style Selector="Button.pin PathIcon">
@@ -230,6 +236,28 @@
                 <Style Selector="Button.pin.pinned PathIcon">
                     <Setter Property="RenderTransform" Value="rotate(0deg)" />
                     <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundAccentBrush}" />
+                </Style>
+                <!-- Active / ALL: tag-like, the chosen one filled. -->
+                <Style Selector="Button.tag">
+                    <Setter Property="Padding" Value="7,0" />
+                    <Setter Property="MinHeight" Value="0" />
+                    <Setter Property="Height" Value="20" />
+                    <Setter Property="FontSize" Value="11" />
+                    <Setter Property="CornerRadius" Value="10" />
+                    <Setter Property="VerticalContentAlignment" Value="Center" />
+                    <Setter Property="Background" Value="Transparent" />
+                    <Setter Property="BorderThickness" Value="1" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseMediumLowBrush}" />
+                    <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                </Style>
+                <Style Selector="Button.tag.selected">
+                    <Setter Property="Background" Value="{DynamicResource SystemControlForegroundAccentBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundAccentBrush}" />
+                    <Setter Property="Foreground" Value="White" />
+                </Style>
+                <Style Selector="Button.tag.selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+                    <Setter Property="Background" Value="{DynamicResource SystemControlForegroundAccentBrush}" />
+                    <Setter Property="Foreground" Value="White" />
                 </Style>
                 <!-- Track radio buttons: small, so track rows keep the height of the others. -->
                 <Style Selector="RadioButton.track">

@@ -78,8 +78,10 @@ public partial class MetadataPanel : UserControl
                 StartAdding();
             else if (e.Source is Button { Name: "KindButton", DataContext: MetadataEntry { IsTrackChoice: true } kind })
                 ToggleKind(kind);
-            else if (e.Source is Button { Name: "PinButton", DataContext: MetadataEntry { Section: { } pinned } })
+            else if (e.Source is Button { Name: "PinButton", DataContext: MetadataEntry { CanPin: true } pinned })
                 TogglePin(pinned);
+            else if (e.Source is Button { Name: "ActiveButton" or "AllButton" } filter)
+                SetActiveOnly(filter.Name == "ActiveButton");
             else if (e.Source is Button { Name: "ClearButton" })
                 ClearTags();
             else if (e.Source is Button { Name: "RemoveButton", DataContext: MetadataEntry { Removable: true } entry } && _save != null)
@@ -172,15 +174,25 @@ public partial class MetadataPanel : UserControl
         Reload();
     }
 
-    /// <summary>Pins a group title (or lifts the pin); kept for every video and across restarts.</summary>
-    private static void TogglePin(MetadataGroup section)
+    /// <summary>Pins a field (or lifts the pin); kept for every video and across restarts.</summary>
+    private void TogglePin(MetadataEntry field)
     {
-        section.IsPinned = !section.IsPinned;
         var settings = App.Current.AppSettings;
-        settings.Value.PinnedMetadata.Remove(section.Key);
-        if (section.IsPinned)
-            settings.Value.PinnedMetadata.Add(section.Key);
+        if (!settings.Value.PinnedMetadata.Remove(field.PinKey))
+            settings.Value.PinnedMetadata.Add(field.PinKey);
         settings.Save();
+        Reload();
+    }
+
+    /// <summary>Active: only the audio and subtitle tracks that play are listed; ALL: every track. Part of the layout.</summary>
+    private void SetActiveOnly(bool on)
+    {
+        var layout = App.Current.Layout;
+        if (layout.Value.MetadataActiveTracks == on)
+            return;
+        layout.Value.MetadataActiveTracks = on;
+        layout.Save();
+        Reload();
     }
 
     private void ChooseTrack(MetadataEntry track)
@@ -398,8 +410,25 @@ public partial class MetadataPanel : UserControl
             }).ToList();
         foreach (var group in rows.SelectMany(r => new[] { r.Group, r.Section }).OfType<MetadataGroup>().Distinct())
             group.IsExpanded = group.IsSection ? !_folded.Contains(group.Key) : _expanded.Contains(group.Key);
-        foreach (var header in rows.Where(r => r is { CanPin: true, Section: not null }))
-            header.Section!.IsPinned = App.Current.AppSettings.Value.PinnedMetadata.Contains(header.Section.Key);
+        if (_tracksChanged != null)
+            rows = PreviewExtras(rows);
         return rows;
+    }
+
+    /// <summary>Preview: pins on the fields of 文件 and 视频, the Active / ALL state, and with Active only the tracks that play.</summary>
+    private static IReadOnlyList<MetadataEntry> PreviewExtras(IReadOnlyList<MetadataEntry> rows)
+    {
+        var pinned = App.Current.AppSettings.Value.PinnedMetadata;
+        var activeOnly = App.Current.Layout.Value.MetadataActiveTracks;
+        var playing = rows.Where(r => r is { IsTrackChoice: true, IsPlaying: true }).Select(r => r.Group!.Key).ToHashSet();
+        return rows
+            .Where(r => !activeOnly || r.Group?.Key is not { } key || !(key.StartsWith("audio:") || key.StartsWith("subtitle:"))
+                        || playing.Contains(key))
+            .Select(r => r switch
+            {
+                { IsHeader: true, ShowTrackFilter: true } => r with { ActiveOnly = activeOnly },
+                { IsHeader: false, Section.Key: "section:文件" or "section:视频" } => r with { CanPin = true, IsPinned = pinned.Contains(r.PinKey) },
+                _ => r,
+            }).ToList();
     }
 }

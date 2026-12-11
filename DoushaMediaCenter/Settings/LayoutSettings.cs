@@ -7,6 +7,9 @@ public sealed class LayoutSettings
 {
     public const string FileName = "layout.json";
 
+    /// <summary>Preview panel: only the audio and subtitle tracks that play are listed (Active), else all (ALL).</summary>
+    public bool MetadataActiveTracks { get; set; }
+
     /// <summary>Docked panels; null means the default layout.</summary>
     public LayoutNode? Root { get; set; }
 

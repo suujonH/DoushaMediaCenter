@@ -67,7 +67,8 @@ public sealed record ChapterMark(TimeSpan Start, string? Title);
 /// <param name="SeekTo">A chapter row: clicking its time shows the video there.</param>
 /// <param name="TrackKind">Preview: a track head row ("audio"/"subtitle") with a radio button choosing what plays.</param>
 /// <param name="IsPlaying">Preview: the track is the one playing.</param>
-/// <param name="CanPin">Preview: a group title (文件, 视频) with a pin that keeps its rows shown while folded.</param>
+/// <param name="CanPin">Preview: a field of 文件 or 视频 with a pin; a pinned one (<paramref name="IsPinned"/>) shows while its group is folded.</param>
+/// <param name="ShowTrackFilter">Preview: the 音频 title, with Active / ALL (only the tracks that play, or all of them).</param>
 /// <param name="IsKindOn">Preview: sound (audio rows) or subtitles (subtitle rows) are switched on.</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
@@ -75,7 +76,7 @@ public sealed record MetadataEntry(string Name, string Value, bool IsHeader = fa
     bool IsGroupHead = false, bool IsNotDefault = false, bool IsForced = false, string? Warning = null,
     string? KeepKey = null, bool IsDropped = false, MetadataGroup? Section = null, bool ShowClear = false,
     TimeSpan? SeekTo = null, string? TrackKind = null, int TrackNumber = 0, bool IsPlaying = false, bool IsKindOn = true,
-    bool CanPin = false)
+    bool CanPin = false, bool IsPinned = false, bool ShowTrackFilter = false, bool ActiveOnly = false)
 {
     /// <summary>True for a row (not the header) that sits under a foldable group title and is indented for it.</summary>
     public bool InSection => Section != null && !IsHeader;
@@ -107,6 +108,8 @@ public sealed record MetadataEntry(string Name, string Value, bool IsHeader = fa
     /// <summary>A forced subtitle is always shown: its radio button is on and cannot be changed.</summary>
     public bool IsLockedOn => TrackKind == "subtitle" && IsForced;
     public bool CanSeek => SeekTo != null;
+    /// <summary>Remembers a pinned field across videos: its group and name.</summary>
+    public string PinKey => $"{Section?.Key}/{Name}";
     public bool IsAudioTrack => TrackKind == "audio";
     public bool IsSubtitleTrack => TrackKind == "subtitle";
 }
@@ -136,24 +139,7 @@ public sealed class MetadataGroup(string key, bool isSection = false) : System.C
         }
     }
 
-    private bool _isPinned;
-
-    /// <summary>A pinned group title shows its rows even while folded.</summary>
-    public bool IsPinned
-    {
-        get => _isPinned;
-        set
-        {
-            if (_isPinned == value)
-                return;
-            _isPinned = value;
-            PropertyChanged?.Invoke(this, new(nameof(IsPinned)));
-            PropertyChanged?.Invoke(this, new(nameof(IsCollapsed)));
-        }
-    }
-
-    /// <summary>Rows hidden: folded and not pinned.</summary>
-    public bool IsCollapsed => !IsExpanded && !IsPinned;
+    public bool IsCollapsed => !IsExpanded;
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 }
