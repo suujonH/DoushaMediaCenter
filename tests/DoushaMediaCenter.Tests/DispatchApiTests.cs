@@ -178,7 +178,7 @@ public sealed class DispatchApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Stale_jobs_are_reclaimed_and_can_be_claimed_again()
+    public async Task Stale_jobs_are_failed_not_requeued()
     {
         var jobId = QueueJob();
         await RegisterAsync();
@@ -188,15 +188,17 @@ public sealed class DispatchApiTests : IAsyncLifetime
         var old = DateTimeOffset.UtcNow.AddMinutes(-31).ToUnixTimeMilliseconds();
         _db.Execute("UPDATE TranscodeJob SET LastReportAt = $t, ClaimedAt = $t WHERE Id = $id", ("$t", old), ("$id", jobId));
         Assert.Equal(1, _service.ReclaimStale());
-        Assert.Equal(JobState.Queued, _store.Get(jobId)!.State);
+        var job = _store.Get(jobId)!;
+        Assert.Equal(JobState.Failed, job.State);
+        Assert.Equal(StageState.Failed, job.Stage(JobStage.Transcode).State);
+        Assert.Contains("Worker 失联", job.Error);
 
         var again = await _client.PostAsJsonAsync(DispatchApi.Prefix + "/jobs/claim", new { freeSlots = 1 });
-        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
-        Assert.Equal(2, _store.Get(jobId)!.Attempts);
+        Assert.Equal(HttpStatusCode.NoContent, again.StatusCode);
     }
 
     [Fact]
-    public async Task Heartbeat_requeues_jobs_a_restarted_worker_no_longer_runs()
+    public async Task Heartbeat_fails_jobs_a_restarted_worker_no_longer_runs()
     {
         var jobId = QueueJob();
         await RegisterAsync();
@@ -206,7 +208,7 @@ public sealed class DispatchApiTests : IAsyncLifetime
             ("$t", DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeMilliseconds()), ("$id", jobId));
         (await _client.PostAsJsonAsync(DispatchApi.Prefix + "/workers/heartbeat", new { slots = 1, running = Array.Empty<string>() }))
             .EnsureSuccessStatusCode();
-        Assert.Equal(JobState.Queued, _store.Get(jobId)!.State);
+        Assert.Equal(JobState.Failed, _store.Get(jobId)!.State);
     }
 
     [Fact]

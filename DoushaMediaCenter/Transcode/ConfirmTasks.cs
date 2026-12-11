@@ -8,43 +8,154 @@ using DoushaMediaCenter.Tasks;
 namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
-/// "确认编码" for one job: copy the original to the NAS archive, upload it to the distribution bucket, then delete
-/// the local copy if the app owns it (it lives in the working directory) and queue the job for workers.
+/// Writes a running stage's progress to its JobStage row (and so raises TranscodeStore.Changed) at most ~4 times a second.
+/// Speed is the average bytes per second since the stage started.
 /// </summary>
-public sealed class ConfirmGroup : TaskGroup
+internal sealed class StageReporter(TranscodeStore store, string jobId, JobStage stage, long total)
 {
-    public ConfirmGroup(TranscodeJobRecord job, PipelineSettings settings, TranscodeStore store)
-        : base(TaskKind.Upload, "确认编码 · " + job.FileName)
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private long _last = -1000;
+
+    public TimeSpan Elapsed => _clock.Elapsed;
+
+    /// <param name="done">Bytes moved so far (may count a verify pass); <paramref name="of"/> is the matching total.</param>
+    public void Report(long done, long of)
     {
-        Job = job;
-        Store = store;
-        ArchiveRoot = settings.Storage.ArchiveRoot?.Trim() ?? throw new InvalidOperationException("未设置 NAS 归档目录");
-        WorkingDirectory = settings.Storage.EffectiveWorkingDirectory;
-        Distribution = settings.Storage.Distribution;
-        ArchivePath = Archive.FullPath(ArchiveRoot, job.Sha256, job.FileName);
-        LocalPath = new[] { job.SourcePath, Library.LocalPaths.Find(job.Sha256) }
-            .FirstOrDefault(path => path != null && File.Exists(path) && new FileInfo(path).Length == job.SourceSize);
-
-        var archive = Add(new ArchiveTask(this));
-        var upload = new UploadSourceTask(this);
-        upload.After(archive);
-        Add(upload);
-        var finish = new FinishConfirmTask(this);
-        finish.After(upload);
-        Add(finish);
+        var now = _clock.ElapsedMilliseconds;
+        if (now - _last < 250 && done < of)
+            return;
+        _last = now;
+        var speed = done / Math.Max(_clock.Elapsed.TotalSeconds, 0.001);
+        store.UpdateStageProgress(jobId, stage, of > 0 ? Math.Round(100.0 * done / of, 1) : null, speed, total);
     }
+}
 
-    public TranscodeJobRecord Job { get; }
-    public TranscodeStore Store { get; }
-    public string ArchiveRoot { get; }
-    public string WorkingDirectory { get; }
-    public S3Location Distribution { get; }
-    public string ArchivePath { get; }
+/// <summary>A task that runs one stage of a job; <see cref="Started"/> tells a cancel whether <c>ExecuteAsync</c> was ever entered.</summary>
+public abstract class StageTask(TaskKind kind, string title) : TrackedTask(kind, title)
+{
+    private volatile bool _started;
 
-    /// <summary>The local original if it is still there unchanged (same size); else the archive copy is read.</summary>
-    public string? LocalPath { get; }
+    public bool Started => _started;
 
-    public string ReadPath => LocalPath ?? ArchivePath;
+    protected void MarkStarted() => _started = true;
+}
+
+/// <summary>
+/// Archive stage of one job: copy the original to the NAS archive (hash-checked), or note that the copy is already there
+/// (same size). Writes its own result to the stage row; <paramref name="finished"/> runs afterwards, whatever the outcome.
+/// A pause or cancel is requested by <see cref="TrackedTask.Cancel"/>, after the caller has set the stage state.
+/// </summary>
+public sealed class ArchiveTask(TranscodeStore store, TranscodeJobRecord job, string archiveRoot, string? localPath, Action finished)
+    : StageTask(TaskKind.Upload, "归档 · " + job.FileName)
+{
+    public string ArchivePath { get; } = Archive.FullPath(archiveRoot, job.Sha256, job.FileName);
+
+    public override IReadOnlyList<string> Pools { get; } =
+        [ResourcePools.Transfer, ResourcePools.Disk(localPath ?? Archive.FullPath(archiveRoot, job.Sha256, job.FileName))];
+
+    public override double Weight => job.SourceSize;
+
+    protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
+    {
+        MarkStarted();
+        try
+        {
+            if (!Directory.Exists(archiveRoot))
+                throw new IOException($"无法访问归档目录 {archiveRoot}");
+            var existing = new FileInfo(ArchivePath);
+            if (existing.Exists && existing.Length == job.SourceSize)
+            {
+                progress.Report(1, "已在归档中");
+                store.EndStage(job.Id, JobStage.Archive, StageState.Running, StageState.Done, total: job.SourceSize);
+                return;
+            }
+            if (localPath is null || !File.Exists(localPath))
+                throw new FileNotFoundException("本地文件不存在，归档中也没有");
+
+            var reporter = new StageReporter(store, job.Id, JobStage.Archive, job.SourceSize);
+            await Archive.CopyVerifiedAsync(localPath, ArchivePath, job.Sha256, (done, total, text) =>
+            {
+                progress.Report(total == 0 ? null : (double)done / total, text);
+                reporter.Report(done, total);
+            }, cancellationToken);
+            Log.Info("Archive", $"Archived {job.FileName} to {ArchivePath}");
+            progress.Report(1, "已归档 · 校验通过");
+            store.EndStage(job.Id, JobStage.Archive, StageState.Running, StageState.Done, total: job.SourceSize);
+        }
+        catch (OperationCanceledException)
+        {
+            // Paused: the state is already Paused. Canceled from the task center: back to not started.
+            store.EndStage(job.Id, JobStage.Archive, StageState.Running, StageState.NotStarted);
+            throw;
+        }
+        catch (Exception e)
+        {
+            store.EndStage(job.Id, JobStage.Archive, StageState.Running, StageState.Failed, $"归档失败：{e.Message}");
+            throw;
+        }
+        finally
+        {
+            finished();
+        }
+    }
+}
+
+/// <summary>
+/// Bucket stage of one job: upload the original (local copy, else the archive copy) to the distribution bucket as
+/// source/&lt;sha256&gt;, or note that the object is already there. Same state handling as <see cref="ArchiveTask"/>.
+/// </summary>
+public sealed class UploadSourceTask(TranscodeStore store, TranscodeJobRecord job, ISourceBucket bucket, string? archivePath,
+    string? localPath, Action finished) : StageTask(TaskKind.Upload, "上传分发桶 · " + job.FileName)
+{
+    // No Disk pool: the upload runs beside the archive copy of the same file.
+    public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Transfer];
+
+    public override double Weight => job.SourceSize;
+
+    protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
+    {
+        MarkStarted();
+        try
+        {
+            using var s3 = bucket;
+            var key = S3Storage.SourceKey(job.Sha256);
+            if (await s3.GetSizeAsync(key, cancellationToken) == job.SourceSize)
+            {
+                progress.Report(1, "分发桶中已有");
+                store.EndStage(job.Id, JobStage.Bucket, StageState.Running, StageState.Done, total: job.SourceSize);
+                return;
+            }
+            // The local copy may have gone since this task was made; the archive copy was verified when it was written.
+            var path = localPath is { } local && File.Exists(local) ? local
+                : archivePath is { } archived && File.Exists(archived) ? archived
+                : throw new FileNotFoundException("本地文件和归档副本都不存在，无法上传");
+            var reporter = new StageReporter(store, job.Id, JobStage.Bucket, job.SourceSize);
+            await s3.UploadAsync(path, key, (done, total) =>
+            {
+                var fraction = total > 0 ? (double)done / total : 0;
+                var speed = done / Math.Max(reporter.Elapsed.TotalSeconds, 0.001);
+                progress.Report(fraction, $"{Archive.Size(done)} / {Archive.Size(total)} · {Archive.Size((long)speed)}/s");
+                reporter.Report(done, total);
+            }, cancellationToken);
+            Log.Info("Upload", $"Uploaded {job.FileName} to {key}");
+            progress.Report(1, "已上传");
+            store.EndStage(job.Id, JobStage.Bucket, StageState.Running, StageState.Done, total: job.SourceSize);
+        }
+        catch (OperationCanceledException)
+        {
+            store.EndStage(job.Id, JobStage.Bucket, StageState.Running, StageState.NotStarted);
+            throw;
+        }
+        catch (Exception e)
+        {
+            store.EndStage(job.Id, JobStage.Bucket, StageState.Running, StageState.Failed, $"上传分发桶失败：{e.Message}");
+            throw;
+        }
+        finally
+        {
+            finished();
+        }
+    }
 }
 
 /// <summary>NAS archive layout: &lt;root&gt;/&lt;sha 2&gt;/&lt;sha&gt;.&lt;ext&gt;.</summary>
@@ -150,89 +261,4 @@ public static class Archive
     }
 
     public static string Size(long bytes) => Library.Size.Format(bytes);
-}
-
-/// <summary>Copies the original into the NAS archive; skipped when a copy of the same size is already there.</summary>
-public sealed class ArchiveTask(ConfirmGroup job) : TrackedTask(TaskKind.Upload, "复制到 NAS 归档")
-{
-    public override IReadOnlyList<string> Pools { get; } =
-        [ResourcePools.Transfer, ResourcePools.Disk(job.ReadPath)];
-
-    public override double Weight => job.Job.SourceSize;
-
-    protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
-    {
-        if (!Directory.Exists(job.ArchiveRoot))
-            throw new IOException($"无法访问归档目录 {job.ArchiveRoot}");
-        var existing = new FileInfo(job.ArchivePath);
-        if (existing.Exists && existing.Length == job.Job.SourceSize)
-        {
-            progress.Report(1, "已在归档中");
-            return;
-        }
-        if (job.LocalPath is not { } source)
-            throw new FileNotFoundException("本地文件不存在，归档中也没有");
-
-        job.Store.SetLocalProgress(job.Job.Id, "Archiving", 0);
-        await Archive.CopyVerifiedAsync(source, job.ArchivePath, job.Job.Sha256, (done, total, text) =>
-        {
-            progress.Report(total == 0 ? null : (double)done / total, text);
-        }, cancellationToken);
-        Log.Info("Archive", $"Archived {job.Job.FileName} to {job.ArchivePath}");
-        progress.Report(1, "已归档 · 校验通过");
-    }
-}
-
-/// <summary>Uploads the original (local copy, else the archive copy) to the distribution bucket as source/&lt;sha256&gt;.</summary>
-public sealed class UploadSourceTask(ConfirmGroup job) : TrackedTask(TaskKind.Upload, "上传到 S3 分发桶")
-{
-    public override IReadOnlyList<string> Pools { get; } =
-        [ResourcePools.Transfer, ResourcePools.Disk(job.ReadPath)];
-
-    public override double Weight => job.Job.SourceSize;
-
-    protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
-    {
-        using var s3 = new S3Storage(job.Distribution);
-        var key = S3Storage.SourceKey(job.Job.Sha256);
-        if (await s3.GetSizeAsync(key, cancellationToken) == job.Job.SourceSize)
-        {
-            progress.Report(1, "分发桶中已有");
-            return;
-        }
-        // The local copy may have gone since the group was made; the archive copy was verified just before.
-        var path = job.LocalPath is { } local && File.Exists(local) ? local : job.ArchivePath;
-        var clock = Stopwatch.StartNew();
-        await s3.UploadAsync(path, key, (done, total) =>
-        {
-            var speed = (long)(done / Math.Max(clock.Elapsed.TotalSeconds, 0.001));
-            var fraction = total > 0 ? (double)done / total : 0;
-            progress.Report(fraction, $"{Archive.Size(done)} / {Archive.Size(total)} · {Archive.Size(speed)}/s");
-            job.Store.SetLocalProgress(job.Job.Id, "Uploading", Math.Round(fraction * 100, 1));
-        }, cancellationToken);
-        Log.Info("Upload", $"Uploaded {job.Job.FileName} to {key}");
-        progress.Report(1, "已上传");
-    }
-}
-
-/// <summary>
-/// Deletes the local copy if it lives in the app's working directory (a copy the app made); the user's own files are
-/// never deleted. Then hands the job to the workers.
-/// </summary>
-public sealed class FinishConfirmTask(ConfirmGroup job) : TrackedTask(TaskKind.Save, "排队等待 Worker")
-{
-    protected internal override Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
-    {
-        var message = "已加入队列";
-        if (job.LocalPath is { } local && Archive.IsInside(local, job.WorkingDirectory))
-        {
-            Archive.TryDelete(local);
-            message += " · 已删除工作目录中的副本";
-            Log.Info("Archive", $"Deleted working copy {local}");
-        }
-        if (job.Store.Get(job.Job.Id) is { State: JobState.Archiving })
-            job.Store.SetState(job.Job.Id, JobState.Queued);
-        progress.Report(1, message);
-        return Task.CompletedTask;
-    }
 }

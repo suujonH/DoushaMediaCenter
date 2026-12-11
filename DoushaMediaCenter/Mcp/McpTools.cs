@@ -198,11 +198,11 @@ public sealed class McpTools(McpBackend backend)
     }
 
     [McpServerTool(Name = "queue_transcode")]
-    [Description("把已登记的视频加入转码列表。Add recorded videos to the transcode list. confirm=确认编码 now (archive + upload); default from settings.")]
+    [Description("把已登记的视频加入转码列表。Add recorded videos to the transcode list. confirm=确认编码 now (the job is queued for workers once the source is in the distribution bucket); default from settings. Archiving starts on add either way.")]
     public async Task<string> QueueTranscode(
         [Description("文件 sha256 列表 / file hashes")] string[] sha256,
         [Description("预设名，省略则用默认预设 / preset name; default preset if omitted")] string? preset = null,
-        [Description("是否立即确认编码（归档并上传）；省略则按设置 / archive and upload now; settings default if omitted")] bool? confirm = null)
+        [Description("是否立即确认编码；省略则按设置 / confirm now; settings default if omitted")] bool? confirm = null)
     {
         if (sha256 is not { Length: > 0 })
             throw Fail("sha256 为空 / sha256 is empty");
@@ -234,7 +234,7 @@ public sealed class McpTools(McpBackend backend)
     [McpServerTool(Name = "list_jobs", ReadOnly = true)]
     [Description("转码任务列表（最新在前）。List transcode jobs, newest first.")]
     public string ListJobs(
-        [Description("按状态筛选 / filter by state: Pending, Archiving, Queued, Running, Completed, Failed, Canceled")] string? state = null,
+        [Description("按状态筛选 / filter by state: Pending (not confirmed or paused), Archiving (confirmed, waiting for the bucket), Queued, Running, Completed, Failed, Canceled")] string? state = null,
         [Description("最多返回条数 / max rows")] int limit = 100)
     {
         JobState? wanted = null;
@@ -259,7 +259,7 @@ public sealed class McpTools(McpBackend backend)
     }
 
     [McpServerTool(Name = "retry_job")]
-    [Description("重试失败/已取消的任务，或确认编码待处理的任务。Retry a failed or canceled job, or confirm a pending one.")]
+    [Description("重试失败/已取消的任务（重试失败的那个阶段），或确认编码待处理的任务。Retry a failed job (its failed stage) or a canceled one, or confirm a pending one.")]
     public string RetryJob([Description("任务 id / job id")] string id)
     {
         var job = ResolveJob(id);
@@ -420,6 +420,7 @@ public sealed class McpTools(McpBackend backend)
         j.WorkerId,
         j.Attempts,
         j.Error,
+        stages = j.Stages.Select(st => new { st.Stage, st.State, st.Progress, st.Speed, st.SpeedIsMultiplier, st.Error }),
         j.SourceSize,
         j.CreatedAt,
         j.UpdatedAt,

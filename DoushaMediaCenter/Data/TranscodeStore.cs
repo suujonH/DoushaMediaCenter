@@ -4,9 +4,12 @@ namespace DoushaMediaCenter.Data;
 
 public enum JobState
 {
-    /// <summary>In the list, waiting for 确认编码.</summary>
+    /// <summary>In the list, not eligible for workers: waiting for 确认编码, or held by pausing Transcode / Process.</summary>
     Pending,
-    /// <summary>Being copied to the NAS archive and uploaded to the distribution bucket.</summary>
+    /// <summary>
+    /// Confirmed (确认编码) but not yet queued: waiting for the source to reach the distribution bucket. Archive and
+    /// Bucket work before confirmation does not change the state (the job stays Pending, so it can still be confirmed).
+    /// </summary>
     Archiving,
     /// <summary>Waiting for a worker.</summary>
     Queued,
@@ -23,6 +26,15 @@ public sealed record TranscodeJobRecord(
     DateTimeOffset? FinishedAt, long SourceSize)
 {
     public bool IsFinished => State is JobState.Completed or JobState.Failed or JobState.Canceled;
+
+    /// <summary>Every <see cref="JobStage"/> in order, one record each.</summary>
+    public IReadOnlyList<StageRecord> Stages { get; init; } =
+        Enum.GetValues<JobStage>().Select(s => new StageRecord(s, StageState.NotStarted)).ToList();
+
+    /// <summary>Length of the source video in seconds, if known.</summary>
+    public double? Duration { get; init; }
+
+    public StageRecord Stage(JobStage stage) => Stages.First(s => s.Stage == stage);
 }
 
 public sealed record WorkerRecord(
@@ -34,13 +46,13 @@ public sealed record TranscodeOutputRecord(string Sha256, string JobId, string M
 /// Rows of TranscodeJob, TranscodeOutput and Worker. Called from the UI, tasks and the dispatch server's request
 /// threads; every write raises <see cref="Changed"/> (on the writing thread).
 /// </summary>
-public sealed class TranscodeStore(ResourceDatabase database)
+public sealed partial class TranscodeStore(ResourceDatabase database)
 {
     private const string JobColumns =
         "j.Id, j.Sha256, j.FileName, j.SourcePath, j.Preset, j.Plan, j.State, j.Phase, j.Progress, j.Speed, j.WorkerId, " +
-        "j.Attempts, j.Error, j.ErrorLog, j.CreatedAt, j.UpdatedAt, j.ClaimedAt, j.LastReportAt, j.FinishedAt, f.Size";
+        "j.Attempts, j.Error, j.ErrorLog, j.CreatedAt, j.UpdatedAt, j.ClaimedAt, j.LastReportAt, j.FinishedAt, f.Size, m.Duration";
 
-    private const string JobFrom = "FROM TranscodeJob j JOIN File f ON f.Sha256 = j.Sha256";
+    private const string JobFrom = "FROM TranscodeJob j JOIN File f ON f.Sha256 = j.Sha256 LEFT JOIN MediaInfo m ON m.Sha256 = j.Sha256";
 
     // Claims must not hand one job to two workers.
     private readonly Lock _claimGate = new();
@@ -52,32 +64,49 @@ public sealed class TranscodeStore(ResourceDatabase database)
     public void Add(string id, string sha256, string fileName, string? sourcePath, string preset, string plan, JobState state)
     {
         var now = Now();
-        Execute("INSERT INTO TranscodeJob (Id, Sha256, FileName, SourcePath, Preset, Plan, State, CreatedAt, UpdatedAt) " +
-                "VALUES ($id, $sha, $name, $path, $preset, $plan, $state, $now, $now)",
-            ("$id", id), ("$sha", sha256), ("$name", fileName), ("$path", sourcePath), ("$preset", preset), ("$plan", plan),
-            ("$state", state.ToString()), ("$now", now));
+        Transact(c =>
+        {
+            Run(c, "INSERT INTO TranscodeJob (Id, Sha256, FileName, SourcePath, Preset, Plan, State, CreatedAt, UpdatedAt) " +
+                   "VALUES ($id, $sha, $name, $path, $preset, $plan, $state, $now, $now)",
+                ("$id", id), ("$sha", sha256), ("$name", fileName), ("$path", sourcePath), ("$preset", preset), ("$plan", plan),
+                ("$state", state.ToString()), ("$now", now));
+            EnsureStages(c, id);
+            return 1;
+        });
     }
 
-    public IReadOnlyList<TranscodeJobRecord> List() => QueryJobs($"SELECT {JobColumns} {JobFrom} ORDER BY j.CreatedAt DESC");
+    public IReadOnlyList<TranscodeJobRecord> List() => QueryJobs("ORDER BY j.CreatedAt DESC");
 
-    public TranscodeJobRecord? Get(string id) =>
-        QueryJobs($"SELECT {JobColumns} {JobFrom} WHERE j.Id = $id", ("$id", id)).FirstOrDefault();
+    public TranscodeJobRecord? Get(string id) => QueryJobs("WHERE j.Id = $id", ("$id", id)).FirstOrDefault();
 
     /// <summary>A job of this file that has not finished, if any.</summary>
     public TranscodeJobRecord? FindActive(string sha256) =>
-        QueryJobs($"SELECT {JobColumns} {JobFrom} WHERE j.Sha256 = $sha AND j.State NOT IN ('Completed', 'Failed', 'Canceled') LIMIT 1",
-            ("$sha", sha256)).FirstOrDefault();
+        QueryJobs("WHERE j.Sha256 = $sha AND j.State NOT IN ('Completed', 'Failed', 'Canceled') LIMIT 1", ("$sha", sha256)).FirstOrDefault();
 
-    /// <summary>Sets the state, clearing worker progress; an error (or null) replaces the previous one.</summary>
+    /// <summary>
+    /// Sets the state, clearing worker progress; an error (or null) replaces the previous one. Canceled also puts
+    /// running, paused and confirmed stages back to not started (finished stages keep their result).
+    /// </summary>
     public void SetState(string id, JobState state, string? error = null, string? errorLog = null)
     {
         var finished = state is JobState.Completed or JobState.Failed or JobState.Canceled;
-        Execute("UPDATE TranscodeJob SET State = $state, Error = $error, ErrorLog = $log, UpdatedAt = $now, " +
-                "FinishedAt = $finished, Phase = CASE WHEN $keep THEN Phase ELSE NULL END, Speed = NULL, " +
-                "Progress = CASE WHEN $keep THEN Progress ELSE NULL END, " +
-                "WorkerId = CASE WHEN $keep THEN WorkerId ELSE NULL END WHERE Id = $id",
-            ("$state", state.ToString()), ("$error", error), ("$log", errorLog), ("$now", Now()),
-            ("$finished", finished ? Now() : null), ("$keep", finished ? 1 : 0), ("$id", id));
+        Transact(c =>
+        {
+            EnsureStages(c, id);
+            var n = Run(c, "UPDATE TranscodeJob SET State = $state, Error = $error, ErrorLog = $log, UpdatedAt = $now, " +
+                           "FinishedAt = $finished, Phase = CASE WHEN $keep THEN Phase ELSE NULL END, Speed = NULL, " +
+                           "Progress = CASE WHEN $keep THEN Progress ELSE NULL END, " +
+                           "WorkerId = CASE WHEN $keep THEN WorkerId ELSE NULL END WHERE Id = $id",
+                ("$state", state.ToString()), ("$error", error), ("$log", errorLog), ("$now", Now()),
+                ("$finished", finished ? Now() : null), ("$keep", finished ? 1 : 0), ("$id", id));
+            if (n > 0 && state == JobState.Canceled)
+            {
+                Run(c, "UPDATE JobStage SET State = 'NotStarted', Progress = NULL, Speed = NULL, SpeedIsMultiplier = 0, Total = NULL, " +
+                       "Phase = NULL, Error = NULL, UpdatedAt = $now WHERE JobId = $id AND (State IN ('Running', 'Paused') OR Stage = 'Confirm')",
+                    ("$now", Now()), ("$id", id));
+            }
+            return n;
+        });
     }
 
     /// <summary>Sets where the original is and the name shown for the job.</summary>
@@ -90,11 +119,6 @@ public sealed class TranscodeStore(ResourceDatabase database)
         Execute("UPDATE TranscodeJob SET Preset = $preset, Plan = $plan, UpdatedAt = $now WHERE Id = $id AND State IN ('Pending', 'Failed', 'Canceled')",
             ("$preset", preset), ("$plan", plan), ("$now", Now()), ("$id", id));
 
-    /// <summary>Shows upload progress of 确认编码 (Archiving) in the job list.</summary>
-    public void SetLocalProgress(string id, string phase, double? percent) =>
-        Execute("UPDATE TranscodeJob SET Phase = $phase, Progress = $percent, UpdatedAt = $now WHERE Id = $id AND State = 'Archiving'",
-            ("$phase", phase), ("$percent", percent), ("$now", Now()), ("$id", id));
-
     public void Delete(string id) => Execute("DELETE FROM TranscodeJob WHERE Id = $id", ("$id", id));
 
     /// <summary>Hands the oldest queued job to <paramref name="workerId"/>; null if none is queued.</summary>
@@ -102,23 +126,67 @@ public sealed class TranscodeStore(ResourceDatabase database)
     {
         lock (_claimGate)
         {
-            var job = QueryJobs($"SELECT {JobColumns} {JobFrom} WHERE j.State = 'Queued' ORDER BY j.CreatedAt LIMIT 1").FirstOrDefault();
+            var job = QueryJobs("WHERE j.State = 'Queued' ORDER BY j.CreatedAt LIMIT 1").FirstOrDefault();
             if (job == null)
                 return null;
             var now = Now();
-            Execute("UPDATE TranscodeJob SET State = 'Running', WorkerId = $worker, ClaimedAt = $now, LastReportAt = $now, " +
-                    "UpdatedAt = $now, Attempts = Attempts + 1, Phase = NULL, Progress = 0, Speed = NULL, Error = NULL, ErrorLog = NULL " +
-                    "WHERE Id = $id AND State = 'Queued'",
-                ("$worker", workerId), ("$now", now), ("$id", job.Id));
-            return Get(job.Id);
+            var claimed = Transact(c =>
+            {
+                EnsureStages(c, job.Id);
+                var n = Run(c, "UPDATE TranscodeJob SET State = 'Running', WorkerId = $worker, ClaimedAt = $now, LastReportAt = $now, " +
+                               "UpdatedAt = $now, Attempts = Attempts + 1, Phase = NULL, Progress = 0, Speed = NULL, Error = NULL, ErrorLog = NULL " +
+                               "WHERE Id = $id AND State = 'Queued'",
+                    ("$worker", workerId), ("$now", now), ("$id", job.Id));
+                if (n > 0)
+                {
+                    Upsert(c, job.Id, new StageRecord(JobStage.Transcode, StageState.Running, 0));
+                    Upsert(c, job.Id, new StageRecord(JobStage.Process, StageState.NotStarted));
+                }
+                return n;
+            });
+            return claimed > 0 ? Get(job.Id) : null;
         }
     }
 
-    /// <summary>False if the job is not running on this worker (canceled, reclaimed, or someone else's).</summary>
+    /// <summary>
+    /// False if the job is not running on this worker (canceled, paused, reclaimed, or someone else's). The phase decides
+    /// the stage: Uploading is Process (Transcode is then done); the others are Transcode.
+    /// </summary>
     public bool ReportProgress(string id, string workerId, string phase, double percent, double? speed) =>
-        Execute("UPDATE TranscodeJob SET Phase = $phase, Progress = $percent, Speed = $speed, LastReportAt = $now, UpdatedAt = $now " +
-                "WHERE Id = $id AND WorkerId = $worker AND State = 'Running'",
-            ("$phase", phase), ("$percent", percent), ("$speed", speed), ("$now", Now()), ("$id", id), ("$worker", workerId)) > 0;
+        Transact(c =>
+        {
+            EnsureStages(c, id);
+            var n = Run(c, "UPDATE TranscodeJob SET Phase = $phase, Progress = $percent, Speed = $speed, LastReportAt = $now, UpdatedAt = $now " +
+                           "WHERE Id = $id AND WorkerId = $worker AND State = 'Running'",
+                ("$phase", phase), ("$percent", percent), ("$speed", speed), ("$now", Now()), ("$id", id), ("$worker", workerId));
+            if (n == 0)
+                return 0;
+            if (phase == "Uploading")
+            {
+                Upsert(c, id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
+                Upsert(c, id, new StageRecord(JobStage.Process, StageState.Running, percent, speed, Phase: phase));
+            }
+            else
+            {
+                Upsert(c, id, new StageRecord(JobStage.Transcode, StageState.Running, percent, speed, phase == "Transcoding", Phase: phase));
+                Upsert(c, id, new StageRecord(JobStage.Process, StageState.NotStarted));
+            }
+            return n;
+        }) > 0;
+
+    /// <summary>MediaCenter starts recording the finished output (Process stays Running until <see cref="Complete"/>).</summary>
+    public void BeginProcessing(string id, string workerId) =>
+        Transact(c =>
+        {
+            EnsureStages(c, id);
+            var running = Run(c, "UPDATE TranscodeJob SET UpdatedAt = $now WHERE Id = $id AND WorkerId = $worker AND State = 'Running'",
+                ("$now", Now()), ("$id", id), ("$worker", workerId));
+            if (running == 0)
+                return 0;
+            Upsert(c, id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
+            Upsert(c, id, new StageRecord(JobStage.Process, StageState.Running, 100, Phase: "Processing"));
+            return 1;
+        });
 
     /// <summary>Marks the job completed and stores its manifest as the file's output (replacing an older one).</summary>
     public bool Complete(string id, string workerId, string manifest)
@@ -126,6 +194,7 @@ public sealed class TranscodeStore(ResourceDatabase database)
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction();
         var now = Now();
+        EnsureStages(connection, id);
         var updated = Run(connection,
             "UPDATE TranscodeJob SET State = 'Completed', Progress = 100, Phase = NULL, Speed = NULL, Error = NULL, " +
             "FinishedAt = $now, UpdatedAt = $now, LastReportAt = $now WHERE Id = $id AND WorkerId = $worker AND State = 'Running'",
@@ -136,15 +205,19 @@ public sealed class TranscodeStore(ResourceDatabase database)
             "INSERT INTO TranscodeOutput (Sha256, JobId, Manifest, CompletedAt) SELECT Sha256, Id, $manifest, $now FROM TranscodeJob WHERE Id = $id " +
             "ON CONFLICT (Sha256) DO UPDATE SET JobId = excluded.JobId, Manifest = excluded.Manifest, CompletedAt = excluded.CompletedAt",
             ("$manifest", manifest), ("$now", now), ("$id", id));
+        Upsert(connection, id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
+        Upsert(connection, id, new StageRecord(JobStage.Process, StageState.Done, 100));
         transaction.Commit();
         Changed?.Invoke();
         return true;
     }
 
+    /// <summary>
+    /// The worker reports a failure: the job fails, the active stage is Failed and nothing is queued again (a retry is the
+    /// user's call). The source is deleted from the bucket by the caller, so Bucket goes back to not started.
+    /// </summary>
     public bool Fail(string id, string workerId, string error, string? log) =>
-        Execute("UPDATE TranscodeJob SET State = 'Failed', Error = $error, ErrorLog = $log, Speed = NULL, FinishedAt = $now, UpdatedAt = $now " +
-                "WHERE Id = $id AND WorkerId = $worker AND State = 'Running'",
-            ("$error", error), ("$log", log), ("$now", Now()), ("$id", id), ("$worker", workerId)) > 0;
+        Transact(c => FailRunning(c, id, workerId, error, log, sourceDeleted: true)) > 0;
 
     /// <summary>A heartbeat keeps the jobs the worker says it runs alive.</summary>
     public void TouchJobs(string workerId, IEnumerable<string> running)
@@ -155,26 +228,24 @@ public sealed class TranscodeStore(ResourceDatabase database)
     }
 
     /// <summary>
-    /// Puts back in the queue the running jobs with no report since <paramref name="cutoff"/>, and those this worker
+    /// Fails (never requeues) the running jobs with no report since <paramref name="cutoff"/>, and those this worker
     /// (if given) no longer lists although it claimed them before <paramref name="claimedBefore"/> (it restarted).
+    /// The active stage is marked Failed with "Worker 失联". Returns how many jobs failed.
     /// </summary>
-    public int Requeue(DateTimeOffset cutoff, string? workerId = null, IReadOnlyCollection<string>? running = null,
+    public int FailLost(DateTimeOffset cutoff, string? workerId = null, IReadOnlyCollection<string>? running = null,
         DateTimeOffset? claimedBefore = null)
     {
-        var count = Execute(
-            "UPDATE TranscodeJob SET State = 'Queued', WorkerId = NULL, Phase = NULL, Progress = NULL, Speed = NULL, " +
-            "Error = 'Worker 无响应，已重新排队', UpdatedAt = $now WHERE State = 'Running' AND coalesce(LastReportAt, ClaimedAt, 0) < $cutoff",
-            ("$now", Now()), ("$cutoff", cutoff.ToUnixTimeMilliseconds()));
+        var count = 0;
+        foreach (var job in QueryJobs("WHERE j.State = 'Running' AND coalesce(j.LastReportAt, j.ClaimedAt, 0) < $cutoff",
+                     ("$cutoff", cutoff.ToUnixTimeMilliseconds())))
+            count += Transact(c => FailRunning(c, job.Id, null, "Worker 失联：长时间没有进度上报", null, sourceDeleted: false));
         if (workerId != null && running != null && claimedBefore is { } before)
         {
-            foreach (var job in QueryJobs($"SELECT {JobColumns} {JobFrom} WHERE j.State = 'Running' AND j.WorkerId = $worker AND j.ClaimedAt < $before",
+            foreach (var job in QueryJobs("WHERE j.State = 'Running' AND j.WorkerId = $worker AND j.ClaimedAt < $before",
                          ("$worker", workerId), ("$before", before.ToUnixTimeMilliseconds())))
             {
-                if (running.Contains(job.Id))
-                    continue;
-                count += Execute("UPDATE TranscodeJob SET State = 'Queued', WorkerId = NULL, Phase = NULL, Progress = NULL, Speed = NULL, " +
-                                 "Error = 'Worker 重启，已重新排队', UpdatedAt = $now WHERE Id = $id AND State = 'Running'",
-                    ("$now", Now()), ("$id", job.Id));
+                if (!running.Contains(job.Id))
+                    count += Transact(c => FailRunning(c, job.Id, null, "Worker 失联：重启后不再运行此任务", null, sourceDeleted: false));
             }
         }
         return count;
@@ -248,21 +319,68 @@ public sealed class TranscodeStore(ResourceDatabase database)
         return command;
     }
 
-    private List<TranscodeJobRecord> QueryJobs(string sql, params (string Name, object? Value)[] values)
+    /// <summary><paramref name="tail"/> is what follows the FROM clause (WHERE / ORDER BY / LIMIT).</summary>
+    private List<TranscodeJobRecord> QueryJobs(string tail, params (string Name, object? Value)[] values)
     {
         using var connection = database.Open();
-        using var command = Command(connection, sql, values);
-        using var reader = command.ExecuteReader();
         var list = new List<TranscodeJobRecord>();
-        while (reader.Read())
+        using (var command = Command(connection, $"SELECT {JobColumns} {JobFrom} {tail}", values))
         {
-            list.Add(new TranscodeJobRecord(
-                reader.GetString(0), reader.GetString(1), reader.GetString(2), Text(reader, 3), reader.GetString(4),
-                reader.GetString(5), Enum.Parse<JobState>(reader.GetString(6)), Text(reader, 7), Real(reader, 8), Real(reader, 9),
-                Text(reader, 10), reader.GetInt32(11), Text(reader, 12), Text(reader, 13), Time(reader, 14)!.Value,
-                Time(reader, 15)!.Value, Time(reader, 16), Time(reader, 17), Time(reader, 18), reader.GetInt64(19)));
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                list.Add(new TranscodeJobRecord(
+                    reader.GetString(0), reader.GetString(1), reader.GetString(2), Text(reader, 3), reader.GetString(4),
+                    reader.GetString(5), Enum.Parse<JobState>(reader.GetString(6)), Text(reader, 7), Real(reader, 8), Real(reader, 9),
+                    Text(reader, 10), reader.GetInt32(11), Text(reader, 12), Text(reader, 13), Time(reader, 14)!.Value,
+                    Time(reader, 15)!.Value, Time(reader, 16), Time(reader, 17), Time(reader, 18), reader.GetInt64(19))
+                {
+                    Duration = reader.IsDBNull(20) ? null : reader.GetInt64(20) / 1000.0,
+                });
+            }
+        }
+        if (list.Count == 0)
+            return list;
+
+        // Stage rows of the same jobs; a job with no rows (made before stages existed) gets them derived from its state.
+        var rows = new Dictionary<string, List<StageRecord>>();
+        using (var command = Command(connection,
+                   $"SELECT s.JobId, {StageColumns} FROM JobStage s WHERE s.JobId IN (SELECT j.Id {JobFrom} {tail})", values))
+        {
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                if (!rows.TryGetValue(reader.GetString(0), out var stages))
+                    rows[reader.GetString(0)] = stages = [];
+                stages.Add(ReadStage(reader, 1));
+            }
+        }
+        for (var i = 0; i < list.Count; i++)
+        {
+            var job = list[i];
+            list[i] = job with
+            {
+                Stages = rows.TryGetValue(job.Id, out var stored)
+                    ? Enum.GetValues<JobStage>().Select(s => stored.FirstOrDefault(r => r.Stage == s) ?? new StageRecord(s, StageState.NotStarted)).ToList()
+                    : DeriveStages(job.State, job.Phase, job.WorkerId, job.Progress, job.Speed, job.Error),
+            };
         }
         return list;
+    }
+
+    /// <summary>Runs <paramref name="work"/> in a transaction; raises <see cref="Changed"/> if it changed any row. Returns the count.</summary>
+    private int Transact(Func<SqliteConnection, int> work)
+    {
+        int count;
+        using (var connection = database.Open())
+        {
+            using var transaction = connection.BeginTransaction();
+            count = work(connection);
+            transaction.Commit();
+        }
+        if (count > 0)
+            Changed?.Invoke();
+        return count;
     }
 
     private List<WorkerRecord> QueryWorkers(string sql, params (string Name, object? Value)[] values)

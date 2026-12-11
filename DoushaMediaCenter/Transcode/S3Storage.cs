@@ -7,8 +7,19 @@ using S3Location = DoushaMediaCenter.Settings.S3Location;
 
 namespace DoushaMediaCenter.Transcode;
 
+/// <summary>What the transcode list needs from the distribution bucket; replaceable in tests.</summary>
+public interface ISourceBucket : IDisposable
+{
+    /// <summary>The object's size, or null if it does not exist.</summary>
+    Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken);
+
+    Task UploadAsync(string path, string key, Action<long, long> progress, CancellationToken cancellationToken);
+
+    Task DeleteAsync(string key, CancellationToken cancellationToken);
+}
+
 /// <summary>One configured S3 bucket (distribution or media). Credentials come from settings and are never logged.</summary>
-public sealed class S3Storage : IDisposable
+public sealed class S3Storage : ISourceBucket
 {
     private const long PartSize = 64L << 20;
 

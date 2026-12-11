@@ -49,6 +49,9 @@ public static class FileRekey
         var now = TranscodeStore.Now();
         Run(connection, "UPDATE TranscodeJob SET FileName = $name, SourcePath = $path, UpdatedAt = $now WHERE Sha256 = $new",
             ("$name", newFileName), ("$path", localPath), ("$now", now), ("$new", newFile.Sha256));
+        // Stage rows describe the old content; without rows a Pending job shows every stage as not started.
+        Run(connection, "DELETE FROM JobStage WHERE JobId IN (SELECT Id FROM TranscodeJob WHERE Sha256 = $new AND State <> 'Completed')",
+            ("$new", newFile.Sha256));
         Run(connection,
             "UPDATE TranscodeJob SET State = 'Pending', Phase = NULL, Progress = NULL, Speed = NULL, WorkerId = NULL, Attempts = 0, " +
             "Error = NULL, ErrorLog = NULL, ClaimedAt = NULL, LastReportAt = NULL, FinishedAt = NULL " +

@@ -19,20 +19,17 @@ public class DeleteOriginalTests
         db.Execute("INSERT INTO File (Sha256, Size, LastModified, Mime, Imported) VALUES ($sha, $size, 0, 'video/mp2t', 1)",
             ("$sha", sha), ("$size", bytes.Length));
         var store = new TranscodeStore(db.Database);
-        store.Add("job", sha, "片段.ts", original, "p", "{}", JobState.Archiving);
+        store.Add("job", sha, "片段.ts", original, "p", "{}", JobState.Pending);
 
-        var settings = new PipelineSettings();
-        settings.Storage.ArchiveRoot = Path.Combine(db.Directory, "nas");
-        settings.Storage.WorkingDirectory = Path.Combine(db.Directory, "work");
-        Directory.CreateDirectory(settings.Storage.ArchiveRoot);
-        var group = new ConfirmGroup(store.Get("job")!, settings, store);
-        var archive = new ArchiveTask(group);
+        var archiveRoot = Path.Combine(db.Directory, "nas");
+        Directory.CreateDirectory(archiveRoot);
+        var job = store.Get("job")!;
+        store.SetStage("job", new StageRecord(JobStage.Archive, StageState.Running, 0));
+        var archive = new ArchiveTask(store, job, archiveRoot, original, () => { });
         await archive.ExecuteAsync(new TaskProgress(archive), CancellationToken.None);
-        var finish = new FinishConfirmTask(group);
-        await finish.ExecuteAsync(new TaskProgress(finish), CancellationToken.None);
 
-        Assert.Equal(sha, Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(group.ArchivePath))));
-        return (File.Exists(original), File.Exists(group.ArchivePath), store.Get("job")!.State.ToString());
+        Assert.Equal(sha, Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(archive.ArchivePath))));
+        return (File.Exists(original), File.Exists(archive.ArchivePath), store.Get("job")!.Stage(JobStage.Archive).State.ToString());
     }
 
     [Fact]
@@ -41,6 +38,6 @@ public class DeleteOriginalTests
         var (original, archive, state) = await RunAsync();
         Assert.True(original);
         Assert.True(archive);
-        Assert.Equal(nameof(JobState.Queued), state);
+        Assert.Equal(nameof(StageState.Done), state);
     }
 }

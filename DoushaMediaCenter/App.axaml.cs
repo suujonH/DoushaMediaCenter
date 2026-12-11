@@ -44,6 +44,7 @@ public partial class App : Application
         DispatchService = new DispatchService(Transcode.Store, () => Pipeline.Value.Dispatch, new S3DispatchStorage(Pipeline, Transcode));
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
+        PipelineSettingsChanged += () => _ = Task.Run(Transcode.StartPendingWork);
         Libraries = new LibraryService(Database, Pipeline);
         Publisher = new CatalogPublisher(Database, Pipeline);
         Mcp = new McpHost(this);
@@ -113,6 +114,8 @@ public partial class App : Application
         Theme.Load();
         _ = Dispatch.ApplyAsync();
         _ = Mcp.Server.ApplyAsync();
+        // Unfinished jobs pick up archiving / uploading again (stages a previous session left Running).
+        _ = Task.Run(Transcode.StartPendingWork);
         Log.Info("App", $"Started, database {Database.FilePath}");
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)

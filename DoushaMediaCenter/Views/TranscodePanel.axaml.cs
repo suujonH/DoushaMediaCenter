@@ -3,6 +3,8 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.VisualTree;
+using DoushaMediaCenter.Controls;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
@@ -89,6 +91,27 @@ public partial class TranscodePanel : UserControl
         RetryItem.Click += (_, _) => ForSelected(r => r.State is JobState.Failed or JobState.Canceled, service.Retry);
         CancelItem.Click += (_, _) => ForSelected(r => !r.Record.IsFinished, service.Cancel);
         RemoveItem.Click += (_, _) => ForSelected(r => r.Record.IsFinished, service.Remove);
+        UploadItem.Click += (_, _) => ForSelected(r => r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running),
+            service.UploadToBucket);
+        // Stage icons: running -> pause, paused -> resume, failed -> retry.
+        Jobs.AddHandler(TappedEvent, (_, e) =>
+        {
+            if (e.Source is not StageIcon { DataContext: StageVm { State: StageState.Running or StageState.Paused or StageState.Failed } vm } icon
+                || icon.FindAncestorOfType<ListBoxItem>()?.DataContext is not JobRow row)
+                return;
+            e.Handled = true;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    service.ToggleStage(row.Id, vm.Stage);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("Transcode", ex.Message);
+                }
+            });
+        });
         CopyErrorItem.Click += async (_, _) =>
         {
             var text = string.Join("\n\n", SelectedRows().Where(r => r.Error != null)
@@ -218,6 +241,7 @@ public partial class TranscodePanel : UserControl
         RemoveItem.IsEnabled = SelectedRows().Any(r => r.Record.IsFinished);
         CopyErrorItem.IsEnabled = SelectedRows().Any(r => r.Error != null);
         LibraryItem.IsEnabled = SelectedRows().Count > 0;
+        UploadItem.IsEnabled = SelectedRows().Any(r => r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running));
     }
 
     private JobRow? _shown;
@@ -307,6 +331,7 @@ public sealed class JobRow : INotifyPropertyChanged
     {
         _record = record;
         _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
+        SyncStages();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -348,10 +373,68 @@ public sealed class JobRow : INotifyPropertyChanged
         }
     }
 
+    public IReadOnlyList<StageVm> StageItems { get; private set; } = [];
+
+    public bool ShowCanceled => _record.State == JobState.Canceled && _record.Stages.All(s => s.State != StageState.Failed);
+
+    /// <summary>The stage shown in the bar under the row: Process > Transcode > Bucket > Archive, running or paused.</summary>
+    private StageRecord? Active => new[] { JobStage.Process, JobStage.Transcode, JobStage.Bucket, JobStage.Archive }
+        .Select(s => _record.Stages.FirstOrDefault(r => r.Stage == s))
+        .FirstOrDefault(r => r is { State: StageState.Running or StageState.Paused });
+
+    public bool HasActive => Active != null;
+    public double ActivePercent => Active?.Progress ?? 0;
+    public bool ActiveIndeterminate => Active is { Progress: null, State: StageState.Running };
+    public double ActiveOpacity => Active?.State == StageState.Paused ? 0.5 : 1;
+
+    public string SizeText => Active switch
+    {
+        null => "",
+        { Stage: JobStage.Transcode } => _record.Duration is { } d ? FormatTime(d) : "--:--:--",
+        { Total: { } total } => Library.Size.Format(total),
+        _ => "",
+    };
+
+    public string RemainText
+    {
+        get
+        {
+            if (Active is not { Progress: { } p, Speed: > 0 and var speed } a)
+                return "--:--:--";
+            var left = 1 - Math.Clamp(p, 0, 100) / 100;
+            if (a.Stage == JobStage.Transcode)
+                return _record.Duration is { } d && speed > 0 ? FormatTime(d * left / speed) : "--:--:--";
+            return a.Total is { } total ? FormatTime(total * left / speed) : "--:--:--";
+        }
+    }
+
+    public string SpeedText => Active switch
+    {
+        null => "",
+        { SpeedIsMultiplier: true, Speed: { } x } => $"{x:0.00}x",
+        { Speed: > 0 and var bytes } => Library.Size.Format((long)bytes) + "/s",
+        _ => "0B/s",
+    };
+
+    private static string FormatTime(double seconds)
+    {
+        var t = TimeSpan.FromSeconds(Math.Min(Math.Max(seconds, 0), 99 * 3600 + 3599));
+        return $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}";
+    }
+
+    private void SyncStages()
+    {
+        if (StageItems.Count == 0)
+            StageItems = Enum.GetValues<JobStage>().Select(s => new StageVm(s)).ToList();
+        foreach (var item in StageItems)
+            item.Set(_record.Stages.FirstOrDefault(r => r.Stage == item.Stage));
+    }
+
     public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers)
     {
         _record = record;
         _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
+        SyncStages();
         // Everything derives from the record.
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
     }
@@ -382,4 +465,54 @@ public sealed class JobRow : INotifyPropertyChanged
     private static string Speed(string phase, double? speed) => speed is not { } value ? ""
         : phase == "Transcoding" ? $" · {value:0.00}×"
         : $" · {Library.Size.Format((long)value)}/s";
+}
+
+/// <summary>One stage icon of a job row; kept per row and updated in place so animations survive reloads.</summary>
+public sealed class StageVm : INotifyPropertyChanged
+{
+    private StageRecord? _record;
+
+    public StageVm(JobStage stage) => Stage = stage;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public JobStage Stage { get; }
+    public StageState State => _record?.State ?? StageState.NotStarted;
+    public double? Progress => _record?.Progress;
+
+    public static string StageName(JobStage stage) => stage switch
+    {
+        JobStage.Archive => "归档",
+        JobStage.Confirm => "已确认",
+        JobStage.Bucket => "分发桶",
+        JobStage.Transcode => "转码",
+        _ => "资源处理",
+    };
+
+    public string Tip
+    {
+        get
+        {
+            var state = State switch
+            {
+                StageState.Running => "进行中",
+                StageState.Paused => "已暂停",
+                StageState.Done => "完成",
+                StageState.Failed => "失败",
+                _ => "未开始",
+            };
+            var text = $"{StageName(Stage)}：{state}";
+            if (_record is { State: StageState.Running or StageState.Paused, Phase: { } phase })
+                text += $"（{phase}）";
+            if (_record is { State: StageState.Failed, Error: { } error })
+                text += "\n" + error;
+            return text;
+        }
+    }
+
+    public void Set(StageRecord? record)
+    {
+        _record = record;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+    }
 }

@@ -57,9 +57,9 @@ public sealed class DispatchService(TranscodeStore store, Func<DispatchSettings>
         var running = request.Running ?? [];
         store.Heartbeat(worker.Id, request.Slots, Json(request.Host), request.Version);
         store.TouchJobs(worker.Id, running);
-        var requeued = store.Requeue(DateTimeOffset.MinValue, worker.Id, running.ToHashSet(), DateTimeOffset.UtcNow - LostAfter);
-        if (requeued > 0)
-            Log.Warning("Dispatch", $"{worker.Name} no longer runs {requeued} claimed job(s); queued again");
+        var lost = store.FailLost(DateTimeOffset.MinValue, worker.Id, running.ToHashSet(), DateTimeOffset.UtcNow - LostAfter);
+        if (lost > 0)
+            Log.Warning("Dispatch", $"{worker.Name} no longer runs {lost} claimed job(s); marked failed (not retried)");
         var s = settings();
         return new HeartbeatResponse(new WorkerSettings(s.MaxSlots, s.CpuLimit));
     }
@@ -90,8 +90,8 @@ public sealed class DispatchService(TranscodeStore store, Func<DispatchSettings>
         }
         catch (Exception e)
         {
-            // Hand it back rather than leave it running nowhere.
-            store.SetState(job.Id, JobState.Queued, "无法分发：" + e.Message);
+            // Hand it back rather than leave it running nowhere (the job itself did not fail).
+            store.Unclaim(job.Id, "无法分发：" + e.Message);
             Log.Error("Dispatch", $"Could not hand out {job.FileName}: {e.Message}");
             return null;
         }
@@ -116,6 +116,8 @@ public sealed class DispatchService(TranscodeStore store, Func<DispatchSettings>
         if (request.Manifest.TryGetProperty("sourceSha256", out var sha) && sha.ValueKind == JsonValueKind.String &&
             !string.Equals(sha.GetString(), job.Sha256, StringComparison.OrdinalIgnoreCase))
             return DispatchResult.BadRequest;
+        // Process runs while the output is recorded (thumbnails are not made here; see ARCHITECTURE).
+        store.BeginProcessing(jobId, worker.Id);
         if (!store.Complete(jobId, worker.Id, request.Manifest.GetRawText()))
             return DispatchResult.Conflict;
         Log.Info("Dispatch", $"{worker.Name} completed {job.FileName}");
@@ -134,12 +136,12 @@ public sealed class DispatchService(TranscodeStore store, Func<DispatchSettings>
         return DispatchResult.Ok;
     }
 
-    /// <summary>Queues again the running jobs nobody reported on within the reclaim time.</summary>
+    /// <summary>Fails (does not requeue) the running jobs nobody reported on within the reclaim time.</summary>
     public int ReclaimStale()
     {
-        var count = store.Requeue(DateTimeOffset.UtcNow - TimeSpan.FromMinutes(Math.Max(1, settings().ReclaimMinutes)));
+        var count = store.FailLost(DateTimeOffset.UtcNow - TimeSpan.FromMinutes(Math.Max(1, settings().ReclaimMinutes)));
         if (count > 0)
-            Log.Warning("Dispatch", $"{count} job(s) without reports queued again");
+            Log.Warning("Dispatch", $"{count} job(s) without reports marked failed (Worker 失联)");
         return count;
     }
 

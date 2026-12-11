@@ -10,7 +10,12 @@ public sealed class StorageSettingsView : UserControl
     {
         var settings = App.Current.Pipeline;
         var storage = settings.Value.Storage;
-        var form = new SettingsForm(settings.Save);
+        // Saving also lets the transcode list pick up work (archive, auto-upload) the new settings allow.
+        var form = new SettingsForm(() =>
+        {
+            settings.Save();
+            App.Current.SettingsChanged();
+        });
 
         form.Section("NAS 归档目录");
         form.Folder("归档目录", () => storage.ArchiveRoot, v => storage.ArchiveRoot = v, @"\\nas\MediaArchive");
@@ -18,6 +23,8 @@ public sealed class StorageSettingsView : UserControl
         AddTest(form, "测试归档目录", () => Task.Run(() => TestFolder(storage.ArchiveRoot)));
 
         AddBucket(form, "S3 分发桶", "待转码的源文件，转码结束后自动删除", storage.Distribution);
+        form.Toggle("自动上传分发桶", () => storage.AutoUploadBucket, v => storage.AutoUploadBucket = v);
+        form.Tip("开：文件加入转码列表后立即上传源文件；关：确认编码时再上传，也可手动上传");
         AddBucket(form, "S3 媒体桶", "转码产物，播放端从这里读取", storage.Media);
 
         var advanced = form.Advanced();

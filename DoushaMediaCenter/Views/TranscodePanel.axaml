@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:views="using:DoushaMediaCenter.Views"
+             xmlns:controls="using:DoushaMediaCenter.Controls"
              x:Class="DoushaMediaCenter.Views.TranscodePanel"
              DragDrop.AllowDrop="True">
     <DockPanel>
@@ -33,6 +34,7 @@
                         <MenuItem x:Name="PresetItem" Header="更改预设" />
                         <MenuItem x:Name="RetryItem" Header="重试" />
                         <MenuItem x:Name="CancelItem" Header="取消" />
+                        <MenuItem x:Name="UploadItem" Header="上传到分发桶" />
                         <MenuItem x:Name="LibraryItem" Header="加入媒体库…" />
                         <Separator />
                         <MenuItem x:Name="CopyErrorItem" Header="复制错误信息" />
@@ -42,18 +44,44 @@
                 <ListBox.ItemTemplate>
                     <DataTemplate x:DataType="views:JobRow">
                         <Grid Margin="2,4" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Border Padding="5,0" CornerRadius="3" VerticalAlignment="Center"
+                            <DockPanel>
+                                <Border DockPanel.Dock="Left" Padding="5,0" CornerRadius="3" VerticalAlignment="Center" Margin="0,0,8,0"
                                         Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
                                     <TextBlock Text="{Binding Preset}" FontSize="11" />
                                 </Border>
-                                <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" ToolTip.Tip="{Binding FileName}" />
+                            </DockPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,0,0,0">
+                                <TextBlock Text="已取消" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"
+                                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                                           IsVisible="{Binding ShowCanceled}" />
+                                <ItemsControl ItemsSource="{Binding StageItems}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" Spacing="2" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="views:StageVm">
+                                            <controls:StageIcon Stage="{Binding Stage}" State="{Binding State}"
+                                                                Progress="{Binding Progress}" ToolTip.Tip="{Binding Tip}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                             </StackPanel>
-                            <TextBlock Grid.Column="1" Text="{Binding StateText}" Foreground="{Binding StateBrush}"
-                                       VerticalAlignment="Center" FontSize="12" Margin="8,0,0,0" />
-                            <ProgressBar Grid.Row="1" Grid.ColumnSpan="2" Margin="0,5,0,3" Maximum="100" MinHeight="4"
-                                         Value="{Binding Percent}" IsIndeterminate="{Binding IsIndeterminate}"
-                                         IsVisible="{Binding IsBusy}" />
+                            <Grid Grid.Row="1" Grid.ColumnSpan="2" Margin="0,5,0,3" RowDefinitions="Auto,Auto" ColumnDefinitions="*,*,*"
+                                  IsVisible="{Binding HasActive}">
+                                <ProgressBar Grid.ColumnSpan="3" Maximum="100" MinHeight="4" Height="4"
+                                             Value="{Binding ActivePercent}" IsIndeterminate="{Binding ActiveIndeterminate}"
+                                             Opacity="{Binding ActiveOpacity}" />
+                                <TextBlock Grid.Row="1" FontSize="11" Text="{Binding SizeText}" Margin="0,2,0,0"
+                                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Text="{Binding RemainText}" HorizontalAlignment="Center"
+                                           Margin="0,2,0,0" Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                                <TextBlock Grid.Row="1" Grid.Column="2" FontSize="11" Text="{Binding SpeedText}" HorizontalAlignment="Right"
+                                           Margin="0,2,0,0" Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                            </Grid>
                             <TextBlock Grid.Row="2" Grid.ColumnSpan="2" FontSize="12" TextTrimming="CharacterEllipsis"
                                        Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                                        Text="{Binding Detail}" />

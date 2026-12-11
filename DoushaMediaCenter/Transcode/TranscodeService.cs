@@ -28,6 +28,51 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
 
     public JsonSettings<PipelineSettings> Settings => settings;
 
+    /// <summary>Makes the distribution bucket client; replaceable in tests.</summary>
+    public Func<S3Location, ISourceBucket> BucketFactory { get; set; } = location => new S3Storage(location);
+
+    private StorageSettings Storage => settings.Value.Storage;
+
+    /// <summary>
+    /// Clicking a stage icon: Running → pause, Paused → resume, Failed → retry that stage. Not started: Archive and Bucket
+    /// start (e.g. after the NAS or bucket was set up). Others: nothing.
+    /// </summary>
+    public void ToggleStage(string jobId, JobStage stage)
+    {
+        if (Store.Get(jobId) is not { } job || job.State == JobState.Completed)
+            return;
+        switch (job.Stage(stage).State)
+        {
+            case StageState.Running:
+                Pause(job, stage);
+                break;
+            case StageState.Paused:
+                Resume(job, stage);
+                break;
+            case StageState.Failed:
+                RetryStage(job, stage);
+                break;
+            case StageState.NotStarted when stage == JobStage.Archive:
+                StartArchive(jobId, report: true);
+                break;
+            case StageState.NotStarted when stage == JobStage.Bucket:
+                UploadToBucket(jobId);
+                break;
+        }
+    }
+
+    /// <summary>Uploads the job's source to the distribution bucket now, whatever the auto-upload setting says.</summary>
+    public void UploadToBucket(string jobId)
+    {
+        if (Store.Get(jobId) is not { } job || job.State == JobState.Completed || job.Stage(JobStage.Bucket).State is StageState.Running or StageState.Done)
+            return;
+        // A job that failed on the bucket becomes active again; the upload's result settles its state.
+        if (job.State == JobState.Failed && job.Stage(JobStage.Bucket).State == StageState.Failed)
+            Store.Reopen(jobId);
+        StartBucket(jobId, report: true);
+        Advance(jobId);
+    }
+
     /// <summary>A readable copy of the job's source: the original file, another local copy, else the NAS archive.</summary>
     public string? LocateSource(TranscodeJobRecord job)
     {
@@ -68,8 +113,9 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         var fileStore = new FileStore(database);
         var old = fileStore.Get(sha256) ?? throw new InvalidOperationException("数据库中没有这个文件的记录");
         var jobs = Store.List().Where(j => j.Sha256 == sha256).ToList();
-        if (jobs.Any(j => j.State is JobState.Archiving or JobState.Running))
-            throw new InvalidOperationException("文件正在确认编码或转码，请先取消或等待结束");
+        if (jobs.Any(j => j.State is JobState.Archiving or JobState.Running ||
+                          j.Stages.Any(st => st.State == StageState.Running && st.Stage is JobStage.Archive or JobStage.Bucket)))
+            throw new InvalidOperationException("文件正在归档、上传或转码，请先取消或等待结束");
 
         // The local copy must be the very content that was recorded; otherwise only the archive is used.
         var local = jobs.Select(j => j.SourcePath).Append(Library.LocalPaths.Find(sha256))
@@ -325,6 +371,10 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         var name = path != null ? Path.GetFileName(path) : sha256;
         Store.Add(id, sha256, name, path, preset.Name, plan, JobState.Pending);
         Log.Info("Transcode", $"Added {name} with preset {preset.Name}");
+        // Archiving starts now (it does not wait for confirmation); so does the bucket upload if the setting says so.
+        StartArchive(id, report: false);
+        if (Storage.AutoUploadBucket)
+            StartBucket(id, report: false);
         if (confirm)
             Confirm(id);
         return id;
@@ -344,12 +394,287 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         Store.SetPlan(id, preset.Name, CreatePlan(job.Sha256, preset));
     }
 
-    private readonly Dictionary<string, ConfirmGroup> _confirming = [];
+    // Stage tasks
+
+    /// <summary>One started archive or bucket task. <see cref="Wanted"/> is cleared by pause/cancel; <see cref="Stopped"/> is set when the task is over.</summary>
+    private sealed class StageRun
+    {
+        public volatile bool Wanted = true;
+        public StageTask? Task;
+        public TaskCompletionSource Stopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private readonly Lock _runsGate = new();
+    private readonly Lock _advanceGate = new();
+    private readonly Dictionary<(string, JobStage), StageRun> _runs = [];
+
+    /// <summary>The local original if it is still there unchanged (same size); else the archive copy is read.</summary>
+    private static string? FindLocal(TranscodeJobRecord job) =>
+        new[] { job.SourcePath, Library.LocalPaths.Find(job.Sha256) }
+            .FirstOrDefault(path => path != null && File.Exists(path) && new FileInfo(path).Length == job.SourceSize);
+
+    private string? ArchivePathOf(TranscodeJobRecord job) =>
+        Storage.ArchiveRoot?.Trim() is { Length: > 0 } root ? Archive.FullPath(root, job.Sha256, job.FileName) : null;
+
+    /// <summary>Starts the archive copy if an archive root is set and the stage is not already running or done.</summary>
+    private void StartArchive(string id, bool report)
+    {
+        var root = Storage.ArchiveRoot?.Trim();
+        if (string.IsNullOrEmpty(root))
+        {
+            if (report)
+                Store.SetStage(id, new StageRecord(JobStage.Archive, StageState.Failed, Error: "未设置 NAS 归档目录（设置 › 存储）"));
+            return;
+        }
+        RunStage(id, JobStage.Archive, (job, finished) => new ArchiveTask(Store, job, root, FindLocal(job), finished));
+    }
+
+    /// <summary>Starts the bucket upload if the bucket is set up (else, when <paramref name="report"/>, the stage fails with a hint).</summary>
+    private void StartBucket(string id, bool report)
+    {
+        if (!Storage.Distribution.IsConfigured)
+        {
+            if (report)
+                Store.SetStage(id, new StageRecord(JobStage.Bucket, StageState.Failed, Error: "未设置 S3 分发桶（设置 › 存储）"));
+            return;
+        }
+        var location = Storage.Distribution;
+        RunStage(id, JobStage.Bucket, (job, finished) =>
+            new UploadSourceTask(Store, job, BucketFactory(location), ArchivePathOf(job), FindLocal(job), finished));
+    }
 
     /// <summary>
-    /// 确认编码: archive to the NAS and upload to the distribution bucket (a task group in the task center), then
-    /// queue for workers. Also used to retry: the archive step is skipped when the NAS copy exists, and the upload
-    /// reads the NAS copy when the local file is gone.
+    /// Sets the stage Running and runs its task as soon as an earlier (paused or canceled) task of the same stage has
+    /// stopped, so two never write the same .part file. Nothing happens if one is already going.
+    /// </summary>
+    private void RunStage(string id, JobStage stage, Func<TranscodeJobRecord, Action, StageTask> create)
+    {
+        var key = (id, stage);
+        if (Store.Get(id) is not { } job || job.State == JobState.Completed)
+            return;
+        if (job.Stage(stage).State == StageState.Done)
+            return;
+        var run = new StageRun();
+        StageRun? previous;
+        lock (_runsGate)
+        {
+            _runs.TryGetValue(key, out previous);
+            if (previous is { Wanted: true })
+                return;
+            _runs[key] = run;
+        }
+        Store.SetStage(id, new StageRecord(stage, StageState.Running, 0, Total: job.SourceSize));
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (previous != null)
+                    await previous.Stopped.Task;
+                // Paused or canceled while waiting?
+                if (!run.Wanted || Store.Get(id) is not { } fresh || fresh.Stage(stage).State != StageState.Running)
+                {
+                    End(key, run);
+                    return;
+                }
+                var task = create(fresh, () =>
+                {
+                    End(key, run);
+                    OnStageFinished(id);
+                });
+                run.Task = task;
+                tasks.Enqueue(task);
+            }
+            catch (Exception e)
+            {
+                Store.EndStage(id, stage, StageState.Running, StageState.Failed, e.Message);
+                End(key, run);
+                OnStageFinished(id);
+            }
+        });
+    }
+
+    private void End((string, JobStage) key, StageRun run)
+    {
+        lock (_runsGate)
+        {
+            if (_runs.TryGetValue(key, out var current) && current == run)
+                _runs.Remove(key);
+        }
+        run.Stopped.TrySetResult();
+    }
+
+    /// <summary>Stops the task of a stage (the caller has already set the stage state, which keeps the task from overwriting it).</summary>
+    private void StopRun(string id, JobStage stage)
+    {
+        StageRun? run;
+        lock (_runsGate)
+            _runs.TryGetValue((id, stage), out run);
+        if (run == null)
+            return;
+        run.Wanted = false;
+        if (run.Task is { } task)
+        {
+            task.Cancel();
+            // Canceled while still queued: ExecuteAsync never runs, so nothing else would mark it over.
+            if (!task.Started)
+                End((id, stage), run);
+        }
+    }
+
+    private void OnStageFinished(string id)
+    {
+        try
+        {
+            Advance(id);
+        }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException)
+        {
+            Log.Warning("Transcode", $"Could not update job {id}: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Settles the state of a job no worker has (the dispatcher only claims Queued). Pending: not confirmed, or Transcode /
+    /// Process paused. Archiving: confirmed, waiting for the bucket. Queued: confirmed and in the bucket. Failed: confirmed
+    /// but the bucket upload failed. Archive does not hold anything back. Also deletes the app's working copy once the
+    /// archive and the bucket both have the file.
+    /// </summary>
+    public void Advance(string id)
+    {
+        TranscodeJobRecord job;
+        // Read and write under one lock, or a stale reading could overwrite a newer state.
+        lock (_advanceGate)
+        {
+            if (Store.Get(id) is not { State: JobState.Pending or JobState.Archiving or JobState.Queued } current)
+                return;
+            job = current;
+            var bucket = job.Stage(JobStage.Bucket);
+            var held = job.Stage(JobStage.Transcode).State == StageState.Paused || job.Stage(JobStage.Process).State == StageState.Paused;
+            if (job.Stage(JobStage.Confirm).State != StageState.Done || held)
+                Store.MoveTo(id, JobState.Pending);
+            else if (bucket.State == StageState.Done)
+                Store.MoveTo(id, JobState.Queued);
+            else if (bucket.State == StageState.Failed)
+                Store.MoveTo(id, JobState.Failed, bucket.Error ?? "上传分发桶失败");
+            else
+                Store.MoveTo(id, JobState.Archiving);
+        }
+
+        if (job.Stage(JobStage.Archive).State == StageState.Done && job.Stage(JobStage.Bucket).State == StageState.Done)
+            DeleteWorkingCopy(job);
+    }
+
+    /// <summary>The app's own copy (in the working directory) goes once the NAS and the bucket have the file; the user's own files never.</summary>
+    private void DeleteWorkingCopy(TranscodeJobRecord job)
+    {
+        if (ArchivePathOf(job) is not { } archived || !File.Exists(archived) || new FileInfo(archived).Length != job.SourceSize)
+            return;
+        var work = Storage.EffectiveWorkingDirectory;
+        if (FindLocal(job) is { } local && Archive.IsInside(local, work))
+        {
+            Archive.TryDelete(local);
+            Log.Info("Archive", $"Deleted working copy {local}");
+        }
+    }
+
+    /// <summary>
+    /// Starts what unfinished jobs are waiting for: the archive copy (when an archive root is set), the bucket upload
+    /// (when auto-upload is on, or the job is confirmed), and restarts stages left Running by a previous session.
+    /// Called at startup and after storage settings change. Never retries Failed or Paused stages.
+    /// </summary>
+    public void StartPendingWork()
+    {
+        foreach (var job in Store.List().Where(j => !j.IsFinished && j.State != JobState.Running))
+        {
+            var archive = job.Stage(JobStage.Archive).State;
+            if (archive is StageState.NotStarted or StageState.Running)
+                StartArchive(job.Id, report: false);
+            var bucket = job.Stage(JobStage.Bucket).State;
+            if (bucket == StageState.Running || (bucket == StageState.NotStarted && (Storage.AutoUploadBucket || job.Stage(JobStage.Confirm).State == StageState.Done)))
+                StartBucket(job.Id, report: false);
+            Advance(job.Id);
+        }
+    }
+
+    // Transitions the user asks for
+
+    private void Pause(TranscodeJobRecord job, JobStage stage)
+    {
+        switch (stage)
+        {
+            case JobStage.Archive or JobStage.Bucket:
+                if (Store.EndStage(job.Id, stage, StageState.Running, StageState.Paused))
+                    StopRun(job.Id, stage);
+                break;
+            case JobStage.Transcode or JobStage.Process:
+                // The job leaves the worker: its next progress or completion gets a 409 and it drops the job.
+                Store.PauseWorkerJob(job.Id);
+                break;
+        }
+        Advance(job.Id);
+    }
+
+    private void Resume(TranscodeJobRecord job, JobStage stage)
+    {
+        switch (stage)
+        {
+            case JobStage.Archive:
+                StartArchive(job.Id, report: true);
+                break;
+            case JobStage.Bucket:
+                StartBucket(job.Id, report: true);
+                break;
+            case JobStage.Transcode or JobStage.Process:
+                // The worker protocol cannot continue a job: queue it again from the start.
+                Store.ResetStages(job.Id, JobStage.Transcode, JobStage.Process);
+                Proceed(job.Id);
+                return;
+        }
+        Advance(job.Id);
+    }
+
+    private void RetryStage(TranscodeJobRecord job, JobStage stage)
+    {
+        // A failed job becomes active again; Proceed then makes sure the source is on its way to the bucket.
+        var reopened = false;
+        switch (stage)
+        {
+            case JobStage.Archive:
+                reopened = job.State == JobState.Failed && Store.Reopen(job.Id);
+                StartArchive(job.Id, report: true);
+                break;
+            case JobStage.Bucket:
+                reopened = job.State == JobState.Failed && Store.Reopen(job.Id);
+                StartBucket(job.Id, report: true);
+                break;
+            case JobStage.Transcode or JobStage.Process:
+                if (job.State != JobState.Failed)
+                    return;
+                Store.Reopen(job.Id);
+                Store.ResetStages(job.Id, JobStage.Transcode, JobStage.Process);
+                reopened = true;
+                break;
+        }
+        if (reopened)
+            Proceed(job.Id);
+        else
+            Advance(job.Id);
+    }
+
+    /// <summary>For a confirmed job: makes sure the source is on its way to the bucket (it was deleted after a failure), then settles the state.</summary>
+    private void Proceed(string id)
+    {
+        if (Store.Get(id) is { } job && job.Stage(JobStage.Confirm).State == StageState.Done &&
+            job.Stage(JobStage.Bucket).State is StageState.NotStarted or StageState.Paused or StageState.Failed)
+            StartBucket(id, report: true);
+        Advance(id);
+    }
+
+    /// <summary>
+    /// 确认编码: the settings and edits are final. Instant: Confirm is Done and the job is queued for workers as soon as the
+    /// source is in the bucket (the upload starts now if it has not). Archiving is not waited for. On a paused job (Transcode /
+    /// Process paused) it resumes; on a failed or canceled one it starts over.
     /// </summary>
     public void Confirm(string id)
     {
@@ -361,56 +686,42 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
             Store.SetSource(id, seen, Path.GetFileName(seen));
             job = Store.Get(id) ?? job;
         }
-        ConfirmGroup group;
-        try
-        {
-            if (!settings.Value.Storage.Distribution.IsConfigured)
-                throw new InvalidOperationException("未设置 S3 分发桶（设置 › 存储）");
-            if (string.IsNullOrWhiteSpace(settings.Value.Storage.ArchiveRoot))
-                throw new InvalidOperationException("未设置 NAS 归档目录（设置 › 存储）");
-            group = new ConfirmGroup(job, settings.Value, Store);
-        }
-        catch (InvalidOperationException e)
-        {
-            Store.SetState(id, JobState.Failed, e.Message);
-            return;
-        }
-
-        Store.SetState(id, JobState.Archiving);
-        lock (_confirming)
-            _confirming[id] = group;
-        tasks.Enqueue(group);
-        _ = group.Completion.ContinueWith(t =>
-        {
-            lock (_confirming)
-                _confirming.Remove(id);
-            if (t.Result == TaskState.Completed)
-                return;
-            // Only a job still archiving is changed: a cancel from the list has already set its state.
-            var current = Store.Get(id);
-            if (current is { State: JobState.Archiving })
-                Store.SetState(id, t.Result == TaskState.Failed ? JobState.Failed : JobState.Canceled,
-                    t.Result == TaskState.Failed ? group.Error ?? "确认编码失败" : null);
-            else if (current is { State: JobState.Canceled })
-                _ = DeleteSourceAsync(current.Sha256);  // the upload may have finished before the cancel
-        }, TaskScheduler.Default);
+        if (job.State is JobState.Failed or JobState.Canceled)
+            Store.Reopen(id);
+        Store.ResetStages(id, JobStage.Transcode, JobStage.Process);
+        Store.SetStage(id, new StageRecord(JobStage.Confirm, StageState.Done, 100));
+        if (job.Stage(JobStage.Archive).State == StageState.NotStarted)
+            StartArchive(id, report: false);
+        if (job.Stage(JobStage.Bucket).State is StageState.NotStarted or StageState.Paused or StageState.Failed)
+            StartBucket(id, report: true);
+        Advance(id);
     }
 
-    /// <summary>Retries a failed or canceled job (or confirms a pending one).</summary>
-    public void Retry(string id) => Confirm(id);
+    /// <summary>Retries a failed or canceled job (the stage that failed), or confirms a pending one.</summary>
+    public void Retry(string id)
+    {
+        if (Store.Get(id) is not { } job)
+            return;
+        if (job.State == JobState.Failed && job.Stages.LastOrDefault(s => s.State == StageState.Failed) is { } failed)
+            RetryStage(job, failed.Stage);
+        else
+            Confirm(id);
+    }
 
     /// <summary>Stops a job wherever it is; a worker running it is told by a 409 on its next report.</summary>
     public void Cancel(string id)
     {
         if (Store.Get(id) is not { IsFinished: false } job)
             return;
-        ConfirmGroup? group;
-        lock (_confirming)
-            _confirming.TryGetValue(id, out group);
+        var bucketUsed = job.Stage(JobStage.Bucket).State is StageState.Running or StageState.Paused or StageState.Done;
         Store.SetState(id, JobState.Canceled);
-        group?.Cancel();
-        if (job.State is JobState.Queued or JobState.Running)
+        StopRun(id, JobStage.Archive);
+        StopRun(id, JobStage.Bucket);
+        if (bucketUsed)
+        {
+            Store.ResetStages(id, JobStage.Bucket);
             _ = DeleteSourceAsync(job.Sha256);
+        }
     }
 
     /// <summary>Removes finished jobs from the list (outputs stay).</summary>
@@ -425,9 +736,9 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
     {
         try
         {
-            if (Store.FindActive(sha256) is { State: JobState.Archiving or JobState.Queued or JobState.Running })
+            if (Store.FindActive(sha256) != null)
                 return;
-            using var s3 = new S3Storage(settings.Value.Storage.Distribution);
+            using var s3 = BucketFactory(settings.Value.Storage.Distribution);
             await s3.DeleteAsync(S3Storage.SourceKey(sha256), CancellationToken.None);
             Log.Info("Transcode", $"Deleted source/{sha256[..12]}… from the distribution bucket");
         }
