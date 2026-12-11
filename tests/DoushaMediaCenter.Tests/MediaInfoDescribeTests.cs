@@ -32,6 +32,10 @@ public class MediaInfoDescribeTests
         Assert.True(rows.Single(e => e.EditKey == "audio:0:language").IsMissing);
         Assert.True(rows.Single(e => e.EditKey == "audio:0:title").IsMissing);
         Assert.False(rows.Single(e => e.EditKey == "audio:0:default").IsMissing);
+
+        db.Execute("UPDATE AudioInfo SET Language = 'und' WHERE Sha256 = $sha", ("$sha", sha));
+        var und = new MediaInfoStore(db.Database).Describe(sha).Single(e => e.EditKey == "audio:0:language");
+        Assert.Equal(("", false), (und.Value, und.IsMissing));
         Assert.True(rows.Single(e => e.Name == "额外数据").CanAdd);
         // Tags live under 额外数据, file facts under 文件.
         var extra = rows.SkipWhile(e => e.Name != "额外数据").ToList();

@@ -174,6 +174,8 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         // probed null = the file has no such field (its name is then shown in grey italics, unless the user set it).
         void Editable(string name, MediaField field, string? probed, bool flag = false, bool removable = false)
         {
+            if (field.Field == "language" && probed == "und")
+                probed = "";  // undetermined: shown as empty, but the field is there
             var original = string.IsNullOrWhiteSpace(probed) ? "" : probed.Trim();
             var edited = edits.TryGetValue(field, out var e) ? flag ? e == "1" ? "是" : "否" : e : null;
             entries.Add(new Playback.MetadataEntry(name, edited ?? original, EditKey: field.ToString(), IsFlag: flag,
