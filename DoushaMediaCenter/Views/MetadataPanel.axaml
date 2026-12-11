@@ -54,10 +54,9 @@
                                             VerticalAlignment="Center" HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                         <PathIcon Width="9" Height="9" Data="M3,11 H21 V13 H3 Z" />
                                     </Button>
-                                    <!-- A fixed field the file does not have: name in grey italics. -->
+                                    <!-- Names are in the normal text colour; a fixed field the file does not have is grey italics. -->
                                     <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis"
-                                               Classes.missing="{Binding IsMissing}"
-                                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                                               Classes.missing="{Binding IsMissing}" />
                                 </StackPanel>
                                 <!-- Read-only values are grey; editable ones keep the normal text colour. -->
                                 <SelectableTextBlock Grid.Column="1" Text="{Binding DisplayValue}" TextWrapping="Wrap"
@@ -81,7 +80,7 @@
                     <Setter Property="FontStyle" Value="Italic" />
                     <!-- Room for the slant of the last glyph, which would otherwise be cut off. -->
                     <Setter Property="Padding" Value="0,0,3,0" />
-                    <Setter Property="Opacity" Value="0.6" />
+                    <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                 </Style>
                 <Style Selector="StackPanel.flag">
                     <Setter Property="VerticalAlignment" Value="Center" />
