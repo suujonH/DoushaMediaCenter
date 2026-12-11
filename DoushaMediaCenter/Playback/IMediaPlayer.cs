@@ -40,10 +40,20 @@ public sealed record PlaybackState(
 }
 
 /// <param name="IsHeader">A group title (文件, 视频…) rather than a value.</param>
-/// <param name="IsEditable">The user can set this field; an empty value means "not set yet".</param>
-public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, bool IsEditable = false)
+/// <param name="EditKey">Set when the user can change this field (a Data.MediaField key); an empty value means "not set yet".</param>
+/// <param name="IsFlag">A yes/no field (Value "是"/"否"), edited with a check box.</param>
+/// <param name="Original">The probed value when the user changed it; null if unchanged.</param>
+public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
+    bool IsFlag = false, string? Original = null)
 {
+    public bool IsEditable => EditKey != null;
+    public bool IsEdited => Original != null;
     public bool IsValue => !IsHeader;
+    public bool IsReadOnlyValue => !IsHeader && !IsEditable;
+    public bool IsTextEdit => IsEditable && !IsFlag;
+    public bool IsFlagEdit => IsEditable && IsFlag;
+    public bool IsChecked => Value == "是";
     public bool IsUnset => IsEditable && Value.Length == 0;
     public string DisplayValue => IsUnset ? "未设置" : Value;
+    public string? EditTip => IsEdited ? $"已修改，原值：{(Original!.Length == 0 ? "未设置" : Original)}" : null;
 }

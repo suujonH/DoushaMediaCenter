@@ -1,3 +1,4 @@
+using DoushaMediaCenter.Catalog;
 using DoushaMediaCenter.Data;
 
 namespace DoushaMediaCenter.Tests;
@@ -24,6 +25,46 @@ public class MediaInfoDescribeTests
         Assert.Equal("是", entries["　默认"]);
         Assert.Contains("stereo", entries["音轨 1"]);
         Assert.False(entries.ContainsKey("HDR"));
+    }
+
+    [Fact]
+    public void EditsOverrideProbedValuesAndCanBeReverted()
+    {
+        using var db = new TestDatabase();
+        var sha = db.AddVideo();
+        var store = new MediaInfoStore(db.Database);
+        var edits = new MediaEditStore(db.Database);
+        edits.Set(sha, new MediaField("audio", 0, "language"), "chi");
+        edits.Set(sha, new MediaField("audio", 0, "default"), "0");
+
+        var rows = store.Describe(sha);
+        var language = rows.Single(e => e.EditKey == "audio:0:language");
+        Assert.Equal(("chi", ""), (language.Value, language.Original));
+        var flag = rows.Single(e => e.EditKey == "audio:0:default");
+        Assert.True(flag.IsFlagEdit);
+        Assert.Equal(("否", "是"), (flag.Value, flag.Original));
+
+        edits.Set(sha, new MediaField("audio", 0, "language"), null);
+        Assert.False(store.Describe(sha).Single(e => e.EditKey == "audio:0:language").IsEdited);
+    }
+
+    [Fact]
+    public void PublishedTracksUseTheEdits()
+    {
+        var manifest = new Manifest("j", "s", 1000, [], [new ManifestAudio(0, "aac", 2, 128000, "und", null, false, "k", "p", null)],
+            [new ManifestSubtitle(0, "webvtt", null, null, false, false, "k")], null);
+        var entry = new CatalogEntry("s", "clip", manifest, DateTimeOffset.UnixEpoch, []);
+        var edited = CatalogWriter.ApplyEdits(entry, new Dictionary<MediaField, string>
+        {
+            [new MediaField("audio", 0, "language")] = "chi",
+            [new MediaField("audio", 0, "title")] = "国语",
+            [new MediaField("audio", 0, "default")] = "1",
+            [new MediaField("subtitle", 0, "language")] = "eng",
+            [new MediaField("file", 0, "title")] = "封神第一部",
+        });
+        Assert.Equal(("chi", "国语", true), (edited.Manifest.Audio![0].Language, edited.Manifest.Audio[0].Title, edited.Manifest.Audio[0].IsDefault));
+        Assert.Equal("eng", edited.Manifest.Subtitles![0].Language);
+        Assert.Equal("封神第一部", edited.Name);
     }
 
     [Fact]

@@ -158,8 +158,14 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             if (!string.IsNullOrWhiteSpace(value))
                 entries.Add(new Playback.MetadataEntry(name, value));
         }
-        void Editable(string name, string? value) =>
-            entries.Add(new Playback.MetadataEntry(name, string.IsNullOrWhiteSpace(value) ? "" : value, IsEditable: true));
+        var edits = new MediaEditStore(database).Load(sha256);
+        void Editable(string name, MediaField field, string? probed, bool flag = false)
+        {
+            var original = string.IsNullOrWhiteSpace(probed) ? "" : probed.Trim();
+            var edited = edits.TryGetValue(field, out var e) ? flag ? e == "1" ? "是" : "否" : e : null;
+            entries.Add(new Playback.MetadataEntry(name, edited ?? original, EditKey: field.ToString(), IsFlag: flag,
+                Original: edited != null && edited != original ? original : null));
+        }
         static Dictionary<string, string> ParseTags(string? json)
         {
             if (json == null)
@@ -200,7 +206,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             {
                 tags.Remove(key, out var value);
                 if (EditableFileTags.Contains(key))
-                    Editable(name, value);
+                    Editable(name, new MediaField("file", 0, key), value);
                 else
                     Add(name, value);
             }
@@ -215,7 +221,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             Add("HDR", Text(r, 12) is "smpte2084" ? "HDR10 (PQ)" : Text(r, 12) is "arib-std-b67" ? "HLG" : null);
             Add("码率", Kbps(r.IsDBNull(13) ? null : r.GetInt64(13)));
             Add("旋转", r.IsDBNull(16) || r.GetInt64(16) == 0 ? null : $"{r.GetInt64(16)}°");
-            Editable("语言", Text(r, 15));
+            Editable("语言", new MediaField("video", 0, "language"), Text(r, 15));
             tags.Remove("language");
 
             // Extra data, filled below with subtitles, chapters, data streams and leftover tags.
@@ -250,10 +256,11 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                     r.IsDBNull(3) ? null : $"{r.GetInt64(3) / 1000.0:0.#} kHz",
                     r.IsDBNull(4) ? null : Kbps(r.GetInt64(4)),
                 };
-                Add($"音轨 {++n}", string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p))));
-                Editable("　语言", Text(r, 5));
-                Editable("　标题", ParseTags(Text(r, 7)).GetValueOrDefault("title"));
-                Editable("　默认", r.GetInt64(6) != 0 ? "是" : "否");
+                Add($"音轨 {n + 1}", string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p))));
+                Editable("　语言", new MediaField("audio", n, "language"), Text(r, 5));
+                Editable("　标题", new MediaField("audio", n, "title"), ParseTags(Text(r, 7)).GetValueOrDefault("title"));
+                Editable("　默认", new MediaField("audio", n, "default"), r.GetInt64(6) != 0 ? "是" : "否", flag: true);
+                n++;
             }
             if (n == 0)
                 Add("音轨", "无");
@@ -269,9 +276,10 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             while (r.Read())
             {
                 var flags = (r.GetInt64(2) != 0 ? " · 默认" : "") + (r.GetInt64(3) != 0 ? " · 强制" : "");
-                Add($"字幕 {++n}", r.GetString(0) + flags);
-                Editable("　语言", Text(r, 1));
-                Editable("　标题", ParseTags(Text(r, 4)).GetValueOrDefault("title"));
+                Add($"字幕 {n + 1}", r.GetString(0) + flags);
+                Editable("　语言", new MediaField("subtitle", n, "language"), Text(r, 1));
+                Editable("　标题", new MediaField("subtitle", n, "title"), ParseTags(Text(r, 4)).GetValueOrDefault("title"));
+                n++;
             }
         }
         var chapters = LoadChapters(sha256);

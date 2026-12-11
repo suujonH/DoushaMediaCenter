@@ -30,6 +30,13 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
 
     public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null) => _media.Describe(sha256, fileName);
 
+    /// <summary>Stores a metadata edit (null = back to the probed value). Applied when shown and when published.</summary>
+    public void SetMetadata(string sha256, string key, string? value)
+    {
+        new MediaEditStore(database).Set(sha256, MediaField.Parse(key), value);
+        Log.Info("Metadata", $"{key} of {sha256[..12]}… = {value ?? "(原值)"}");
+    }
+
     public FrameCache Frames { get; } = new();
 
     /// <summary>The job's preview picture: its cover if it has one, else its first frame (cached).</summary>

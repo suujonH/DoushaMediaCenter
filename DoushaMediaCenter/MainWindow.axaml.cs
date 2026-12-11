@@ -88,7 +88,8 @@ public partial class MainWindow : ChromeWindow
             if (job == null)
                 return;
             // Selecting reads only the database; the file (local, else the NAS copy) is opened on play.
-            metadataPanel.ShowRecorded(App.Current.Transcode.Describe(job.Sha256, job.FileName));
+            metadataPanel.ShowRecorded(() => App.Current.Transcode.Describe(job.Sha256, job.FileName),
+                (key, value) => App.Current.Transcode.SetMetadata(job.Sha256, key, value));
             playerPanel.CueVideo(job.Sha256, job.FileName, () => App.Current.Transcode.LocateSource(job),
                 App.Current.Transcode.PreviewFrameAsync(job));
         };

@@ -29,16 +29,34 @@
                                               Data="M3,17.25 V21 H6.75 L17.81,9.94 L14.06,6.19 Z M20.71,7.04 C21.1,6.65 21.1,6.02 20.71,5.63 L18.37,3.29 C17.98,2.9 17.35,2.9 16.96,3.29 L15.13,5.12 L18.88,8.87 Z" />
                                 </StackPanel>
                                 <SelectableTextBlock Grid.Column="1" Text="{Binding DisplayValue}" TextWrapping="Wrap"
-                                                     Classes.unset="{Binding IsUnset}" />
+                                                     IsVisible="{Binding IsReadOnlyValue}" />
+                                <!-- Edited in place: looks like text until hovered or focused. -->
+                                <TextBox Grid.Column="1" Classes="inline" Classes.edited="{Binding IsEdited}"
+                                         IsVisible="{Binding IsTextEdit}" Text="{Binding Value, Mode=OneWay}"
+                                         Watermark="未设置" ToolTip.Tip="{Binding EditTip}" />
+                                <CheckBox Grid.Column="1" Classes.edited="{Binding IsEdited}" Padding="4,0" MinHeight="0"
+                                          IsVisible="{Binding IsFlagEdit}" IsChecked="{Binding IsChecked, Mode=OneWay}"
+                                          Content="{Binding Value}" ToolTip.Tip="{Binding EditTip}" />
                             </Grid>
                         </Border>
                     </Panel>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
             <ItemsControl.Styles>
-                <Style Selector="SelectableTextBlock.unset">
-                    <Setter Property="Opacity" Value="0.45" />
-                    <Setter Property="FontStyle" Value="Italic" />
+                <Style Selector="TextBox.inline">
+                    <Setter Property="MinHeight" Value="0" />
+                    <Setter Property="Padding" Value="4,1" />
+                    <Setter Property="Margin" Value="-5,-2,0,-2" />
+                    <Setter Property="Background" Value="Transparent" />
+                    <Setter Property="BorderBrush" Value="Transparent" />
+                </Style>
+                <Style Selector="TextBox.inline:pointerover /template/ Border#PART_BorderElement">
+                    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseLowBrush}" />
+                    <Setter Property="Background" Value="Transparent" />
+                </Style>
+                <!-- A changed value is shown in the accent colour; the tooltip gives the original. -->
+                <Style Selector="TextBox.edited, CheckBox.edited">
+                    <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundAccentBrush}" />
                 </Style>
             </ItemsControl.Styles>
         </ItemsControl>

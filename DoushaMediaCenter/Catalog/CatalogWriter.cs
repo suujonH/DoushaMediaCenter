@@ -178,6 +178,36 @@ public static class CatalogWriter
     }
 
     /// <summary>
+    /// Applies the user's metadata edits (MediaEdit) to an entry: track language/title/default, and the file title as
+    /// the name used when the video is in no library.
+    /// </summary>
+    public static CatalogEntry ApplyEdits(CatalogEntry entry, IReadOnlyDictionary<Data.MediaField, string> edits)
+    {
+        if (edits.Count == 0)
+            return entry;
+        string? Get(string stream, int track, string field) =>
+            edits.TryGetValue(new Data.MediaField(stream, track, field), out var v) ? v : null;
+        static string? OrNull(string value) => value.Length == 0 ? null : value;
+        var m = entry.Manifest;
+        var audio = m.Audio?.Select(a => a with
+        {
+            Language = Get("audio", a.TrackIndex, "language") is { } l ? OrNull(l) : a.Language,
+            Title = Get("audio", a.TrackIndex, "title") is { } t ? OrNull(t) : a.Title,
+            IsDefault = Get("audio", a.TrackIndex, "default") is { } d ? d == "1" : a.IsDefault,
+        }).ToList();
+        var subtitles = m.Subtitles?.Select(s => s with
+        {
+            Language = Get("subtitle", s.TrackIndex, "language") is { } l ? OrNull(l) : s.Language,
+            Title = Get("subtitle", s.TrackIndex, "title") is { } t ? OrNull(t) : s.Title,
+        }).ToList();
+        return entry with
+        {
+            Name = Get("file", 0, "title") is { Length: > 0 } title ? title : entry.Name,
+            Manifest = m with { Audio = audio, Subtitles = subtitles },
+        };
+    }
+
+    /// <summary>
     /// Writes a new catalog.db at <paramref name="path"/> (replacing it); written to a temp file first. Items of
     /// <paramref name="libraries"/> are written when playable (videos and audio with a finished transcode, images
     /// whose picture is in the cache, containers holding any of those); finished videos used by no item go into
