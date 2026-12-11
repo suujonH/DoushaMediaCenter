@@ -4,23 +4,43 @@
              x:Class="DoushaMediaCenter.Views.MetadataPanel">
     <!-- Nothing at all is shown while no video is loaded. -->
     <ScrollViewer>
-        <ItemsControl x:Name="Entries" Grid.IsSharedSizeScope="True" Margin="0,4">
+        <ItemsControl x:Name="Entries" Grid.IsSharedSizeScope="True" Margin="0,0,0,4">
             <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="playback:MetadataEntry">
-                    <Border Padding="12,6" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
-                            BorderThickness="0,0,0,1">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" SharedSizeGroup="Name" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="{Binding Name}" Margin="0,0,24,0" MaxWidth="240" TextTrimming="CharacterEllipsis"
-                                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-                            <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" />
-                        </Grid>
-                    </Border>
+                    <Panel>
+                        <!-- Group title: 文件 / 视频 / 音频 / 额外数据 -->
+                        <Border IsVisible="{Binding IsHeader}" Padding="12,10,12,4">
+                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13"
+                                       Foreground="{DynamicResource SystemControlForegroundAccentBrush}" />
+                        </Border>
+                        <Border IsVisible="{Binding IsValue}" Padding="12,5" BorderThickness="0,0,0,1"
+                                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="Name" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,24,0">
+                                    <TextBlock Text="{Binding Name}" MaxWidth="240" TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                                    <!-- Pencil: a field the user can set. -->
+                                    <PathIcon IsVisible="{Binding IsEditable}" Width="10" Height="10" VerticalAlignment="Center"
+                                              ToolTip.Tip="可编辑" Opacity="0.6"
+                                              Data="M3,17.25 V21 H6.75 L17.81,9.94 L14.06,6.19 Z M20.71,7.04 C21.1,6.65 21.1,6.02 20.71,5.63 L18.37,3.29 C17.98,2.9 17.35,2.9 16.96,3.29 L15.13,5.12 L18.88,8.87 Z" />
+                                </StackPanel>
+                                <SelectableTextBlock Grid.Column="1" Text="{Binding DisplayValue}" TextWrapping="Wrap"
+                                                     Classes.unset="{Binding IsUnset}" />
+                            </Grid>
+                        </Border>
+                    </Panel>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
+            <ItemsControl.Styles>
+                <Style Selector="SelectableTextBlock.unset">
+                    <Setter Property="Opacity" Value="0.45" />
+                    <Setter Property="FontStyle" Value="Italic" />
+                </Style>
+            </ItemsControl.Styles>
         </ItemsControl>
     </ScrollViewer>
 </UserControl>

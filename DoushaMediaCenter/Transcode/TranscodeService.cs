@@ -28,7 +28,7 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
             .FirstOrDefault(p => p != null && File.Exists(p));
     }
 
-    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256) => _media.Describe(sha256);
+    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null) => _media.Describe(sha256, fileName);
 
     public FrameCache Frames { get; } = new();
 

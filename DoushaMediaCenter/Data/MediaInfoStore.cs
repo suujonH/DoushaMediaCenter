@@ -137,57 +137,106 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         return source with { Audio = audio, Subtitles = subtitles };
     }
 
-    /// <summary>The recorded media info as readable name/value rows; empty if the file was never analyzed.</summary>
-    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256)
+    /// <summary>Well-known tags shown under 文件 with Chinese names; the rest go to 额外数据 as they are.</summary>
+    private static readonly (string Key, string Name)[] FileTags =
+        [("title", "标题"), ("comment", "注释"), ("description", "描述"), ("artist", "艺术家"), ("album", "专辑"),
+         ("date", "日期"), ("genre", "类型"), ("encoder", "封装工具"), ("creation_time", "创建时间")];
+
+    /// <summary>Tags users can set; shown even when empty so it is clear what can be added.</summary>
+    private static readonly HashSet<string> EditableFileTags = ["title", "comment"];
+
+    /// <summary>
+    /// The recorded media info as rows grouped under 文件 / 视频 / 音频 / 额外数据. Fields the user can edit are
+    /// marked and listed even when empty. Empty if the file was never analyzed.
+    /// </summary>
+    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null)
     {
         var entries = new List<Playback.MetadataEntry>();
+        void Header(string name) => entries.Add(new Playback.MetadataEntry(name, "", IsHeader: true));
         void Add(string name, string? value)
         {
             if (!string.IsNullOrWhiteSpace(value))
                 entries.Add(new Playback.MetadataEntry(name, value));
         }
-        void AddTags(string prefix, string? json)
+        void Editable(string name, string? value) =>
+            entries.Add(new Playback.MetadataEntry(name, string.IsNullOrWhiteSpace(value) ? "" : value, IsEditable: true));
+        static Dictionary<string, string> ParseTags(string? json)
         {
             if (json == null)
-                return;
+                return [];
             try
             {
-                foreach (var (key, value) in JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? [])
-                    Add(prefix + key, value);
+                return new Dictionary<string, string>(JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? [],
+                    StringComparer.OrdinalIgnoreCase);
             }
             catch (JsonException)
             {
+                return [];
             }
         }
         static string Kbps(long? bps) => bps is > 0 and var b ? $"{b / 1000} kb/s" : "";
+        static string? Text(System.Data.Common.DbDataReader r, int i) => r.IsDBNull(i) ? null : r.GetValue(i).ToString();
 
         using var connection = database.Open();
+        Dictionary<string, string> tags;
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT f.Size, m.Container, m.Duration, m.Codec, m.Profile, m.PixelFormat, m.Width, m.Height, " +
-                                  "m.FrameRateNum, m.FrameRateDen, m.IsVariableFrameRate, m.Interlaced, m.ColorTransfer, m.BitRate, m.Tags " +
+                                  "m.FrameRateNum, m.FrameRateDen, m.IsVariableFrameRate, m.Interlaced, m.ColorTransfer, m.BitRate, " +
+                                  "m.Tags, m.Language, m.Rotation, m.DataStreams " +
                                   "FROM MediaInfo m LEFT JOIN File f ON f.Sha256 = m.Sha256 WHERE m.Sha256 = $sha256";
             command.Parameters.AddWithValue("$sha256", sha256);
             using var r = command.ExecuteReader();
             if (!r.Read())
                 return entries;
-            string? S(int i) => r.IsDBNull(i) ? null : r.GetValue(i).ToString();
-            Add("文件大小", r.IsDBNull(0) ? null : Size.Format(r.GetInt64(0)));
-            Add("容器", S(1));
+            tags = ParseTags(Text(r, 14));
+
+            Header("文件");
+            Add("文件名", fileName);
+            Add("大小", r.IsDBNull(0) ? null : Size.Format(r.GetInt64(0)));
+            Add("容器", Text(r, 1));
             Add("时长", r.IsDBNull(2) ? null : TimeSpan.FromMilliseconds(r.GetInt64(2)).ToString(@"h\:mm\:ss"));
-            Add("视频", string.Join(" ", new[] { S(3), S(4) }.Where(x => x != null)));
-            Add("分辨率", $"{S(6)}×{S(7)}");
+            foreach (var (key, name) in FileTags)
+            {
+                tags.Remove(key, out var value);
+                if (EditableFileTags.Contains(key))
+                    Editable(name, value);
+                else
+                    Add(name, value);
+            }
+
+            Header("视频");
+            Add("编码", string.Join(" ", new[] { Text(r, 3), Text(r, 4) }.Where(x => x != null)));
+            Add("分辨率", $"{Text(r, 6)}×{Text(r, 7)}");
             if (!r.IsDBNull(8) && !r.IsDBNull(9) && r.GetInt64(9) > 0)
-                Add("帧率", $"{r.GetInt64(8) / (double)r.GetInt64(9):0.###} fps" + (S(10) == "1" ? "（可变）" : ""));
-            Add("像素格式", S(5));
+                Add("帧率", $"{r.GetInt64(8) / (double)r.GetInt64(9):0.###} fps" + (Text(r, 10) == "1" ? "（可变）" : ""));
+            Add("像素格式", Text(r, 5));
             Add("扫描", r.IsDBNull(11) ? "未检测" : r.GetInt64(11) != 0 ? "隔行" : "逐行");
-            Add("HDR", S(12) is "smpte2084" ? "HDR10 (PQ)" : S(12) is "arib-std-b67" ? "HLG" : null);
-            Add("视频码率", Kbps(r.IsDBNull(13) ? null : r.GetInt64(13)));
-            AddTags("", S(14));
+            Add("HDR", Text(r, 12) is "smpte2084" ? "HDR10 (PQ)" : Text(r, 12) is "arib-std-b67" ? "HLG" : null);
+            Add("码率", Kbps(r.IsDBNull(13) ? null : r.GetInt64(13)));
+            Add("旋转", r.IsDBNull(16) || r.GetInt64(16) == 0 ? null : $"{r.GetInt64(16)}°");
+            Editable("语言", Text(r, 15));
+            tags.Remove("language");
+
+            // Extra data, filled below with subtitles, chapters, data streams and leftover tags.
+            if (Text(r, 17) is { } data)
+            {
+                try
+                {
+                    var codecs = JsonSerializer.Deserialize<List<string>>(data);
+                    if (codecs is { Count: > 0 })
+                        tags["数据流"] = string.Join("、", codecs);
+                }
+                catch (JsonException)
+                {
+                }
+            }
         }
+
+        Header("音频");
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT TrackIndex, Codec, ChannelLayout, Channels, SampleRate, BitRate, Language FROM AudioInfo " +
+            command.CommandText = "SELECT Codec, ChannelLayout, Channels, SampleRate, BitRate, Language, IsDefault, Tags FROM AudioInfo " +
                                   "WHERE Sha256 = $sha256 ORDER BY TrackIndex";
             command.Parameters.AddWithValue("$sha256", sha256);
             using var r = command.ExecuteReader();
@@ -196,27 +245,44 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             {
                 var parts = new[]
                 {
-                    r.IsDBNull(1) ? null : r.GetString(1),
-                    r.IsDBNull(2) ? $"{r.GetInt32(3)} 声道" : r.GetString(2),
-                    r.IsDBNull(4) ? null : $"{r.GetInt64(4) / 1000.0:0.#} kHz",
-                    r.IsDBNull(5) ? null : Kbps(r.GetInt64(5)),
-                    r.IsDBNull(6) ? null : r.GetString(6),
+                    Text(r, 0),
+                    r.IsDBNull(1) ? $"{r.GetInt32(2)} 声道" : r.GetString(1),
+                    r.IsDBNull(3) ? null : $"{r.GetInt64(3) / 1000.0:0.#} kHz",
+                    r.IsDBNull(4) ? null : Kbps(r.GetInt64(4)),
                 };
                 Add($"音轨 {++n}", string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p))));
+                Editable("　语言", Text(r, 5));
+                Editable("　标题", ParseTags(Text(r, 7)).GetValueOrDefault("title"));
+                Editable("　默认", r.GetInt64(6) != 0 ? "是" : "否");
             }
+            if (n == 0)
+                Add("音轨", "无");
         }
+
+        Header("额外数据");
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT Format, Language FROM SubtitleInfo WHERE Sha256 = $sha256 ORDER BY TrackIndex";
+            command.CommandText = "SELECT Format, Language, IsDefault, IsForced, Tags FROM SubtitleInfo WHERE Sha256 = $sha256 ORDER BY TrackIndex";
             command.Parameters.AddWithValue("$sha256", sha256);
             using var r = command.ExecuteReader();
             var n = 0;
             while (r.Read())
-                Add($"字幕 {++n}", r.GetString(0) + (r.IsDBNull(1) ? "" : " · " + r.GetString(1)));
+            {
+                var flags = (r.GetInt64(2) != 0 ? " · 默认" : "") + (r.GetInt64(3) != 0 ? " · 强制" : "");
+                Add($"字幕 {++n}", r.GetString(0) + flags);
+                Editable("　语言", Text(r, 1));
+                Editable("　标题", ParseTags(Text(r, 4)).GetValueOrDefault("title"));
+            }
         }
-        var chapters = LoadChapters(sha256).Count;
-        if (chapters > 0)
-            Add("章节", $"{chapters} 个");
+        var chapters = LoadChapters(sha256);
+        if (chapters.Count > 0)
+            Add("章节", $"{chapters.Count} 个");
+        var pictures = new FileStore(database).ListChildren(sha256, DerivationKind.Extract).Count;
+        if (pictures > 0)
+            Add("内嵌图片", $"{pictures} 张");
+        foreach (var (key, value) in tags.OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase))
+            Add(key, value);
+        Add("SHA-256", sha256);
         return entries;
     }
 

@@ -39,4 +39,11 @@ public sealed record PlaybackState(
     public IReadOnlyList<MetadataEntry> Metadata { get; init; } = [];
 }
 
-public sealed record MetadataEntry(string Name, string Value);
+/// <param name="IsHeader">A group title (文件, 视频…) rather than a value.</param>
+/// <param name="IsEditable">The user can set this field; an empty value means "not set yet".</param>
+public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, bool IsEditable = false)
+{
+    public bool IsValue => !IsHeader;
+    public bool IsUnset => IsEditable && Value.Length == 0;
+    public string DisplayValue => IsUnset ? "未设置" : Value;
+}
