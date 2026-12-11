@@ -190,16 +190,14 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             DescribeMode.Preview => rows.Select(e => e with
             {
                 EditKey = null, Original = null, KeepKey = null, Removable = false, CanAdd = false, CanClear = false,
-                Warning = null, IsDropped = false,
+                ShowClear = false, Warning = null, IsDropped = false,
             }).ToList(),
-            // Only what can change without re-encoding stays editable; no keep toggles, no output warnings.
-            DescribeMode.Metadata => rows.Select(e => e.EditKey != null && IsMetadataField(MediaField.Parse(e.EditKey))
-                ? e with { KeepKey = null, Warning = null, IsDropped = false }
-                : e with
-                {
-                    EditKey = null, Original = null, KeepKey = null, Removable = false, IsMissing = false, Warning = null,
-                    IsDropped = false,
-                }).ToList(),
+            // View only: the one change is 额外数据's "×" (删除属性和个人信息), done in the file at once.
+            DescribeMode.Metadata => rows.Select(e => e with
+            {
+                EditKey = null, Original = null, KeepKey = null, Removable = false, CanAdd = false, Warning = null,
+                IsDropped = false,
+            }).ToList(),
             _ => rows,
         };
     }
@@ -453,7 +451,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         // 额外数据: probed tags (known ones first), then tags only the user added, then a row to add one.
         var extraHeader = entries.Count;
         Header("额外数据");
-        entries[extraHeader] = entries[extraHeader] with { CanAdd = true };
+        entries[extraHeader] = entries[extraHeader] with { CanAdd = true, ShowClear = true };
         var keys = KnownTags.Select(t => t.Key).Where(k => AlwaysShownTags.Contains(k) || tags.ContainsKey(k)
                 || edits.ContainsKey(new MediaField("file", 0, k)))
             .Concat(tags.Keys.Where(k => !KnownTags.Any(t => string.Equals(t.Key, k, StringComparison.OrdinalIgnoreCase)))

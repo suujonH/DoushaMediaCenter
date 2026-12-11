@@ -238,53 +238,23 @@ public class MediaInfoDescribeTests
         Assert.True(rows[header + 2].IsMissing);  // untitled: grey italic, like other missing fields
         Assert.True(rows[header + 1].InSection);
 
-        var editable = new MediaInfoStore(db.Database).Describe(sha, "a.mkv", DescribeMode.Metadata,
-            new Dictionary<MediaField, string?> { [new MediaField("chapter", 1, "title")] = "新标题" });
-        Assert.Equal("chapter:0:title", editable.Single(e => e.Name == "0:00:00").EditKey);
-        Assert.Equal("新标题", editable.Single(e => e.Name == "1:02:03").Value);
     }
 
     [Fact]
-    public void MetadataModeIgnoresStoredEditsAndAppliesPending()
+    public void MetadataModeIsViewOnlyAndShowsTheFile()
     {
         using var db = new TestDatabase();
         var sha = db.AddVideo();
         new MediaEditStore(db.Database).Set(sha, new MediaField("audio", 0, "language"), "chi");
         new MediaEditStore(db.Database).Set(sha, new MediaField("audio", 0, "keep"), "0");
-        var store = new MediaInfoStore(db.Database);
-
-        var rows = store.Describe(sha, "a.mkv", DescribeMode.Metadata);
-        Assert.Equal("", rows.Single(e => e.EditKey == "audio:0:language").Value);  // stored edit not applied
-        Assert.All(rows, e => Assert.False(e.CanDrop || e.IsDropped || e.HasWarning));
-
-        var pending = new Dictionary<MediaField, string?>
-        {
-            [new MediaField("audio", 0, "language")] = "jpn",
-            [new MediaField("audio", 0, "default")] = "0",
-            [new MediaField("file", 0, "title")] = "新标题",
-            [new MediaField("video", 0, "codec")] = "av1",  // not a metadata field: ignored
-        };
-        rows = store.Describe(sha, "a.mkv", DescribeMode.Metadata, pending);
-        var language = rows.Single(e => e.EditKey == "audio:0:language");
-        Assert.Equal(("jpn", "", true), (language.Value, language.Original, language.IsEdited));
-        Assert.Equal("jpn", rows.Single(e => e.Name == "音轨 1").Value);
-        Assert.True(rows.Single(e => e.Name == "音轨 1").IsNotDefault);
-        Assert.Equal("新标题", rows.Single(e => e.EditKey == "file:0:title").Value);
-        Assert.NotEqual("av1", rows.Single(e => e.Name == "编码" && e.Group == null).Value);
-    }
-
-    [Fact]
-    public void OutputSettingsAreReadOnlyInMetadataMode()
-    {
-        using var db = new TestDatabase();
-        var sha = db.AddVideo();
         var rows = new MediaInfoStore(db.Database).Describe(sha, "a.mkv", DescribeMode.Metadata);
-        foreach (var name in new[] { "编码", "分辨率", "码率", "　声道", "　采样率" })
-            Assert.All(rows.Where(e => e.Name == name), e => Assert.False(e.IsEditable));
-        Assert.True(rows.Single(e => e.EditKey == "video:0:language").IsEditable);
-        Assert.True(rows.Single(e => e.EditKey == "audio:0:default").IsFlagEdit);
-        Assert.True(rows.Single(e => e.EditKey == "file:0:title").IsEditable);
-        Assert.True(rows.Single(e => e.Name == "额外数据").CanAdd);
+
+        Assert.All(rows, e => Assert.False(e.IsEditable || e.Removable || e.CanAdd || e.CanDrop || e.IsDropped || e.HasWarning));
+        Assert.NotEqual("chi", rows.Single(e => e.Name == "音轨 1").Value);  // stored edits are not the file
+        // 额外数据 keeps only its "×" (删除属性和个人信息), enabled when there is something to delete.
+        var extra = rows.Single(e => e.Name == "额外数据");
+        Assert.True(extra.ShowClear);
+        Assert.Equal(rows.Any(e => e.Section == extra.Section && !e.IsHeader && e.Value.Length > 0), extra.CanClear);
     }
 
     [Fact]

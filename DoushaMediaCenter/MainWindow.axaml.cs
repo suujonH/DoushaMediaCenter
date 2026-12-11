@@ -88,37 +88,12 @@ public partial class MainWindow : ChromeWindow
 
         // Dropping a video means adding it to the transcode list; the player shows the selected job.
         playerPanel.FilesDropped += paths => _ = transcodePanel.AddDroppedAsync(paths);
-        var metadataDockable = panels[MainDockLayout.MetadataId];
-        metadataPanel.DirtyChanged += () => metadataDockable.IsModified = metadataPanel.IsDirty;
-        transcodePanel.JobSelected += async job =>
+        transcodePanel.JobSelected += job =>
         {
             if (job == null || job.Id == _shownJob?.Id && job.Sha256 == _shownJob.Sha256)
                 return;
-            // Unsaved metadata edits belong to the video shown before; settle them first.
-            if (!await ConfirmMetadataAsync())
-                return;
             ShowJob(job);
         };
-        factory.DockableClosing += (_, e) =>
-        {
-            if (e.Dockable != metadataDockable || !metadataPanel.IsDirty)
-                return;
-            e.Cancel = true;
-            Dispatcher.UIThread.Post(async () =>
-            {
-                if (await ConfirmMetadataAsync())
-                    factory.CloseDockable(metadataDockable);
-            });
-        };
-        // Ctrl+S saves the metadata edits from any window, floating panels included.
-        InputElement.KeyDownEvent.AddClassHandler<TopLevel>((top, e) =>
-        {
-            if (e.Key == Key.S && e.KeyModifiers == KeyModifiers.Control && metadataPanel.IsDirty)
-            {
-                e.Handled = true;
-                _ = metadataPanel.SaveAsync();
-            }
-        }, RoutingStrategies.Tunnel);
         OpenMenuItem.Click += async (_, _) => await OpenForPlaybackAsync();
 
         SettingsMenuItem.Click += (_, _) => ShowSettings();
@@ -210,70 +185,42 @@ public partial class MainWindow : ChromeWindow
     }
 
     private TranscodeJobRecord? _shownJob;
-    private bool _closeConfirmed;
 
     /// <summary>Selecting reads only the database; the file (local, else the NAS copy) is opened on play.</summary>
     private void ShowJob(TranscodeJobRecord job)
     {
         _shownJob = job;
-        // Fields that need no re-encoding are edited here and written into the file on save (Ctrl+S);
-        // output settings are edited in 转码设置 (list menu).
-        _metadataPanel.ShowMetadata(
-            pending => App.Current.Transcode.Describe(job.Sha256, job.FileName, DescribeMode.Metadata, pending),
-            pending => SaveMetadataAsync(job, pending));
+        // View only; output settings are edited in 转码设置 (list menu).
+        _metadataPanel.ShowFile(() => App.Current.Transcode.DescribeFile(job.Sha256, job.FileName), () => DeleteTagsAsync(job));
         _playerPanel.CueVideo(job.Sha256, job.FileName, () => App.Current.Transcode.LocateSource(job),
             App.Current.Transcode.PreviewFrameAsync(job));
     }
 
-    private async Task<bool> SaveMetadataAsync(TranscodeJobRecord job, IReadOnlyDictionary<string, string?> pending)
+    /// <summary>删除属性和个人信息: shows what goes, then rewrites the file (archive and local copy) with a progress bar.</summary>
+    private async Task DeleteTagsAsync(TranscodeJobRecord job)
     {
-        try
-        {
-            await Task.Run(() => App.Current.Transcode.SaveMetadataAsync(job.Sha256, pending));
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Metadata", $"保存 {job.FileName} 的元数据失败：{ex.Message}");
-            return false;
-        }
-        // The file was rewritten under a new hash (and maybe a new name); show it again from the job.
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (_shownJob?.Id == job.Id && App.Current.Transcode.Store.Get(job.Id) is { } updated)
-                ShowJob(updated);
-        });
-        return true;
-    }
-
-    /// <summary>Asks to save unsaved metadata edits. False when the user cancels (or saving fails).</summary>
-    private async Task<bool> ConfirmMetadataAsync()
-    {
-        if (!_metadataPanel.IsDirty)
-            return true;
-        switch (await SaveChangesDialog.AskAsync(this, _shownJob?.FileName ?? "元数据"))
-        {
-            case SaveChoice.Save:
-                return await _metadataPanel.SaveAsync();
-            case SaveChoice.Discard:
-                _metadataPanel.DiscardChanges();
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    protected override async void OnClosing(WindowClosingEventArgs e)
-    {
-        if (!_closeConfirmed && _metadataPanel.IsDirty)
-        {
-            e.Cancel = true;
-            if (await ConfirmMetadataAsync())
-            {
-                _closeConfirmed = true;
-                Close();
-            }
+        var tags = App.Current.Transcode.FileTagsToDelete(job.Sha256);
+        if (tags.Count == 0)
             return;
-        }
+        var done = await DeleteTagsDialog.ShowAsync(this, job.FileName, tags.Select(t => (t.Name, t.Value)).ToList(), async progress =>
+        {
+            try
+            {
+                await Task.Run(() => App.Current.Transcode.DeleteFileTagsAsync(job.Sha256, progress));
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Metadata", $"删除 {job.FileName} 的属性失败：{ex.Message}");
+                throw;
+            }
+        });
+        // The file was rewritten under a new hash (and maybe a new name); show it again from the job.
+        if (done && _shownJob?.Id == job.Id && App.Current.Transcode.Store.Get(job.Id) is { } updated)
+            ShowJob(updated);
+    }
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
         base.OnClosing(e);
         if (e.Cancel || _layout == null)
             return;

@@ -10,10 +10,13 @@ namespace DoushaMediaCenter.Library;
 /// <param name="Arguments">ffmpeg output options (metadata and dispositions).</param>
 /// <param name="Applied">The edits written into the file; their MediaEdit rows are obsolete afterwards.</param>
 /// <param name="Format">ffmpeg muxer name of the output.</param>
-public sealed record RewritePlan(IReadOnlyList<string> Arguments, IReadOnlyList<MediaField> Applied, string Extension, string Format, bool UseMetadataTags)
+public sealed record RewritePlan(IReadOnlyList<string> Arguments, IReadOnlyList<MediaField> Applied, string Extension, string Format)
 {
     /// <summary>FFMETADATA text with every chapter (new titles applied), or null to copy the chapters as they are.</summary>
     public string? Chapters { get; init; }
+
+    /// <summary>Source duration in seconds, for remux progress.</summary>
+    public double? Duration { get; init; }
 }
 
 /// <summary>Remuxes a media file with changed tags, languages and track flags, without re-encoding.</summary>
@@ -122,8 +125,8 @@ public static class MetadataRewriter
         }
 
         var extension = TargetExtension(Path.GetFileName(source));
-        var mp4Family = extension.ToLowerInvariant() is ".mp4" or ".m4v" or ".mov" or ".m4a";
-        return new RewritePlan(arguments, applied, extension, FormatFor(extension, probe.Container), mp4Family) { Chapters = chapterText };
+        return new RewritePlan(arguments, applied, extension, FormatFor(extension, probe.Container))
+            { Chapters = chapterText, Duration = probe.Duration };
     }
 
     /// <summary>A chapter as the source has it: times in ms and its tags.</summary>
@@ -198,10 +201,12 @@ public static class MetadataRewriter
     };
 
     /// <summary>Writes <paramref name="output"/> (not in place) as a stream copy of <paramref name="source"/> with the plan applied.</summary>
-    public static async Task RemuxAsync(string source, string output, RewritePlan plan, CancellationToken cancellationToken)
+    public static async Task RemuxAsync(string source, string output, RewritePlan plan, CancellationToken cancellationToken,
+        Action<double>? progress = null)
     {
         var start = new ProcessStartInfo(Ffprobe.LocateTool("ffmpeg.exe"))
         {
+            RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -215,7 +220,7 @@ public static class MetadataRewriter
             await File.WriteAllTextAsync(chapterFile, plan.Chapters, new UTF8Encoding(false), cancellationToken);
         }
         // Data streams (timecodes, broadcast signalling) cannot go into most containers; the probe records them only.
-        foreach (var argument in new[] { "-v", "error", "-nostdin", "-y", "-ignore_unknown", "-i", source })
+        foreach (var argument in new[] { "-v", "error", "-nostdin", "-nostats", "-progress", "pipe:1", "-y", "-ignore_unknown", "-i", source })
             start.ArgumentList.Add(argument);
         if (chapterFile != null)
             foreach (var argument in new[] { "-f", "ffmetadata", "-i", chapterFile })
@@ -224,17 +229,16 @@ public static class MetadataRewriter
             start.ArgumentList.Add(argument);
         foreach (var argument in plan.Arguments)
             start.ArgumentList.Add(argument);
-        if (plan.UseMetadataTags)
-        {
-            start.ArgumentList.Add("-movflags");
-            start.ArgumentList.Add("use_metadata_tags");
-        }
+        // Standard tags only (readable by Windows), and no encoder or creation time of ffmpeg's own.
+        start.ArgumentList.Add("-fflags");
+        start.ArgumentList.Add("+bitexact");
         start.ArgumentList.Add("-f");
         start.ArgumentList.Add(plan.Format);
         start.ArgumentList.Add(output);
 
         using var process = Process.Start(start) ?? throw new InvalidOperationException("ffmpeg 未能启动");
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        var progressLines = ReadProgressAsync(process.StandardOutput, plan.Duration, progress);
         try
         {
             await process.WaitForExitAsync(cancellationToken);
@@ -250,10 +254,22 @@ public static class MetadataRewriter
             if (chapterFile != null)
                 TryDelete(chapterFile);
         }
+        await progressLines;
         if (process.ExitCode != 0 || !File.Exists(output))
         {
             TryDelete(output);
             throw new InvalidOperationException($"ffmpeg 重新封装失败：{(await error).Trim()}");
+        }
+    }
+
+    /// <summary>Reads ffmpeg's -progress lines: out_time_us against the duration gives the share done.</summary>
+    private static async Task ReadProgressAsync(StreamReader reader, double? duration, Action<double>? progress)
+    {
+        while (await reader.ReadLineAsync() is { } line)
+        {
+            if (progress != null && duration > 0 && line.StartsWith("out_time_us=", StringComparison.Ordinal)
+                && long.TryParse(line.AsSpan("out_time_us=".Length), out var us))
+                progress(Math.Clamp(us / 1e6 / duration.Value, 0, 1));
         }
     }
 

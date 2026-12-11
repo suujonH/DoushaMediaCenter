@@ -56,11 +56,12 @@ public sealed record ChapterMark(TimeSpan Start, string? Title);
 /// <param name="Group">Rows that fold together (an audio track and its fields); null for rows that always show.</param>
 /// <param name="IsGroupHead">The row of <paramref name="Group"/> that carries the fold triangle.</param>
 /// <param name="Section">The group title's fold state: set on the title row and on every row under it.</param>
+/// <param name="ShowClear">A group header with the "×" (see <paramref name="CanClear"/>).</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
     bool Removable = false, bool CanClear = false, bool IsMissing = false, MetadataGroup? Group = null,
     bool IsGroupHead = false, bool IsNotDefault = false, bool IsForced = false, string? Warning = null,
-    string? KeepKey = null, bool IsDropped = false, MetadataGroup? Section = null)
+    string? KeepKey = null, bool IsDropped = false, MetadataGroup? Section = null, bool ShowClear = false)
 {
     /// <summary>True for a row (not the header) that sits under a foldable group title and is indented for it.</summary>
     public bool InSection => Section != null && !IsHeader;

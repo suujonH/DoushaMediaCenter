@@ -95,9 +95,19 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
             .FirstOrDefault(p => p != null && File.Exists(p));
     }
 
-    public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName, DescribeMode mode,
-        IReadOnlyDictionary<string, string?> pending) =>
-        WithArchive(_media.Describe(sha256, fileName, mode, pending.ToDictionary(p => MediaField.Parse(p.Key), p => p.Value)), sha256, fileName);
+    /// <summary>The file as it is (metadata panel, view only).</summary>
+    public IReadOnlyList<Playback.MetadataEntry> DescribeFile(string sha256, string? fileName) =>
+        WithArchive(_media.Describe(sha256, fileName, DescribeMode.Metadata), sha256, fileName);
+
+    /// <summary>What 删除属性和个人信息 removes: the file's descriptive tags as ffprobe reads them (name shown, value).</summary>
+    public IReadOnlyList<(string Key, string Name, string Value)> FileTagsToDelete(string sha256) =>
+        _media.FileTags(sha256).Where(t => !string.IsNullOrWhiteSpace(t.Value))
+            .Select(t => (t.Key, MediaInfoStore.TagName(t.Key), t.Value)).ToList();
+
+    /// <summary>删除属性和个人信息: rewrites the file without its descriptive tags (see <see cref="SaveMetadataAsync"/>).</summary>
+    public Task<string> DeleteFileTagsAsync(string sha256, IProgress<(double Done, string Text)>? progress = null) =>
+        SaveMetadataAsync(sha256, FileTagsToDelete(sha256).ToDictionary(t => $"file:0:{t.Key}", t => (string?)""),
+            CancellationToken.None, progress);
 
     public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null, bool preview = false) =>
         WithArchive(_media.Describe(sha256, fileName, preview), sha256, fileName);
@@ -133,7 +143,9 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
     /// to awaiting confirmation; nothing is queued or uploaded. Returns the new SHA-256.
     /// </summary>
     /// <param name="changes">MediaField keys ("audio:0:language", "file:0:publisher"…); a null value keeps the file's own.</param>
-    public async Task<string> SaveMetadataAsync(string sha256, IReadOnlyDictionary<string, string?> changes, CancellationToken cancellationToken = default)
+    /// <param name="progress">Share done (0–1) and what is happening.</param>
+    public async Task<string> SaveMetadataAsync(string sha256, IReadOnlyDictionary<string, string?> changes,
+        CancellationToken cancellationToken = default, IProgress<(double Done, string Text)>? progress = null)
     {
         var fileStore = new FileStore(database);
         var old = fileStore.Get(sha256) ?? throw new InvalidOperationException("数据库中没有这个文件的记录");
@@ -189,8 +201,12 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         try
         {
             Log.Info("Metadata", $"正在写入元数据：{displayName}");
-            await MetadataRewriter.RemuxAsync(source, temp, plan, cancellationToken);
-            var newSha = await Archive.HashAsync(temp, (_, _, _) => { }, cancellationToken);
+            // Shares of the bar: rewriting, hashing, then copying to the archive (when there is one).
+            var (remuxShare, hashShare) = archived != null ? (0.5, 0.15) : (0.75, 0.25);
+            progress?.Report((0, "正在写入文件"));
+            await MetadataRewriter.RemuxAsync(source, temp, plan, cancellationToken, done => progress?.Report((done * remuxShare, "正在写入文件")));
+            var newSha = await Archive.HashAsync(temp, (done, total, _) =>
+                progress?.Report((remuxShare + hashShare * done / Math.Max(1, total), "正在校验")), cancellationToken);
             if (newSha == sha256)
             {
                 // Already what the file says: only the stored edits are obsolete.
@@ -213,7 +229,9 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
             if (!string.IsNullOrEmpty(root) && archived != null)
             {
                 newArchive = Archive.FullPath(root, newSha, newFileName);
-                await Archive.CopyVerifiedAsync(temp, newArchive, newSha, (_, _, _) => { }, cancellationToken);
+                await Archive.CopyVerifiedAsync(temp, newArchive, newSha, (done, total, _) =>
+                    progress?.Report((remuxShare + hashShare + (1 - remuxShare - hashShare) * done / Math.Max(1, total), "正在保存到归档目录")),
+                    cancellationToken);
             }
             var inPlace = local != null && string.Equals(localTarget, local, StringComparison.OrdinalIgnoreCase);
             if (local != null && !inPlace)

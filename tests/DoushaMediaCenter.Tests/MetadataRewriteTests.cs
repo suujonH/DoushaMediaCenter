@@ -166,6 +166,70 @@ public sealed class MetadataRewriteTests
         Assert.Equal(mkv, LocalPaths.Find(newSha));
     }
 
+    [Theory]
+    [InlineData("mkv")]
+    [InlineData("mp4")]
+    public async Task Deleting_properties_clears_every_tag_in_local_and_archive(string extension)
+    {
+        using var db = new TestDatabase();
+        var drop = Path.Combine(db.Directory, "drop");
+        Directory.CreateDirectory(drop);
+        var clip = Path.Combine(drop, $"tags.{extension}");
+        if (!await TryRunFfmpeg("-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2",
+                "-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                "-metadata", "title=私人标题", "-metadata", "artist=某人", "-metadata", "comment=备注", "-metadata", "date=2023", clip))
+            return;
+
+        var sha = await Archive.HashAsync(clip, (_, _, _) => { }, CancellationToken.None);
+        db.Execute("INSERT INTO File (Sha256, Size, LastModified, Mime, Imported) VALUES ($sha, $size, 0, 'video/x-matroska', 1)",
+            ("$sha", sha), ("$size", new FileInfo(clip).Length));
+        var probe = (await Ffprobe.ProbeAsync(clip, CancellationToken.None))!;
+        new MediaInfoStore(db.Database).Replace(sha, probe with
+        {
+            Video = probe.Video! with { BitRate = 1_000_000, Rotation = 0, IsVariableFrameRate = false, IsInterlaced = false },
+            Audio = probe.Audio.Select(a => a with { BitRate = 99_000, Duration = 2000, ChannelLayout = "mono" }).ToList(),
+        });
+        LocalPaths.Remember(sha, clip);
+        var pipeline = new JsonSettings<PipelineSettings>($"rewrite-test-{Guid.NewGuid():N}.json");
+        pipeline.Value.Storage.ArchiveRoot = Path.Combine(db.Directory, "nas");
+        var oldArchive = Archive.FullPath(pipeline.Value.Storage.ArchiveRoot, sha, Path.GetFileName(clip));
+        Directory.CreateDirectory(Path.GetDirectoryName(oldArchive)!);
+        File.Copy(clip, oldArchive);
+        var tasks = new TaskCenter();
+        var service = new TranscodeService(db.Database, pipeline, tasks, new FileRegistry(db.Database, tasks));
+        service.Store.Add("job", sha, Path.GetFileName(clip), clip, pipeline.Value.FindPreset(null).Name, "{}", JobState.Pending);
+        Assert.Equal(["artist", "comment", "date", "title"], service.FileTagsToDelete(sha).Select(t => t.Key).Order());
+
+        var reports = new List<(double Done, string Text)>();
+        var previous = TranscodeService.RecycleFile;
+        TranscodeService.RecycleFile = File.Delete;
+        string newSha;
+        try
+        {
+            newSha = await service.DeleteFileTagsAsync(sha, new SyncProgress(reports.Add));
+        }
+        finally
+        {
+            TranscodeService.RecycleFile = previous;
+        }
+
+        Assert.NotEqual(sha, newSha);
+        Assert.Empty(service.FileTagsToDelete(newSha));  // re-probed: nothing left
+        var archive = Archive.FullPath(pipeline.Value.Storage.ArchiveRoot, newSha, Path.GetFileName(clip));
+        Assert.Equal(newSha, await Archive.HashAsync(archive, (_, _, _) => { }, CancellationToken.None));
+        Assert.Equal(newSha, await Archive.HashAsync(clip, (_, _, _) => { }, CancellationToken.None));
+        Assert.False(File.Exists(oldArchive));
+        // The bar only moves forward, through every step, and ends full.
+        Assert.Equal(reports.Select(r => r.Done).Order(), reports.Select(r => r.Done));
+        Assert.Equal(["正在写入文件", "正在校验", "正在保存到归档目录"], reports.Select(r => r.Text).Distinct());
+        Assert.Equal(1, reports[^1].Done, 2);
+    }
+
+    private sealed class SyncProgress(Action<(double, string)> report) : IProgress<(double Done, string Text)>
+    {
+        public void Report((double Done, string Text) value) => report(value);
+    }
+
     [Fact]
     public async Task Chapter_titles_are_written_into_the_file()
     {

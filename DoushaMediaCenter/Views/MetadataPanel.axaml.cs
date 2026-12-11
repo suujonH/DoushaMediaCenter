@@ -22,14 +22,8 @@ public partial class MetadataPanel : UserControl
     // with tracks folded and titles open.
     private readonly HashSet<string> _expanded = [];
     private readonly HashSet<string> _folded = [];
-    // Metadata mode: changes not saved yet (MediaField key -> value; null never stored).
-    private readonly Dictionary<string, string?> _pending = [];
-    private Func<IReadOnlyDictionary<string, string?>, Task<bool>>? _commit;
-
-    /// <summary>True when metadata mode holds changes that are not saved yet.</summary>
-    public bool IsDirty => _pending.Count > 0;
-
-    public event Action? DirtyChanged;
+    // View-only mode: what 额外数据's "×" does instead of clearing stored edits.
+    private Func<Task>? _clearFile;
 
     public MetadataPanel() : this(null)
     {
@@ -107,8 +101,7 @@ public partial class MetadataPanel : UserControl
     /// </summary>
     public void ShowRecorded(Func<IReadOnlyList<MetadataEntry>>? load, Action<string, string?>? save = null)
     {
-        _commit = null;
-        ClearPending();
+        _clearFile = null;
         _load = load;
         _save = save;
         _recorded = load != null;
@@ -119,73 +112,18 @@ public partial class MetadataPanel : UserControl
     }
 
     /// <summary>
-    /// Metadata mode: only what needs no re-encoding is editable, and edits are held as pending changes (not stored)
-    /// until <see cref="SaveAsync"/>. <paramref name="load"/> gets the pending changes to lay over the file's values.
+    /// View only: nothing is edited here. 额外数据's "×" calls <paramref name="clearFile"/> (删除属性和个人信息, done in the file).
     /// </summary>
-    public void ShowMetadata(Func<IReadOnlyDictionary<string, string?>, IReadOnlyList<MetadataEntry>> load,
-        Func<IReadOnlyDictionary<string, string?>, Task<bool>> commit)
+    public void ShowFile(Func<IReadOnlyList<MetadataEntry>> load, Func<Task> clearFile)
     {
-        ClearPending();
-        _commit = commit;
-        _load = () => load(_pending);
-        _save = SetPending;
+        _clearFile = clearFile;
+        _load = load;
+        _save = null;
         _recorded = true;
         _adding = false;
         _expanded.Clear();
         _folded.Clear();
         Entries.ItemsSource = LoadEntries();
-    }
-
-    private void ClearPending()
-    {
-        var was = IsDirty;
-        _pending.Clear();
-        if (was)
-            DirtyChanged?.Invoke();
-    }
-
-    private void SetPending(string key, string? value)
-    {
-        var was = IsDirty;
-        if (value == null)
-            _pending.Remove(key);
-        else
-            _pending[key] = value;
-        if (was != IsDirty)
-            DirtyChanged?.Invoke();
-    }
-
-    /// <summary>Saves the pending changes; true if there were none or they were stored (they are then cleared).</summary>
-    public async Task<bool> SaveAsync()
-    {
-        FlushFocusedEdit();
-        if (!IsDirty || _commit == null)
-            return true;
-        if (!await _commit(new Dictionary<string, string?>(_pending)))
-            return false;
-        ClearPending();
-        return true;
-    }
-
-    /// <summary>Drops the pending changes and shows the file's values again.</summary>
-    public void DiscardChanges()
-    {
-        ClearPending();
-        _adding = false;
-        if (_load != null)
-            Entries.ItemsSource = LoadEntries();
-    }
-
-    /// <summary>Takes a text the user typed but has not confirmed yet (e.g. when Ctrl+S is pressed) into the pending changes.</summary>
-    private void FlushFocusedEdit()
-    {
-        if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is not TextBox { DataContext: MetadataEntry entry } box
-            || !Entries.IsVisualAncestorOf(box))
-            return;
-        if (entry.IsAddRow)
-            FinishAdding(box, force: true);
-        else
-            Commit(box);
     }
 
     private void Show(PlaybackState state)
@@ -246,6 +184,11 @@ public partial class MetadataPanel : UserControl
     /// </summary>
     private void ClearTags()
     {
+        if (_clearFile != null)
+        {
+            _ = _clearFile();
+            return;
+        }
         if (_save == null || Entries.ItemsSource is not IEnumerable<MetadataEntry> rows)
             return;
         foreach (var row in rows.Where(r => r.EditKey?.StartsWith("file:", StringComparison.Ordinal) == true && r.Value.Length > 0).ToList())
