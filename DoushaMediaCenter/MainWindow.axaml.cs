@@ -27,6 +27,7 @@ public partial class MainWindow : ChromeWindow
     private IRootDock? _layout;
     private PlayerPanel _playerPanel = null!;
     private MetadataPanel _metadataPanel = null!;
+    private TranscodePanel _transcodePanel = null!;
 
     public MainWindow() : this(null)
     {
@@ -43,7 +44,7 @@ public partial class MainWindow : ChromeWindow
             DefaultHostWindowLocator = () => new ChromeHostWindow(),
         };
         var playerDockable = MainDockLayout.CreatePanel(MainDockLayout.PlayerId, "播放器", playerPanel);
-        var transcodePanel = new TranscodePanel(App.Current.Transcode);
+        var transcodePanel = _transcodePanel = new TranscodePanel(App.Current.Transcode);
         var metadataPanel = _metadataPanel = new MetadataPanel(_player);
         var panels = new[]
         {
@@ -191,8 +192,12 @@ public partial class MainWindow : ChromeWindow
     {
         _shownJob = job;
         // View only; output settings are edited in 转码设置 (list menu).
-        _metadataPanel.ShowFile(() => App.Current.Transcode.DescribeFile(job.Sha256, job.FileName), () => DeleteTagsAsync(job),
+        _metadataPanel.ShowFile(job.Sha256, () => App.Current.Transcode.DescribeFile(job.Sha256, job.FileName), () => DeleteTagsAsync(job),
             _playerPanel.ShowAt, _player.SelectTracks);
+        // The other files' previews are built in the background, so selecting one later is instant.
+        _metadataPanel.Prepare(_transcodePanel.AllJobs.Where(j => j.Sha256 != job.Sha256).DistinctBy(j => j.Sha256)
+            .Select(j => (j.Sha256, (Func<IReadOnlyList<Playback.MetadataEntry>>)(() => App.Current.Transcode.DescribeFile(j.Sha256, j.FileName)),
+                (Func<Task>)(() => DeleteTagsAsync(j)))));
         _playerPanel.CueVideo(job.Sha256, job.FileName, () => App.Current.Transcode.LocateSource(job),
             App.Current.Transcode.PreviewFrameAsync(job));
     }

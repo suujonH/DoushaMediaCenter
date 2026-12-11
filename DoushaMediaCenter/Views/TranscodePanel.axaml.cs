@@ -35,6 +35,9 @@ public partial class TranscodePanel : UserControl
     /// <summary>The job last clicked (null when nothing is selected); the player and metadata follow it.</summary>
     public event Action<TranscodeJobRecord?>? JobSelected;
 
+    /// <summary>Every job in the list, in order.</summary>
+    public IEnumerable<TranscodeJobRecord> AllJobs => _rows.Select(r => r.Record);
+
     public TranscodePanel(TranscodeService service)
     {
         InitializeComponent();

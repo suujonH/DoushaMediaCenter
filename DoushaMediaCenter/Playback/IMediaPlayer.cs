@@ -69,6 +69,7 @@ public sealed record ChapterMark(TimeSpan Start, string? Title);
 /// <param name="IsPlaying">Preview: the track is the one playing.</param>
 /// <param name="CanPin">Preview: a field of 文件 or 视频 with a pin; a pinned one (<paramref name="IsPinned"/>) shows while its group is folded.</param>
 /// <param name="ShowTrackFilter">Preview: the 音频 or 字幕 title, with Active / ALL (only the tracks that play, or all of them).</param>
+/// <param name="IsLoading">A spinner standing in for a group's rows while they are built in the background.</param>
 /// <param name="IsKindOn">Preview: sound (audio rows) or subtitles (subtitle rows) are switched on.</param>
 public sealed record MetadataEntry(string Name, string Value, bool IsHeader = false, string? EditKey = null,
     bool IsFlag = false, string? Original = null, bool IsAddRow = false, bool CanAdd = false,
@@ -76,7 +77,7 @@ public sealed record MetadataEntry(string Name, string Value, bool IsHeader = fa
     bool IsGroupHead = false, bool IsNotDefault = false, bool IsForced = false, string? Warning = null,
     string? KeepKey = null, bool IsDropped = false, MetadataGroup? Section = null, bool ShowClear = false,
     TimeSpan? SeekTo = null, string? TrackKind = null, int TrackNumber = 0, bool IsPlaying = false, bool IsKindOn = true,
-    bool CanPin = false, bool IsPinned = false, bool ShowTrackFilter = false, bool ActiveOnly = false)
+    bool CanPin = false, bool IsPinned = false, bool ShowTrackFilter = false, bool ActiveOnly = false, bool IsLoading = false)
 {
     /// <summary>True for a row (not the header) that sits under a foldable group title and is indented for it.</summary>
     public bool InSection => Section != null && !IsHeader;
@@ -87,7 +88,7 @@ public sealed record MetadataEntry(string Name, string Value, bool IsHeader = fa
     public bool IsGroupChild => Group != null && !IsGroupHead;
     public bool IsEditable => EditKey != null;
     public bool IsEdited => Original != null;
-    public bool IsValue => !IsHeader && !IsAddRow;
+    public bool IsValue => !IsHeader && !IsAddRow && !IsLoading;
     public bool IsReadOnlyValue => IsValue && !IsEditable;
     public bool IsTextEdit => IsEditable && !IsFlag;
     public bool IsFlagEdit => IsEditable && IsFlag;

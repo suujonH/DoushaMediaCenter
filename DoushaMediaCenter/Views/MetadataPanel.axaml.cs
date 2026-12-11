@@ -1,4 +1,6 @@
+using System.Collections.ObjectModel;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -14,22 +16,50 @@ namespace DoushaMediaCenter.Views;
 /// </summary>
 public partial class MetadataPanel : UserControl
 {
-    private Func<IReadOnlyList<MetadataEntry>>? _load;
+    // Rows per group title built in one go while a page fills in the background.
+    private const int Chunk = 6;
+
+    /// <summary>
+    /// The rows of one file, kept with their controls while the file is in the list (switching back costs nothing),
+    /// plus what the user set there: open and folded groups, the tracks chosen to play.
+    /// </summary>
+    private sealed class Page(string key, bool preview)
+    {
+        public string Key { get; } = key;
+        public bool Preview { get; } = preview;
+        public ScrollViewer View { get; } = new();
+        public ItemsControl Items { get; } = new() { Name = "Entries", Margin = new Avalonia.Thickness(0, 0, 0, 4) };
+        public ObservableCollection<MetadataEntry> Rows { get; } = [];
+        // One instance per key, so unchanged rows stay equal across reloads and keep their controls.
+        public Dictionary<string, MetadataGroup> Groups { get; } = [];
+        public Func<IReadOnlyList<MetadataEntry>>? Load;
+        // Preview: what 额外数据's "×" does instead of clearing stored edits.
+        public Func<Task>? ClearFile;
+        // Tracks the user opened and group titles the user folded.
+        public HashSet<string> Expanded { get; } = [];
+        public HashSet<string> Folded { get; } = [];
+        public int? Audio, Subtitle, ForcedSubtitle;
+        // Sound and (non-forced) subtitles switched on by the speaker and eye buttons.
+        public bool AudioOn = true, SubtitlesOn = true;
+        // Bumped whenever the rows are replaced; a background build that sees a newer one stops.
+        public int Version;
+        public bool Built;
+    }
+
+    private readonly Dictionary<string, Page> _pages = [];
+    // Files to prepare in the background once the shown one is complete.
+    private List<(string Key, Func<IReadOnlyList<MetadataEntry>> Load, Func<Task> ClearFile)> _pending = [];
+    private bool _preparing;
+    private Page _page;
+    private IReadOnlyList<MetadataEntry>? _liveRows;
     private Action<string, string?>? _save;
     private bool _recorded;
     private bool _adding;
-    // Tracks the user opened and group titles the user folded for the video shown now; a newly selected video starts
-    // with tracks folded and titles open.
-    private readonly HashSet<string> _expanded = [];
-    private readonly HashSet<string> _folded = [];
-    // Preview mode: what 额外数据's "×" does instead of clearing stored edits, where a chapter click goes, and the
-    // tracks chosen to play.
-    private Func<Task>? _clearFile;
+    // Preview mode: where a chapter click goes and who hears about the tracks chosen to play.
     private Action<TimeSpan>? _seek;
     private Action<Playback.TrackChoice>? _tracksChanged;
-    private int? _audio, _subtitle, _forcedSubtitle;
-    // Sound and (non-forced) subtitles switched on by the speaker and eye buttons.
-    private bool _audioOn = true, _subtitlesOn = true;
+
+    private ItemsControl Entries => _page.Items;
 
     public MetadataPanel() : this(null)
     {
@@ -38,8 +68,10 @@ public partial class MetadataPanel : UserControl
     public MetadataPanel(IMediaPlayer? player)
     {
         InitializeComponent();
-        Entries.AddHandler(KeyDownEvent, OnEditKeyDown, RoutingStrategies.Tunnel);
-        Entries.AddHandler(LostFocusEvent, (_, e) =>
+        _page = NewPage("", preview: false);
+        ShowPage(_page);
+        Pages.AddHandler(KeyDownEvent, OnEditKeyDown, RoutingStrategies.Tunnel);
+        Pages.AddHandler(LostFocusEvent, (_, e) =>
         {
             if (e.Source is TextBox { DataContext: MetadataEntry { IsAddRow: true } } added)
                 Dispatcher.UIThread.Post(() => FinishAdding(added));  // after focus has moved on
@@ -47,7 +79,7 @@ public partial class MetadataPanel : UserControl
                 Commit(box);
         });
         // A track's triangle or name folds and unfolds it; a group title folds when clicked (except its buttons).
-        Entries.AddHandler(PointerReleasedEvent, (_, e) =>
+        Pages.AddHandler(PointerReleasedEvent, (_, e) =>
         {
             if (e.InitialPressMouseButton != MouseButton.Left || e.Source is not Control { DataContext: MetadataEntry entry } source)
                 return;
@@ -60,7 +92,7 @@ public partial class MetadataPanel : UserControl
                 ToggleGroup(section);
         }, RoutingStrategies.Bubble, handledEventsToo: true);
         // Right-click on any row of a track: leave it out of the output, or every other track of its kind.
-        Entries.AddHandler(ContextRequestedEvent, (_, e) =>
+        Pages.AddHandler(ContextRequestedEvent, (_, e) =>
         {
             if (_save == null || e.Source is not Control { DataContext: MetadataEntry { Group: { } group } } source
                 || (Entries.ItemsSource as IEnumerable<MetadataEntry>)?.FirstOrDefault(r => r.Group == group && r.CanDrop) is not { } track)
@@ -72,7 +104,7 @@ public partial class MetadataPanel : UserControl
             new ContextMenu { ItemsSource = new[] { disable, others } }.Open(source);
             e.Handled = true;
         });
-        Entries.AddHandler(Button.ClickEvent, (_, e) =>
+        Pages.AddHandler(Button.ClickEvent, (_, e) =>
         {
             if (e.Source is Button { Name: "AddButton" })
                 StartAdding();
@@ -91,7 +123,7 @@ public partial class MetadataPanel : UserControl
                 Reload();
             }
         });
-        Entries.AddHandler(ToggleButton.IsCheckedChangedEvent, (_, e) =>
+        Pages.AddHandler(ToggleButton.IsCheckedChangedEvent, (_, e) =>
         {
             if (e.Source is RadioButton { DataContext: MetadataEntry { IsTrackChoice: true, IsLockedOn: false } choice } radio
                 && radio.IsChecked == true && !choice.IsPlaying)
@@ -118,58 +150,237 @@ public partial class MetadataPanel : UserControl
     /// </summary>
     public void ShowRecorded(Func<IReadOnlyList<MetadataEntry>>? load, Action<string, string?>? save = null)
     {
-        _clearFile = null;
         _seek = null;
         _tracksChanged = null;
-        _load = load;
         _save = save;
         _recorded = load != null;
         _adding = false;
-        _expanded.Clear();
-        _folded.Clear();
-        Entries.ItemsSource = load == null ? [] : LoadEntries();
+        var page = _pages[""];
+        page.Load = load;
+        page.Expanded.Clear();
+        page.Folded.Clear();
+        page.Groups.Clear();
+        ShowPage(page);
+        _liveRows = null;
+        SetRows(page, load == null ? [] : LoadEntries(page));
     }
 
     /// <summary>
     /// Preview of the selected video, view only. 额外数据's "×" calls <paramref name="clearFile"/> (删除属性和个人信息,
     /// done in the file); a chapter's time calls <paramref name="seek"/>; the radio buttons choose the audio and subtitle
     /// that play (reported now, with the defaults, and on every change). 文件 and 视频 start folded.
+    /// A file shown before keeps its page as the user left it; a new one shows 文件 and 视频 at once and fills in the
+    /// other groups in the background (a spinner stands in for their rows).
     /// </summary>
-    public void ShowFile(Func<IReadOnlyList<MetadataEntry>> load, Func<Task> clearFile, Action<TimeSpan> seek,
+    public void ShowFile(string key, Func<IReadOnlyList<MetadataEntry>> load, Func<Task> clearFile, Action<TimeSpan> seek,
         Action<Playback.TrackChoice> tracksChanged)
     {
-        _clearFile = clearFile;
         _seek = seek;
         _tracksChanged = tracksChanged;
-        _load = load;
         _save = null;
         _recorded = true;
         _adding = false;
-        _expanded.Clear();
-        _folded.Clear();
-        _folded.UnionWith(["section:文件", "section:视频"]);
-        _audioOn = _subtitlesOn = true;
+        var fresh = !_pages.TryGetValue(key, out var page);
+        page ??= NewFilePage(key, load, clearFile);
+        page.Load = load;
+        page.ClearFile = clearFile;
+        ShowPage(page);
+        if (fresh)
+            _ = BuildAsync(page);
+        else if (page.Built)
+            SetRows(page, LoadEntries(page));  // only rows that changed (e.g. after 删除属性和个人信息) are rebuilt
+        tracksChanged(Choice());
+    }
+
+    /// <summary>
+    /// The files to get ready in the background (the other ones in the list), one at a time once the shown one is
+    /// complete. Pages of files no longer listed are dropped.
+    /// </summary>
+    public void Prepare(IEnumerable<(string Key, Func<IReadOnlyList<MetadataEntry>> Load, Func<Task> ClearFile)> files)
+    {
+        _pending = files.ToList();
+        var keep = _pending.Select(f => f.Key).Append(_page.Key).Append("").ToHashSet();
+        foreach (var gone in _pages.Values.Where(p => !keep.Contains(p.Key)).ToList())
+        {
+            gone.Version++;
+            _pages.Remove(gone.Key);
+            Pages.Children.Remove(gone.View);
+        }
+        _ = PrepareNextAsync();
+    }
+
+    private async Task PrepareNextAsync()
+    {
+        while (!_preparing && _page.Built && _pending.FirstOrDefault(f => !_pages.ContainsKey(f.Key)) is { Key: not null } next)
+        {
+            _preparing = true;
+            try
+            {
+                await BuildAsync(NewFilePage(next.Key, next.Load, next.ClearFile));
+            }
+            finally
+            {
+                _preparing = false;
+            }
+        }
+    }
+
+    private Page NewPage(string key, bool preview)
+    {
+        var page = new Page(key, preview);
+        page.Items.ItemTemplate = new RowTemplate(this);
+        page.Items.ItemsSource = page.Rows;
+        Grid.SetIsSharedSizeScope(page.Items, true);
+        page.View.Content = page.Items;
+        page.View.Opacity = 0;
+        page.View.IsHitTestVisible = false;
+        _pages[key] = page;
+        Pages.Children.Add(page.View);
+        return page;
+    }
+
+    private Page NewFilePage(string key, Func<IReadOnlyList<MetadataEntry>> load, Func<Task> clearFile)
+    {
+        var page = NewPage(key, preview: true);
+        page.Load = load;
+        page.ClearFile = clearFile;
+        page.Folded.UnionWith(["section:文件", "section:视频"]);
         // Defaults: the first default track of each kind (audio: else the first track); a forced subtitle is always on.
         var rows = load();
         var audio = rows.Where(r => r.TrackKind == "audio").ToList();
         var subtitles = rows.Where(r => r.TrackKind == "subtitle").ToList();
-        _audio = (audio.FirstOrDefault(r => !r.IsNotDefault) ?? audio.FirstOrDefault())?.TrackNumber;
-        _forcedSubtitle = subtitles.FirstOrDefault(r => r.IsForced)?.TrackNumber;
-        _subtitle = subtitles.FirstOrDefault(r => !r.IsForced && !r.IsNotDefault)?.TrackNumber;
-        Entries.ItemsSource = LoadEntries();
-        tracksChanged(Choice());
+        page.Audio = (audio.FirstOrDefault(r => !r.IsNotDefault) ?? audio.FirstOrDefault())?.TrackNumber;
+        page.ForcedSubtitle = subtitles.FirstOrDefault(r => r.IsForced)?.TrackNumber;
+        page.Subtitle = subtitles.FirstOrDefault(r => !r.IsForced && !r.IsNotDefault)?.TrackNumber;
+        return page;
+    }
+
+    /// <summary>Pages that are not shown stay in place (so they can be built) but cannot be seen or clicked.</summary>
+    private void ShowPage(Page page)
+    {
+        _page.View.Opacity = 0;
+        _page.View.IsHitTestVisible = false;
+        _page.View.ZIndex = 0;
+        _page = page;
+        page.View.Opacity = 1;
+        page.View.IsHitTestVisible = true;
+        page.View.ZIndex = 1;
+    }
+
+    /// <summary>
+    /// Fills a new page: 文件 and 视频 at once, then the other groups a few rows at a time in the background, each
+    /// showing a spinner until its rows are in.
+    /// </summary>
+    private async Task BuildAsync(Page page)
+    {
+        var version = ++page.Version;
+        page.Built = false;
+        page.Rows.Clear();
+        var later = new List<(MetadataEntry Spinner, List<MetadataEntry> Rows)>();
+        foreach (var block in Blocks(LoadEntries(page)))
+        {
+            if (!block[0].IsHeader || block[0].Name is "文件" or "视频" || block.Count == 1)
+            {
+                foreach (var row in block)
+                    page.Rows.Add(row);
+                continue;
+            }
+            var spinner = new MetadataEntry(block[0].Name, "", IsLoading: true);
+            page.Rows.Add(block[0]);
+            page.Rows.Add(spinner);
+            later.Add((spinner, block.Skip(1).ToList()));
+        }
+        foreach (var (spinner, rows) in later)
+        {
+            for (var n = 0; n < rows.Count; n += Chunk)
+            {
+                // Background priority: after the last rows were laid out and drawn, and after any input.
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                if (page.Version != version)
+                    return;
+                var at = page.Rows.IndexOf(spinner);
+                foreach (var row in rows.Skip(n).Take(Chunk))
+                    page.Rows.Insert(at++, row);
+            }
+            page.Rows.Remove(spinner);
+        }
+        page.Built = true;
+        if (page == _page)
+            _ = PrepareNextAsync();
+    }
+
+    /// <summary>The rows cut at each group title.</summary>
+    private static IEnumerable<List<MetadataEntry>> Blocks(IReadOnlyList<MetadataEntry> rows)
+    {
+        var block = new List<MetadataEntry>();
+        foreach (var row in rows)
+        {
+            if (row.IsHeader && block.Count > 0)
+            {
+                yield return block;
+                block = [];
+            }
+            block.Add(row);
+        }
+        if (block.Count > 0)
+            yield return block;
+    }
+
+    /// <summary>
+    /// Brings the page's rows to <paramref name="rows"/>, keeping every row (and its controls) that did not change;
+    /// stops a background build, whose remaining rows are added here.
+    /// </summary>
+    private static void SetRows(Page page, IReadOnlyList<MetadataEntry> rows)
+    {
+        page.Version++;
+        page.Built = true;
+        var list = page.Rows;
+        var wanted = rows.ToHashSet();
+        var i = 0;
+        foreach (var row in rows)
+        {
+            while (i < list.Count && !wanted.Contains(list[i]))
+                list.RemoveAt(i);
+            if (i < list.Count && list[i] == row)
+            {
+                i++;
+                continue;
+            }
+            list.Insert(i++, row);
+        }
+        while (list.Count > i)
+            list.RemoveAt(i);
+    }
+
+    /// <summary>Each kind of row gets its own small template, so a row builds only the controls it shows.</summary>
+    private sealed class RowTemplate(MetadataPanel panel) : IDataTemplate
+    {
+        public Control? Build(object? param) => param is not MetadataEntry entry ? null : (entry switch
+        {
+            { IsLoading: true } => Template("LoadingRow"),
+            { IsHeader: true } => Template("HeaderRow"),
+            { IsAddRow: true } => Template("AddRow"),
+            { IsEditable: true } or { CanDrop: true } or { Removable: true } => Template("FieldRow"),
+            { IsTrackChoice: true } => Template("TrackRow"),
+            { CanPin: true } => Template("PinRow"),
+            _ => Template("ViewRow"),
+        }).Build(entry);
+
+        private IDataTemplate Template(string key) => (IDataTemplate)panel.Resources[key]!;
+
+        public bool Match(object? data) => data is MetadataEntry;
     }
 
     /// <summary>What plays: the chosen tracks, minus sound or subtitles switched off (a forced subtitle always shows).</summary>
     private Playback.TrackChoice Choice() =>
-        new(_audioOn ? _audio : null, _subtitlesOn ? _subtitle : null, _forcedSubtitle);
+        new(_page.AudioOn ? _page.Audio : null, _page.SubtitlesOn ? _page.Subtitle : null, _page.ForcedSubtitle);
 
     private void ToggleKind(MetadataEntry track)
     {
         if (track.IsAudioTrack)
-            _audioOn = !_audioOn;
+            _page.AudioOn = !_page.AudioOn;
         else
-            _subtitlesOn = !_subtitlesOn;
+            _page.SubtitlesOn = !_page.SubtitlesOn;
         _tracksChanged?.Invoke(Choice());
         Reload();
     }
@@ -201,9 +412,9 @@ public partial class MetadataPanel : UserControl
     private void ChooseTrack(MetadataEntry track)
     {
         if (track.TrackKind == "audio")
-            _audio = track.TrackNumber;
+            _page.Audio = track.TrackNumber;
         else
-            _subtitle = track.TrackNumber;
+            _page.Subtitle = track.TrackNumber;
         _tracksChanged?.Invoke(Choice());
         Reload();
     }
@@ -213,8 +424,10 @@ public partial class MetadataPanel : UserControl
         if (_recorded)
             return;
         var entries = state.IsLoaded ? state.Metadata : [];
-        if (!ReferenceEquals(Entries.ItemsSource, entries))
-            Entries.ItemsSource = entries;
+        if (ReferenceEquals(_liveRows, entries))
+            return;
+        _liveRows = entries;
+        SetRows(_page, entries);
     }
 
     private void OnEditKeyDown(object? sender, KeyEventArgs e)
@@ -266,9 +479,9 @@ public partial class MetadataPanel : UserControl
     /// </summary>
     private void ClearTags()
     {
-        if (_clearFile != null)
+        if (_page.ClearFile != null)
         {
-            _ = _clearFile();
+            _ = _page.ClearFile();
             return;
         }
         if (_save == null || Entries.ItemsSource is not IEnumerable<MetadataEntry> rows)
@@ -300,14 +513,14 @@ public partial class MetadataPanel : UserControl
         if (group.IsSection)
         {
             if (group.IsExpanded)
-                _folded.Remove(group.Key);
+                _page.Folded.Remove(group.Key);
             else
-                _folded.Add(group.Key);
+                _page.Folded.Add(group.Key);
         }
         else if (group.IsExpanded)
-            _expanded.Add(group.Key);
+            _page.Expanded.Add(group.Key);
         else
-            _expanded.Remove(group.Key);
+            _page.Expanded.Remove(group.Key);
         if (!group.IsExpanded)
             return;
         // While the rows grow (0.3 s), follow the group's last row so the scroll eases along with them;
@@ -328,11 +541,11 @@ public partial class MetadataPanel : UserControl
     /// <summary>Shows an empty row at the end with the cursor in its name box.</summary>
     private void StartAdding()
     {
-        if (_load == null || _adding)
+        if (_page.Load == null || _adding)
             return;
         _adding = true;
-        _folded.Remove("section:额外数据");  // the new row must be visible
-        Entries.ItemsSource = LoadEntries().Append(new MetadataEntry("", "", IsAddRow: true)).ToList();
+        _page.Folded.Remove("section:额外数据");  // the new row must be visible
+        SetRows(_page, LoadEntries(_page).Append(new MetadataEntry("", "", IsAddRow: true)).ToList());
         Dispatcher.UIThread.Post(() => Boxes(null)?.Key.Focus(), DispatcherPriority.Background);
     }
 
@@ -394,26 +607,37 @@ public partial class MetadataPanel : UserControl
 
     private void Reload()
     {
-        if (_load != null)
-            Dispatcher.UIThread.Post(() => Entries.ItemsSource = _adding
-                ? LoadEntries().Append(new MetadataEntry("", "", IsAddRow: true)).ToList()
-                : LoadEntries());
+        var page = _page;
+        if (page.Load != null)
+            Dispatcher.UIThread.Post(() => SetRows(page, _adding && page == _page
+                ? LoadEntries(page).Append(new MetadataEntry("", "", IsAddRow: true)).ToList()
+                : LoadEntries(page)));
     }
 
     /// <summary>The rows, with groups the user opened still open (an edit reloads everything).</summary>
-    private IReadOnlyList<MetadataEntry> LoadEntries()
+    private static IReadOnlyList<MetadataEntry> LoadEntries(Page page)
     {
-        var rows = _load!();
-        if (_tracksChanged != null)
+        var rows = page.Load!();
+        MetadataGroup? Kept(MetadataGroup? group)
+        {
+            if (group == null)
+                return null;
+            if (!page.Groups.TryGetValue(group.Key, out var kept))
+                page.Groups[group.Key] = kept = group;
+            return kept;
+        }
+        rows = rows.Select(r => r.Group == null && r.Section == null ? r : r with { Group = Kept(r.Group), Section = Kept(r.Section) })
+            .ToList();
+        if (page.Preview)
             rows = rows.Select(r => r.TrackKind switch
             {
-                "audio" => r with { IsPlaying = r.TrackNumber == _audio, IsKindOn = _audioOn },
-                "subtitle" => r with { IsPlaying = r.IsForced || r.TrackNumber == _subtitle, IsKindOn = r.IsForced || _subtitlesOn },
+                "audio" => r with { IsPlaying = r.TrackNumber == page.Audio, IsKindOn = page.AudioOn },
+                "subtitle" => r with { IsPlaying = r.IsForced || r.TrackNumber == page.Subtitle, IsKindOn = r.IsForced || page.SubtitlesOn },
                 _ => r,
             }).ToList();
         foreach (var group in rows.SelectMany(r => new[] { r.Group, r.Section }).OfType<MetadataGroup>().Distinct())
-            group.IsExpanded = group.IsSection ? !_folded.Contains(group.Key) : _expanded.Contains(group.Key);
-        if (_tracksChanged != null)
+            group.IsExpanded = group.IsSection ? !page.Folded.Contains(group.Key) : page.Expanded.Contains(group.Key);
+        if (page.Preview)
             rows = PreviewExtras(rows);
         return rows;
     }
