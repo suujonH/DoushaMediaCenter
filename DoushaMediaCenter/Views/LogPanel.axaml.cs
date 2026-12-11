@@ -41,11 +41,24 @@ public partial class LogPanel : UserControl
     private string _search = "";
     private ObservableCollection<LogEntry> _view = [];
     private bool _followTail = true;
+    // Only the newest _range lines of this run are filtered and shown; 0 = all of them.
+    private int _range = 2000;
+    private static readonly (string Name, int Count)[] Ranges = [("最新 100 条", 100), ("最新 500 条", 500), ("最新 2000 条", 2000), ("无限制", 0)];
 
     public LogPanel()
     {
         InitializeComponent();
         ClearButton.Click += (_, _) => Log.Clear();
+        RangePicker.ItemsSource = Ranges.Select(r => r.Name).ToList();
+        RangePicker.SelectedIndex = Array.FindIndex(Ranges, r => r.Count == _range);
+        RangePicker.SelectionChanged += (_, _) =>
+        {
+            if (RangePicker.SelectedIndex >= 0)
+            {
+                _range = Ranges[RangePicker.SelectedIndex].Count;
+                Rebuild();
+            }
+        };
         Bind(DebugToggle, LogLevel.Debug);
         Bind(InfoToggle, LogLevel.Info);
         Bind(WarningToggle, LogLevel.Warning);
@@ -91,7 +104,7 @@ public partial class LogPanel : UserControl
     /// </summary>
     private void Rebuild()
     {
-        var filtered = Log.Entries.Where(Matches).ToList();
+        var filtered = InRange().Where(Matches).ToList();
         if (Lines.ItemsSource != null && filtered.SequenceEqual(_view))
             return;
         _view = new ObservableCollection<LogEntry>(filtered);
@@ -99,6 +112,10 @@ public partial class LogPanel : UserControl
         _followTail = true;
         Dispatcher.UIThread.Post(Scroller.ScrollToEnd, DispatcherPriority.Background);
     }
+
+    /// <summary>The newest <see cref="_range"/> lines of the log (all when unlimited).</summary>
+    private IEnumerable<LogEntry> InRange() =>
+        _range <= 0 || Log.Entries.Count <= _range ? Log.Entries : Log.Entries.Skip(Log.Entries.Count - _range);
 
     private void OnScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
@@ -119,6 +136,7 @@ public partial class LogPanel : UserControl
                     return;
                 foreach (var entry in added)
                     _view.Add(entry);
+                DropOutOfRange();
                 if (_followTail)
                 {
                     // Re-check when it runs: the user may have scrolled up after this line arrived.
@@ -140,16 +158,36 @@ public partial class LogPanel : UserControl
                         removed++;
                     }
                 }
-                if (removed > 0 && !_followTail)
-                {
-                    // Lines trimmed above the view: shift up by the same amount so the visible lines stay put.
-                    var offset = Scroller.Offset;
-                    Scroller.Offset = offset.WithY(Math.Max(0, offset.Y - RowHeight * removed));
-                }
+                KeepViewStill(removed);
                 break;
             default:
                 Rebuild();
                 break;
+        }
+    }
+
+    /// <summary>Lines that left the newest-N range leave the view too (they are always its oldest).</summary>
+    private void DropOutOfRange()
+    {
+        if (_range <= 0 || Log.Entries.Count <= _range || _view.Count == 0)
+            return;
+        var oldest = Log.Entries[Log.Entries.Count - _range];
+        var removed = 0;
+        while (_view.Count > 0 && _view[0].Time < oldest.Time)
+        {
+            _view.RemoveAt(0);
+            removed++;
+        }
+        KeepViewStill(removed);
+    }
+
+    /// <summary>Lines removed above the view: shift up by as much so the visible lines stay put.</summary>
+    private void KeepViewStill(int removed)
+    {
+        if (removed > 0 && !_followTail)
+        {
+            var offset = Scroller.Offset;
+            Scroller.Offset = offset.WithY(Math.Max(0, offset.Y - RowHeight * removed));
         }
     }
 }

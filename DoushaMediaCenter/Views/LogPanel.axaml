@@ -39,6 +39,9 @@
         <Border x:Name="Toolbar" DockPanel.Dock="Top" Padding="6,3"
                 BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1">
             <DockPanel>
+                <!-- How many of the newest lines the filter looks at. -->
+                <ComboBox x:Name="RangePicker" DockPanel.Dock="Right" Height="24" MinHeight="24" Padding="8,0" FontSize="12"
+                          Margin="4,0,0,0" VerticalContentAlignment="Center" ToolTip.Tip="在最新的多少条日志中筛选" />
                 <Button x:Name="ClearButton" DockPanel.Dock="Right">
                     <PathIcon Data="M9,3 H15 V5 H20 V7 H4 V5 H9 Z M6,8 H18 L17,21 H7 Z M9.5,10 V19 H11 V10 Z M13,10 V19 H14.5 V10 Z" />
                 </Button>

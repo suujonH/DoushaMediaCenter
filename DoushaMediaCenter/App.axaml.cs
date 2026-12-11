@@ -28,8 +28,6 @@ public partial class App : Application
     {
         Log.CaptureTrace();
         AppSettings = new JsonSettings<AppSettings>(Settings.AppSettings.FileName);
-        Log.MinimumLevel = AppSettings.Value.LogLevel;
-        Log.MaxEntries = AppSettings.Value.MaxLogLines;
         Database = ResourceDatabase.Prepare(AppContext.BaseDirectory);
         Log.AttachDatabase(Database);
         UiSettings = new JsonSettings<UiSettings>(Settings.UiSettings.FileName);

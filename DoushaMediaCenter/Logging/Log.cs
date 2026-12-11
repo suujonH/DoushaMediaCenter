@@ -21,7 +21,7 @@ public sealed record LogEntry(DateTimeOffset Time, LogLevel Level, string Source
 /// </summary>
 public static class Log
 {
-    private static int _maxEntries = 1000;
+    private static int _maxEntries = int.MaxValue;  // this run keeps all its lines; the panel picks how many to filter
 
     /// <summary>Id of this run, stored with every persisted entry.</summary>
     public static string Session => Writer.Session;
@@ -34,7 +34,8 @@ public static class Log
     /// <summary>Writes what is still queued; call on exit. Later entries are shown but not persisted.</summary>
     public static void Flush() => Writer.Flush(TimeSpan.FromSeconds(3));
 
-    public static LogLevel MinimumLevel { get; set; } = LogLevel.Info;
+    /// <summary>Everything is kept; the Log panel filters what it shows.</summary>
+    public static LogLevel MinimumLevel { get; set; } = LogLevel.Debug;
 
     public static int MaxEntries
     {
