@@ -2,7 +2,7 @@ using Dock.Model.Core;
 
 namespace DoushaMediaCenter.Settings;
 
-/// <summary>Panel arrangement and main-window size, stored in layout.json and restored at startup.</summary>
+/// <summary>Panel arrangement and main-window placement, stored in layout.json and restored at startup.</summary>
 public sealed class LayoutSettings
 {
     public const string FileName = "layout.json";
@@ -13,8 +13,23 @@ public sealed class LayoutSettings
     /// <summary>Panels that were in floating windows; they come back docked in the main documents area.</summary>
     public List<string> Floating { get; set; } = [];
 
+    /// <summary>Size in the normal (not maximized) state.</summary>
     public double? WindowWidth { get; set; }
     public double? WindowHeight { get; set; }
+
+    /// <summary>Top-left corner in the normal state, in screen pixels.</summary>
+    public int? WindowX { get; set; }
+    public int? WindowY { get; set; }
+
+    /// <summary>
+    /// The screen the window was on (its name and pixel bounds), so the window comes back on the same screen even
+    /// when the screens have been rearranged.
+    /// </summary>
+    public string? Screen { get; set; }
+    public int? ScreenX { get; set; }
+    public int? ScreenY { get; set; }
+
+    /// <summary>Maximized when closed; a minimized window keeps the state it had before.</summary>
     public bool Maximized { get; set; }
 }
 

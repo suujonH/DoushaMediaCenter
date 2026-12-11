@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
 using Dock.Avalonia.Controls;
@@ -133,6 +134,11 @@ public partial class MainWindow : ChromeWindow
         _settingsWindow.Show(this);
     }
 
+    // Placement in the normal state, kept up to date while the window is neither maximized nor minimized.
+    private PixelPoint? _normalPosition;
+    private double _normalWidth, _normalHeight;
+    private bool _maximized;
+
     private void RestoreWindowSize(LayoutSettings saved)
     {
         if (saved.WindowWidth is > 0 and var width && saved.WindowHeight is > 0 and var height)
@@ -140,8 +146,41 @@ public partial class MainWindow : ChromeWindow
             Width = Math.Max(width, MinWidth);
             Height = Math.Max(height, MinHeight);
         }
+        if (saved.WindowX is { } x && saved.WindowY is { } y)
+        {
+            var position = new PixelPoint(x, y);
+            // Same screen as last time, wherever it now sits among the others.
+            if (saved.ScreenX is { } sx && saved.ScreenY is { } sy &&
+                Screens.All.FirstOrDefault(s => s.DisplayName == saved.Screen) is { } screen)
+                position = screen.Bounds.Position + (position - new PixelPoint(sx, sy));
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Position = position;
+            _normalPosition = position;
+        }
+        _normalWidth = Width;
+        _normalHeight = Height;
+        // Maximizing after placing the window maximizes it on that screen.
         if (saved.Maximized)
             WindowState = WindowState.Maximized;
+        _maximized = saved.Maximized;
+
+        PositionChanged += (_, e) =>
+        {
+            if (WindowState == WindowState.Normal)
+                _normalPosition = e.Point;
+        };
+        SizeChanged += (_, _) =>
+        {
+            if (WindowState != WindowState.Normal)
+                return;
+            _normalWidth = Width;
+            _normalHeight = Height;
+        };
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == WindowStateProperty && WindowState != WindowState.Minimized)
+                _maximized = WindowState is WindowState.Maximized or WindowState.FullScreen;
+        };
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)
@@ -151,12 +190,18 @@ public partial class MainWindow : ChromeWindow
             return;
         var settings = App.Current.Layout;
         MainDockLayout.Capture(_layout, settings.Value);
-        settings.Value.Maximized = WindowState == WindowState.Maximized;
-        // Position is not kept; only the normal-state size.
-        if (WindowState == WindowState.Normal)
+        var placement = settings.Value;
+        placement.Maximized = _maximized;
+        placement.WindowWidth = _normalWidth;
+        placement.WindowHeight = _normalHeight;
+        if (_normalPosition is { } position)
         {
-            settings.Value.WindowWidth = Width;
-            settings.Value.WindowHeight = Height;
+            placement.WindowX = position.X;
+            placement.WindowY = position.Y;
+            var screen = Screens.ScreenFromPoint(position) ?? Screens.ScreenFromWindow(this);
+            placement.Screen = screen?.DisplayName;
+            placement.ScreenX = screen?.Bounds.X;
+            placement.ScreenY = screen?.Bounds.Y;
         }
         settings.Save();
     }
