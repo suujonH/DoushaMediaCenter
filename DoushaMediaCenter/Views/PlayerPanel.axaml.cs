@@ -140,14 +140,15 @@ public partial class PlayerPanel : UserControl
         Apply(_player.State);
     }
 
-    /// <summary>Plays a file directly (opened just for viewing, not from the transcode list).</summary>
+    /// <summary>Opens a file directly (just for viewing, not from the transcode list), paused on its first frame.</summary>
     public void OpenDirect(string path)
     {
         _cue = null;
         _loadedKey = null;
         SetPoster(null);
+        // loadfile keeps mpv's pause flag, so pausing first opens the file paused.
+        _player.Pause();
         _player.Open(path);
-        _player.Play();
     }
 
     private bool _cueError;
