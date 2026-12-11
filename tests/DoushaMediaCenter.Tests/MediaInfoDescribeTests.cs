@@ -156,7 +156,7 @@ public class MediaInfoDescribeTests
         Assert.Equal(("chi - 简体", true), (head.Value, head.IsGroupHead));
         Assert.Equal((false, false), (head.IsNotDefault, head.IsForced));  // default, not forced
         var details = rows.Where(e => e.Group == head.Group && !e.IsGroupHead).Select(e => (e.Name, e.Value)).ToList();
-        Assert.Equal([("　格式", "subrip"), ("　语言", "chi"), ("　标题", "简体"), ("　默认", "是"), ("　强制", "否")], details);
+        Assert.Equal([("　格式", "subrip"), ("　语言", "chi"), ("　标题", "简体"), ("　默认", "是"), ("　强制", "否"), ("　听障", "否")], details);
     }
 
     [Fact]

@@ -307,7 +307,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         var subtitleHeader = entries.Count;
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT Format, Language, IsDefault, IsForced, Tags FROM SubtitleInfo WHERE Sha256 = $sha256 ORDER BY TrackIndex";
+            command.CommandText = "SELECT Format, Language, IsDefault, IsForced, Tags, IsHearingImpaired FROM SubtitleInfo WHERE Sha256 = $sha256 ORDER BY TrackIndex";
             command.Parameters.AddWithValue("$sha256", sha256);
             using var r = command.ExecuteReader();
             var n = 0;
@@ -331,6 +331,7 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 Editable("　标题", title, probedTitle);
                 Editable("　默认", isDefault, YesNo(r.GetInt64(2) != 0), flag: true);
                 Editable("　强制", isForced, YesNo(r.GetInt64(3) != 0), flag: true);
+                Editable("　听障", new MediaField("subtitle", n, "hearingimpaired"), YesNo(r.GetInt64(5) != 0), flag: true);
                 group = null;
                 dropped = false;
                 n++;
