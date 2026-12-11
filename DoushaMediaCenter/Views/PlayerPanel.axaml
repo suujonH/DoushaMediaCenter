@@ -80,6 +80,8 @@
             </Button>
             <Slider Grid.Column="1" x:Name="PositionSlider" Focusable="False"
                     Minimum="0" Maximum="1" VerticalAlignment="Center" Margin="4,0" />
+            <controls:ChapterMarks Grid.Column="1" x:Name="ChapterTicks" Margin="4,0" Height="32" VerticalAlignment="Center"
+                                   Brush="{DynamicResource TransportForeground}" Opacity="0.7" />
             <TextBlock Grid.Column="2" x:Name="TimeText" Margin="8,0,16,0" VerticalAlignment="Center"
                        Foreground="{DynamicResource TransportForeground}" Opacity="0.85" FontFeatures="tnum" Text="0:00 / 0:00" />
         </Grid>

@@ -416,9 +416,6 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         var videoHeader = entries.FindIndex(e => e.IsHeader && e.Name == "视频");
         var tail = entries.Count;
         section = SectionOf("文件");
-        var chapters = LoadChapters(sha256);
-        if (chapters.Count > 0)
-            Add("章节", $"{chapters.Count} 个");
         var pictures = new FileStore(database).ListChildren(sha256, DerivationKind.Extract).Count;
         if (pictures > 0)
             Add("内嵌图片", $"{pictures} 张");
@@ -436,6 +433,15 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         var moved = entries.GetRange(tail, entries.Count - tail);
         entries.RemoveRange(tail, moved.Count);
         entries.InsertRange(videoHeader, moved);
+
+        // 章节: one row per chapter, start time and title.
+        var chapters = LoadChapters(sha256);
+        if (chapters.Count > 0)
+        {
+            Header("章节");
+            for (var i = 0; i < chapters.Count; i++)
+                Add(ChapterTime(chapters[i].Start), string.IsNullOrWhiteSpace(chapters[i].Title) ? $"第 {i + 1} 章" : chapters[i].Title);
+        }
 
         // 额外数据: probed tags (known ones first), then tags only the user added, then a row to add one.
         var extraHeader = entries.Count;
@@ -483,6 +489,9 @@ public sealed class MediaInfoStore(ResourceDatabase database)
     }
 
     /// <summary>Chapters as (start ms, title tag) in order.</summary>
+    /// <summary>h:mm:ss for a chapter start in ms.</summary>
+    public static string ChapterTime(long ms) => TimeSpan.FromMilliseconds(Math.Max(0, ms)).ToString(@"h\:mm\:ss");
+
     public IReadOnlyList<(long Start, string? Title)> LoadChapters(string sha256)
     {
         using var connection = database.Open();

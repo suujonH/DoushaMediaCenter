@@ -37,6 +37,7 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
         LibMpv.mpv_observe_property(_mpv, 0, "duration", MpvFormat.Double);
         LibMpv.mpv_observe_property(_mpv, 0, "path", MpvFormat.String);
         LibMpv.mpv_observe_property(_mpv, 0, "metadata", MpvFormat.Node);
+        LibMpv.mpv_observe_property(_mpv, 0, "chapter-list", MpvFormat.Node);
 
         _eventThread = new Thread(EventLoop) { IsBackground = true, Name = "mpv events" };
         _eventThread.Start();
@@ -131,7 +132,7 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
                     var end = (MpvEventEndFile*)ev->Data;
                     Logging.Log.Write(end->Reason == 4 ? Logging.LogLevel.Warning : Logging.LogLevel.Info, "Player",
                         end->Reason == 4 ? $"Playback ended: {LibMpv.ErrorString(end->Error)}" : $"Playback ended (reason {end->Reason})");
-                    Update(_state with { IsLoaded = false, Position = TimeSpan.Zero, Duration = TimeSpan.Zero, Metadata = [] });
+                    Update(_state with { IsLoaded = false, Position = TimeSpan.Zero, Duration = TimeSpan.Zero, Metadata = [], Chapters = [] });
                     break;
                 case MpvEventId.PropertyChange:
                     OnPropertyChange((MpvEventProperty*)ev->Data);
@@ -152,6 +153,7 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
             "duration" => state with { Duration = hasValue ? FromSeconds(*(double*)prop->Data) : TimeSpan.Zero },
             "path" => state with { Path = hasValue ? Marshal.PtrToStringUTF8(*(nint*)prop->Data) : null },
             "metadata" => state with { Metadata = hasValue ? ReadMetadata((MpvNode*)prop->Data) : [] },
+            "chapter-list" => state with { Chapters = hasValue ? ReadChapters((MpvNode*)prop->Data) : [] },
             _ => state,
         };
         Update(state);
@@ -215,6 +217,37 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
                 Marshal.PtrToStringUTF8((nint)value.String) ?? ""));
         }
         return entries;
+    }
+
+    /// <summary>Reads mpv's "chapter-list": an array of maps with "title" and "time" (seconds).</summary>
+    private static IReadOnlyList<ChapterMark> ReadChapters(MpvNode* node)
+    {
+        if (node->Format != MpvFormat.NodeArray || node->List == null)
+            return [];
+        var list = node->List;
+        var chapters = new List<ChapterMark>(list->Count);
+        for (var i = 0; i < list->Count; i++)
+        {
+            var item = list->Values[i];
+            if (item.Format != MpvFormat.NodeMap || item.List == null)
+                continue;
+            string? title = null;
+            double? time = null;
+            for (var k = 0; k < item.List->Count; k++)
+            {
+                var key = Marshal.PtrToStringUTF8((nint)item.List->Keys[k]);
+                var value = item.List->Values[k];
+                if (key == "title" && value.Format == MpvFormat.String)
+                    title = Marshal.PtrToStringUTF8((nint)value.String);
+                else if (key == "time" && value.Format == MpvFormat.Double)
+                    time = value.Double;
+                else if (key == "time" && value.Format == MpvFormat.Int64)
+                    time = value.Int64;
+            }
+            if (time is { } t)
+                chapters.Add(new ChapterMark(FromSeconds(t), string.IsNullOrWhiteSpace(title) ? null : title));
+        }
+        return chapters.OrderBy(c => c.Start).ToList();
     }
 
     private static string Seconds(TimeSpan t) => t.TotalSeconds.ToString("0.######", CultureInfo.InvariantCulture);

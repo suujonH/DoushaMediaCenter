@@ -46,6 +46,13 @@ public partial class PlayerPanel : UserControl
         PositionSlider.AddHandler(PointerPressedEvent, (_, _) => _scrubbing = true, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         PositionSlider.AddHandler(PointerReleasedEvent, (_, _) => EndScrub(), Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         PositionSlider.AddHandler(PointerCaptureLostEvent, (_, _) => EndScrub(), handledEventsToo: true);
+        // Hovering the bar names the time and the chapter under the pointer.
+        PositionSlider.PointerMoved += (_, e) => ToolTip.SetTip(PositionSlider, HoverText(e.GetPosition(PositionSlider).X));
+        PositionSlider.TemplateApplied += (_, e) =>
+        {
+            if (e.NameScope.Find<Avalonia.Controls.Primitives.Track>("PART_Track")?.Thumb is { } thumb)
+                thumb.SizeChanged += (_, _) => { ChapterTicks.Inset = thumb.Bounds.Width / 2; ChapterTicks.InvalidateVisual(); };
+        };
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -64,6 +71,12 @@ public partial class PlayerPanel : UserControl
                 break;
             case Key.Right:
                 SeekBy(TimeSpan.FromSeconds(5));
+                break;
+            case Key.PageUp:
+                JumpChapter(forward: false);
+                break;
+            case Key.PageDown:
+                JumpChapter(forward: true);
                 break;
             case Key.OemComma:
                 _player.StepFrame(forward: false);
@@ -95,12 +108,43 @@ public partial class PlayerPanel : UserControl
         TitleChanged?.Invoke(_cue != null && (_loadedKey == _cue.Key || !state.IsLoaded) ? _cue.Title
             : state.IsLoaded && state.Path != null ? Path.GetFileName(state.Path) : null);
 
+        ChapterTicks.Set(state.IsLoaded ? state.Chapters : [], state.Duration);
+
         if (_scrubbing)
             return;
         _updatingSlider = true;
         PositionSlider.Maximum = Math.Max(state.Duration.TotalSeconds, 1);
         PositionSlider.Value = state.Position.TotalSeconds;
         _updatingSlider = false;
+    }
+
+    private string? HoverText(double x)
+    {
+        var state = _player.State;
+        if (!state.IsLoaded || state.Duration <= TimeSpan.Zero)
+            return null;
+        var inset = ChapterTicks.Inset;
+        var fraction = Math.Clamp((x - inset) / Math.Max(1, PositionSlider.Bounds.Width - 2 * inset), 0, 1);
+        var time = state.Duration * fraction;
+        var text = Format(time, state.Duration);
+        var index = -1;
+        for (var i = 0; i < state.Chapters.Count && state.Chapters[i].Start <= time; i++)
+            index = i;
+        return index < 0 ? text : $"{text}  {state.Chapters[index].Title ?? $"第 {index + 1} 章"}";
+    }
+
+    /// <summary>PageDown: next chapter. PageUp: start of this chapter, or the one before when just past its start.</summary>
+    private void JumpChapter(bool forward)
+    {
+        var state = _player.State;
+        var position = _keyTarget ?? state.Position;
+        var target = forward
+            ? state.Chapters.Select(c => (TimeSpan?)c.Start).FirstOrDefault(s => s > position + TimeSpan.FromSeconds(0.5))
+            : state.Chapters.Select(c => (TimeSpan?)c.Start).LastOrDefault(s => s < position - TimeSpan.FromSeconds(2)) ?? TimeSpan.Zero;
+        if (target is not { } t)
+            return;
+        _keyTarget = null;
+        _player.Seek(t);
     }
 
     // Arrow keys: each press moves the target from the last one (not from where the picture got to), shows the

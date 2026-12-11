@@ -37,7 +37,12 @@ public sealed record PlaybackState(
     /// Descriptive tags of the loaded file (title, artist, comment, ...), in file order; not technical stream data.
     /// </summary>
     public IReadOnlyList<MetadataEntry> Metadata { get; init; } = [];
+
+    /// <summary>Chapters of the loaded file, by start time.</summary>
+    public IReadOnlyList<ChapterMark> Chapters { get; init; } = [];
 }
+
+public sealed record ChapterMark(TimeSpan Start, string? Title);
 
 /// <param name="IsHeader">A group title (文件, 视频…) rather than a value.</param>
 /// <param name="EditKey">Set when the user can change this field (a Data.MediaField key); an empty value means "not set yet".</param>

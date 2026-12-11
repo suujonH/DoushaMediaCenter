@@ -219,6 +219,26 @@ public class MediaInfoDescribeTests
     }
 
     [Fact]
+    public void ChaptersHaveTheirOwnSection()
+    {
+        using var db = new TestDatabase();
+        var sha = db.AddVideo();
+        using (var c = db.Database.Open())
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO Chapter (Sha256, ChapterIndex, Start, Tags) VALUES ($s, 0, 0, '{\"title\":\"片头\"}'), ($s, 1, 3723000, NULL)";
+            cmd.Parameters.AddWithValue("$s", sha);
+            cmd.ExecuteNonQuery();
+        }
+        var rows = new MediaInfoStore(db.Database).Describe(sha, preview: true).ToList();
+        var header = rows.FindIndex(e => e.IsHeader && e.Name == "章节");
+        Assert.True(header > rows.FindIndex(e => e.IsHeader && e.Name == "音频"));
+        Assert.Equal(("0:00:00", "片头"), (rows[header + 1].Name, rows[header + 1].Value));
+        Assert.Equal(("1:02:03", "第 2 章"), (rows[header + 2].Name, rows[header + 2].Value));
+        Assert.True(rows[header + 1].InSection);
+    }
+
+    [Fact]
     public void MetadataModeIgnoresStoredEditsAndAppliesPending()
     {
         using var db = new TestDatabase();

@@ -97,10 +97,22 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
 
     public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName, DescribeMode mode,
         IReadOnlyDictionary<string, string?> pending) =>
-        _media.Describe(sha256, fileName, mode, pending.ToDictionary(p => MediaField.Parse(p.Key), p => p.Value));
+        WithArchive(_media.Describe(sha256, fileName, mode, pending.ToDictionary(p => MediaField.Parse(p.Key), p => p.Value)), sha256, fileName);
 
     public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null, bool preview = false) =>
-        _media.Describe(sha256, fileName, preview);
+        WithArchive(_media.Describe(sha256, fileName, preview), sha256, fileName);
+
+    /// <summary>First row under 文件: where the file is (or will be) kept in the NAS archive.</summary>
+    private IReadOnlyList<Playback.MetadataEntry> WithArchive(IReadOnlyList<Playback.MetadataEntry> rows, string sha256, string? fileName)
+    {
+        var root = settings.Value.Storage.ArchiveRoot?.Trim();
+        var header = rows.ToList().FindIndex(e => e.IsHeader && e.Name == "文件");
+        if (string.IsNullOrEmpty(root) || fileName == null || header < 0)
+            return rows;
+        var list = rows.ToList();
+        list.Insert(header + 1, new Playback.MetadataEntry("归档目录", Archive.FullPath(root, sha256, fileName), Section: list[header].Section));
+        return list;
+    }
 
     /// <summary>Stores a metadata edit (null = back to the probed value). Applied when shown and when published.</summary>
     public void SetMetadata(string sha256, string key, string? value)
