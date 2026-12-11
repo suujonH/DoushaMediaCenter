@@ -32,9 +32,11 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
 
     public FrameCache Frames { get; } = new();
 
-    /// <summary>The job's preview frame (cached; grabbed from the local original, else the NAS copy).</summary>
-    public Task<string?> PreviewFrameAsync(TranscodeJobRecord job) =>
-        Frames.GetAsync(job.Sha256, _media.LoadSource(job.Sha256)?.DurationMs, () => LocateSource(job));
+    /// <summary>The job's preview picture: its cover if it has one, else its first frame (cached).</summary>
+    public Task<string?> PreviewFrameAsync(TranscodeJobRecord job) => PreviewAsync(job.Sha256, () => LocateSource(job));
+
+    private Task<string?> PreviewAsync(string sha256, Func<string?> locate) =>
+        _media.CoverPath(sha256) is { } cover ? Task.FromResult<string?>(cover) : Frames.GetAsync(sha256, locate);
 
     /// <summary>Adds each file (recording its metadata first if needed). Returns how many jobs were added.</summary>
     public async Task<int> AddFilesAsync(IEnumerable<string> paths, TranscodePreset? preset = null, bool? confirm = null)
@@ -57,7 +59,7 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         {
             var id = await Task.Run(() => AddRecorded(sha256, path, preset, confirm));
             // Grab the preview frame now, while the original is surely at hand.
-            _ = Frames.GetAsync(sha256, _media.LoadSource(sha256)?.DurationMs, () => path);
+            _ = PreviewAsync(sha256, () => path);
             return id;
         }
         catch (Exception e) when (e is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)

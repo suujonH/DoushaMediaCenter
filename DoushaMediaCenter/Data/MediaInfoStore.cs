@@ -255,6 +255,20 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         return reader.Read() ? (reader.GetInt32(0), reader.GetInt32(1)) : null;
     }
 
+    /// <summary>Cached image file of the video's cover, if it has one.</summary>
+    public string? CoverPath(string video)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT f.Sha256, f.Mime FROM MediaInfo m JOIN File f ON f.Sha256 = m.Cover WHERE m.Sha256 = $video";
+        command.Parameters.AddWithValue("$video", video);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+            return null;
+        var path = ImageCache.PathFor(reader.GetString(0), reader.GetString(1));
+        return File.Exists(path) ? path : null;
+    }
+
     /// <summary>Sets the whole-file cover of a video if none is chosen yet.</summary>
     public void SetDefaultCover(string video, string image)
     {

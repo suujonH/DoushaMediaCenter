@@ -4,18 +4,18 @@ using DoushaMediaCenter.Logging;
 namespace DoushaMediaCenter.Library;
 
 /// <summary>
-/// One preview frame per video (cache/frames/&lt;sha256&gt;.jpg), grabbed once so selecting a video shows a picture
-/// without opening the file again.
+/// The first frame of each video (cache/frames/&lt;sha256&gt;.0.jpg), grabbed once so selecting a video shows a
+/// picture without opening the file again. Used when the video has no cover of its own.
 /// </summary>
 public sealed class FrameCache
 {
     private readonly string _directory = Path.Combine(AppContext.BaseDirectory, "cache", "frames");
     private readonly ConcurrentDictionary<string, Task<string?>> _running = new();
 
-    public string PathFor(string sha256) => Path.Combine(_directory, sha256 + ".jpg");
+    public string PathFor(string sha256) => Path.Combine(_directory, sha256 + ".0.jpg");
 
     /// <summary>The cached frame, grabbing it from <paramref name="locate"/>'s file first if needed; null if that fails.</summary>
-    public Task<string?> GetAsync(string sha256, long? durationMs, Func<string?> locate)
+    public Task<string?> GetAsync(string sha256, Func<string?> locate)
     {
         var path = PathFor(sha256);
         if (File.Exists(path))
@@ -28,9 +28,7 @@ public sealed class FrameCache
                     return null;
                 Directory.CreateDirectory(_directory);
                 var temp = path + ".tmp.jpg";
-                // 10% in (at most 5 min) skips black openings and channel idents.
-                var seconds = Math.Min((durationMs ?? 0) / 1000.0 * 0.1, 300);
-                await Ffmpeg.GrabFrameAsync(source, seconds, temp, CancellationToken.None);
+                await Ffmpeg.GrabFrameAsync(source, 0, temp, CancellationToken.None);
                 File.Move(temp, path, overwrite: true);
                 return path;
             }
