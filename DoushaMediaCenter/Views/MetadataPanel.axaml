@@ -85,12 +85,12 @@
             </ItemsControl.ItemTemplate>
             <ItemsControl.Styles>
                 <!-- The check box row is taller than a text row: centre its name against it. -->
-                <!-- Folding: 0.5 s for both the triangle and the rows. -->
+                <!-- Folding: 0.3 s for both the triangle and the rows. -->
                 <Style Selector="Path.chevron">
                     <Setter Property="RenderTransform" Value="rotate(0deg)" />
                     <Setter Property="Transitions">
                         <Transitions>
-                            <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.5" />
+                            <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.3" />
                         </Transitions>
                     </Setter>
                 </Style>
@@ -102,8 +102,8 @@
                     <Setter Property="ClipToBounds" Value="True" />
                     <Setter Property="Transitions">
                         <Transitions>
-                            <DoubleTransition Property="MaxHeight" Duration="0:0:0.5" Easing="CubicEaseOut" />
-                            <DoubleTransition Property="Opacity" Duration="0:0:0.5" />
+                            <DoubleTransition Property="MaxHeight" Duration="0:0:0.3" Easing="CubicEaseOut" />
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.3" />
                         </Transitions>
                     </Setter>
                 </Style>

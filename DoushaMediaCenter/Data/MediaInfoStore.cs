@@ -183,6 +183,9 @@ public sealed class MediaInfoStore(ResourceDatabase database)
                 Original: edited != null && edited != original ? original : null, Removable: removable,
                 IsMissing: probed == null && !edits.ContainsKey(field), Group: group));
         }
+        // The value a field shows: the user's edit, else the probed one ("und" counts as empty).
+        string Effective(MediaField field, string? probed) =>
+            (edits.TryGetValue(field, out var e) ? e : probed is "und" ? "" : probed?.Trim()) ?? "";
         static Dictionary<string, string> ParseTags(string? json)
         {
             if (json == null)
@@ -246,19 +249,19 @@ public sealed class MediaInfoStore(ResourceDatabase database)
             var n = 0;
             while (r.Read())
             {
-                var parts = new[]
-                {
-                    Text(r, 0),
-                    r.IsDBNull(1) ? $"{r.GetInt32(2)} 声道" : r.GetString(1),
-                    r.IsDBNull(3) ? null : $"{r.GetInt64(3) / 1000.0:0.#} kHz",
-                    r.IsDBNull(4) ? null : Kbps(r.GetInt64(4)),
-                };
-                // Each track folds: its head row shows, its fields only when opened.
+                var language = new MediaField("audio", n, "language");
+                var title = new MediaField("audio", n, "title");
+                var probedTitle = ParseTags(Text(r, 7)).GetValueOrDefault("title");
+                // Each track folds. Its head row reads "语言 - 标题" (as edited); the details are under it.
                 group = new Playback.MetadataGroup($"audio:{n}");
-                entries.Add(new Playback.MetadataEntry($"音轨 {n + 1}", string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p))),
-                    Group: group, IsGroupHead: true));
-                Editable("　语言", new MediaField("audio", n, "language"), Text(r, 5));
-                Editable("　标题", new MediaField("audio", n, "title"), ParseTags(Text(r, 7)).GetValueOrDefault("title"));
+                var label = new[] { Effective(language, Text(r, 5)), Effective(title, probedTitle) }.Where(v => v.Length > 0);
+                entries.Add(new Playback.MetadataEntry($"音轨 {n + 1}", string.Join(" - ", label), Group: group, IsGroupHead: true));
+                Add("　编码", Text(r, 0));
+                Add("　声道", r.IsDBNull(1) ? $"{r.GetInt32(2)} 声道" : r.GetString(1));
+                Add("　采样率", r.IsDBNull(3) ? null : $"{r.GetInt64(3) / 1000.0:0.#} kHz");
+                Add("　码率", r.IsDBNull(4) ? null : Kbps(r.GetInt64(4)));
+                Editable("　语言", language, Text(r, 5));
+                Editable("　标题", title, probedTitle);
                 Editable("　默认", new MediaField("audio", n, "default"), r.GetInt64(6) != 0 ? "是" : "否", flag: true);
                 group = null;
                 n++;

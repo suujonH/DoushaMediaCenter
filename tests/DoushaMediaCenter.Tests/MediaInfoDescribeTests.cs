@@ -41,7 +41,9 @@ public class MediaInfoDescribeTests
         var extra = rows.SkipWhile(e => e.Name != "额外数据").ToList();
         Assert.Contains(extra, e => e.Name == "标题");
         Assert.DoesNotContain(rows, e => e.Name == "SHA-256");
-        Assert.Contains("stereo", entries["音轨 1"]);
+        Assert.Equal("", entries["音轨 1"]);  // no language, no title
+        Assert.Equal("stereo", entries["　声道"]);
+        Assert.Equal("48 kHz", entries["　采样率"]);
         Assert.False(entries.ContainsKey("HDR"));
     }
 
@@ -58,6 +60,10 @@ public class MediaInfoDescribeTests
         var rows = store.Describe(sha);
         var language = rows.Single(e => e.EditKey == "audio:0:language");
         Assert.Equal(("chi", ""), (language.Value, language.Original));
+        Assert.Equal("chi", rows.Single(e => e.Name == "音轨 1").Value);
+        edits.Set(sha, new MediaField("audio", 0, "title"), "国语");
+        Assert.Equal("chi - 国语", store.Describe(sha).Single(e => e.Name == "音轨 1").Value);
+        edits.Set(sha, new MediaField("audio", 0, "title"), null);
         Assert.False(language.IsMissing);  // set by the user
         var flag = rows.Single(e => e.EditKey == "audio:0:default");
         Assert.True(flag.IsFlagEdit);
