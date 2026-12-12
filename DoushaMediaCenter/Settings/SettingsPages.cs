@@ -8,6 +8,7 @@ public static class SettingsPages
     public static IReadOnlyList<SettingsPage> Create() =>
     [
         new("常规", () => new GlobalSettingsView()),
+        new("Cloudflare", () => new CloudflareSettingsView()),
         new("存储", () => new StorageSettingsView()),
         new("外部访问", () => new ExternalAccessSettingsView()),
         new("转码预设", () => new PresetSettingsView()),

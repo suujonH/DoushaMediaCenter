@@ -28,6 +28,8 @@ public sealed class PipelineSettings
 
     public TransferSettings Transfer { get; set; } = new();
 
+    public DoushaMediaCenter.Cloudflare.CloudflareSettings Cloudflare { get; set; } = new();
+
     /// <summary>The default preset, or the first one; a built-in default if the list is empty.</summary>
     public TranscodePreset FindPreset(string? name) =>
         Presets.FirstOrDefault(p => p.Name == name) ?? Presets.FirstOrDefault(p => p.Name == DefaultPreset)

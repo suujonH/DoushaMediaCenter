@@ -21,7 +21,7 @@ public sealed record StorageRecord(string Id, StorageKind Kind, string Name, str
     public string ServiceUrl => (UseHttp ? "http://" : "https://") + Endpoint;
     public string EffectiveRegion => string.IsNullOrWhiteSpace(Region) ? "us-east-1" : Region.Trim();
     public string KindText => Kind switch { StorageKind.R2 => "Cloudflare R2", StorageKind.Local => "本地目录", _ => "S3" };
-    public string Location => Kind == StorageKind.Local ? Path ?? "" : $"{Bucket} · {Endpoint}";
+    public string Location => Kind == StorageKind.Local ? Path ?? "" : Kind == StorageKind.R2 ? $"{Bucket} · R2" : $"{Bucket} · {Endpoint}";
 
     public static StorageRecord New(StorageKind kind) => new(Guid.CreateVersion7().ToString(), kind, "", null, null, null, null,
         false, false, true, null, null, null, false, false, AccessMode.None, null, null, null, 0, DateTimeOffset.UtcNow);

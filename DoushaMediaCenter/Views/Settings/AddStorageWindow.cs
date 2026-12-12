@@ -1,8 +1,11 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using DoushaMediaCenter.Cloudflare;
 using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Storages;
 
@@ -53,12 +56,14 @@ public sealed class AddStorageWindow : ChromeWindow
         _add.IsVisible = false;
         _status.Text = "";
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var r2Ready = App.Current.Pipeline.Value.Cloudflare.R2Ready;
+        buttons.Children.Add(TypeButton("Cloudflare R2", () => _ = OpenR2Async(r2Ready), r2Ready ? "#2D7FF9" : "#8A8F98"));
         buttons.Children.Add(TypeButton("本地目录或 NAS", ShowLocal));
         buttons.Children.Add(TypeButton("Amazon S3 或兼容存储", ShowS3));
         _page.Content = buttons;
     }
 
-    private static Button TypeButton(string text, Action click)
+    private static Button TypeButton(string text, Action click, string color = "#2D7FF9")
     {
         var button = new Button
         {
@@ -66,7 +71,7 @@ public sealed class AddStorageWindow : ChromeWindow
             Height = 110,
             Margin = new Thickness(6),
             FontSize = 15,
-            Background = new SolidColorBrush(Color.Parse("#2D7FF9")),
+            Background = new SolidColorBrush(Color.Parse(color)),
             Foreground = Brushes.White,
             CornerRadius = new CornerRadius(6),
             HorizontalContentAlignment = HorizontalAlignment.Center,
@@ -89,6 +94,108 @@ public sealed class AddStorageWindow : ChromeWindow
             field.Changed += Update;
         Update();
         _page.Content = new ScrollViewer { Content = form, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+    }
+
+    private async Task OpenR2Async(bool ready)
+    {
+        if (ready)
+        {
+            ShowR2();
+            return;
+        }
+        if (!await new ConfirmDialog("Cloudflare R2", "Cloudflare R2 未设置，是否前往设置？", "前往设置").ShowDialog<bool>(this))
+            return;
+        var main = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow as MainWindow;
+        Close();
+        main?.ShowSettings("Cloudflare");
+    }
+
+    private void ShowR2()
+    {
+        var cloudflare = App.Current.Pipeline.Value.Cloudflare;
+        var bucket = new ComboBox { IsEditable = true, PlaceholderText = "选择或输入 Bucket 名称", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var create = new Button { Content = "新建", Padding = new Thickness(10, 5), VerticalAlignment = VerticalAlignment.Bottom };
+        var prefix = new TextBox { PlaceholderText = "archive", Width = 280, HorizontalAlignment = HorizontalAlignment.Left };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        row.Children.Add(new StackPanel
+        {
+            Spacing = 4,
+            Children = { new TextBlock { Text = "Bucket", FontWeight = FontWeight.SemiBold }, bucket },
+        });
+        Grid.SetColumn(create, 1);
+        row.Children.Add(create);
+        var advanced = new Expander
+        {
+            Header = "高级",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = new StackPanel
+            {
+                Margin = new Thickness(0, 8, 0, 0),
+                Children = { new SettingItem { Header = "归档前缀", Content = prefix } },
+            },
+        };
+        var form = new StackPanel { Spacing = 12, Children = { row, advanced } };
+        string? Name() => string.IsNullOrWhiteSpace(bucket.Text) ? null : bucket.Text.Trim();
+
+        ShowForm(form, () => Name() != null,
+            () => StorageRecord.New(StorageKind.R2) with
+            {
+                Bucket = Name(),
+                Path = string.IsNullOrWhiteSpace(prefix.Text) ? null : prefix.Text.Trim(),
+            });
+        bucket.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == ComboBox.TextProperty || e.Property == SelectingItemsControl.SelectedItemProperty)
+                _add.IsEnabled = Name() != null;
+        };
+
+        HttpClient http = new();
+        var client = new CloudflareClient(http, () => cloudflare.ApiToken);
+        var accountId = cloudflare.AccountId!;
+        Closed += (_, _) => http.Dispose();
+
+        async Task LoadAsync(string? select)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var names = await client.ListBucketsAsync(accountId, timeout.Token);
+                bucket.ItemsSource = names;
+                if (select != null)
+                    bucket.SelectedItem = names.FirstOrDefault(x => x == select);
+                if (select != null && bucket.SelectedItem == null)
+                    bucket.Text = select;
+            }
+            catch (Exception e)
+            {
+                _status.Foreground = new SolidColorBrush(Color.Parse("#E5484D"));
+                _status.Text = e is OperationCanceledException ? "连接超时" : e.Message;
+            }
+        }
+
+        create.Click += async (_, _) =>
+        {
+            var dialog = new NamePromptDialog("新建 Bucket", "");
+            if (!await dialog.ShowDialog<bool>(this))
+                return;
+            create.IsEnabled = false;
+            _status.Foreground = null;
+            _status.Text = "创建中…";
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await client.CreateBucketAsync(accountId, dialog.NameText, timeout.Token);
+                _status.Text = "";
+                await LoadAsync(dialog.NameText);
+            }
+            catch (Exception e)
+            {
+                _status.Foreground = new SolidColorBrush(Color.Parse("#E5484D"));
+                _status.Text = e is OperationCanceledException ? "连接超时" : e.Message;
+            }
+            create.IsEnabled = true;
+        };
+        _ = LoadAsync(null);
     }
 
     private void ShowLocal()

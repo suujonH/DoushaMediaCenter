@@ -41,6 +41,7 @@ public partial class App : Application
         Tasks = new TaskCenter();
         Files = new FileRegistry(Database, Tasks);
         Pipeline = new JsonSettings<PipelineSettings>(AppDatabase, "pipeline", PipelineSettings.FileName);
+        StorageClients.Cloudflare = () => Pipeline.Value.Cloudflare;
         Workers = new WorkerStore(AppDatabase);
         if (Pipeline.Value.Normalize())
             Pipeline.Save();
