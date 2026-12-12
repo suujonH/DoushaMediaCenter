@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DoushaMediaCenter.Data;
 
 namespace DoushaMediaCenter.Dispatch;
 
@@ -37,10 +38,11 @@ public interface IDispatchStorage
     /// <summary>Null if jobs can be handed out; otherwise why not (e.g. a bucket is not set up).</summary>
     string? Unavailable { get; }
 
-    string PresignSource(string sha256, TimeSpan lifetime);
+    string PresignSource(TranscodeJobRecord job, TimeSpan lifetime);
 
-    JobOutput OutputFor(string sha256);
+    /// <summary>The output location for the job and the id of the storage it lives in.</summary>
+    (JobOutput Output, string StorageId) OutputFor(TranscodeJobRecord job);
 
-    /// <summary>Removes source/&lt;sha256&gt; from the distribution bucket; must not throw.</summary>
-    Task DeleteSourceAsync(string sha256);
+    /// <summary>Removes the staged source/&lt;sha256&gt; of the job, if there is one; must not throw.</summary>
+    Task DeleteSourceAsync(TranscodeJobRecord job);
 }

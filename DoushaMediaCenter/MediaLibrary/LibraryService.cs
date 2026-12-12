@@ -246,24 +246,20 @@ public sealed class LibraryService
         }
     }
 
-    /// <summary>A readable path of the recorded video (seen locally, else the NAS archive) and its duration in ms.</summary>
+    /// <summary>Finds a readable local copy of a recorded file; replaceable so callers (tests) can supply paths.</summary>
+    public Func<string, string?> LocateLocal { get; set; } = Library.LocalPaths.Find;
+
+    /// <summary>The local path of the recorded video (null when there is none) and its duration in ms.</summary>
     private (string? Path, long DurationMs) LocateVideo(string sha256)
     {
         using var connection = _database.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT (SELECT Duration FROM MediaInfo WHERE Sha256 = $sha), " +
-                              "(SELECT FileName FROM TranscodeJob WHERE Sha256 = $sha ORDER BY CreatedAt DESC LIMIT 1), " +
-                              "(SELECT SourcePath FROM TranscodeJob WHERE Sha256 = $sha AND SourcePath IS NOT NULL ORDER BY CreatedAt DESC LIMIT 1)";
+        command.CommandText = "SELECT (SELECT Duration FROM MediaInfo WHERE Sha256 = $sha)";
         command.Parameters.AddWithValue("$sha", sha256);
         using var reader = command.ExecuteReader();
         reader.Read();
         var duration = reader.IsDBNull(0) ? 0 : reader.GetInt64(0);
-        var fileName = reader.IsDBNull(1) ? null : reader.GetString(1);
-        var source = reader.IsDBNull(2) ? null : reader.GetString(2);
-        var root = _settings.Value.Storage.ArchiveRoot?.Trim();
-        var archived = fileName != null && !string.IsNullOrEmpty(root) ? Transcode.Archive.FullPath(root, sha256, fileName) : null;
-        var path = new[] { Library.LocalPaths.Find(sha256), source, archived }.FirstOrDefault(p => p != null && File.Exists(p));
-        return (path, duration);
+        return (LocateLocal(sha256), duration);
     }
 
     /// <summary>Downloads the images and links them to the item (replacing those of the same type and ordinal).</summary>

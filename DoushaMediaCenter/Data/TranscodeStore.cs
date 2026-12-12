@@ -34,6 +34,12 @@ public sealed record TranscodeJobRecord(
     /// <summary>Length of the source video in seconds, if known.</summary>
     public double? Duration { get; init; }
 
+    /// <summary>Storage holding source/&lt;sha&gt; for the worker; null when the worker reads the archive object directly.</summary>
+    public string? SourceStorageId { get; init; }
+
+    /// <summary>Storage the worker writes its output to, set at claim time.</summary>
+    public string? OutputStorageId { get; init; }
+
     public StageRecord Stage(JobStage stage) => Stages.First(s => s.Stage == stage);
 }
 
@@ -47,7 +53,8 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
 {
     private const string JobColumns =
         "j.Id, j.Sha256, j.FileName, j.SourcePath, j.Preset, j.Plan, j.State, j.Phase, j.Progress, j.Speed, j.WorkerId, " +
-        "j.Attempts, j.Error, j.ErrorLog, j.CreatedAt, j.UpdatedAt, j.ClaimedAt, j.LastReportAt, j.FinishedAt, f.Size, m.Duration";
+        "j.Attempts, j.Error, j.ErrorLog, j.CreatedAt, j.UpdatedAt, j.ClaimedAt, j.LastReportAt, j.FinishedAt, f.Size, m.Duration, " +
+        "j.SourceStorageId, j.OutputStorageId";
 
     private const string JobFrom = "FROM TranscodeJob j JOIN File f ON f.Sha256 = j.Sha256 LEFT JOIN MediaInfo m ON m.Sha256 = j.Sha256";
 
@@ -268,6 +275,14 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
         return list;
     }
 
+    public void SetSourceStorage(string id, string? storageId) =>
+        Execute("UPDATE TranscodeJob SET SourceStorageId = $storage WHERE Id = $id AND SourceStorageId IS NOT $storage",
+            ("$id", id), ("$storage", storageId));
+
+    public void SetOutputStorage(string id, string storageId) =>
+        Execute("UPDATE TranscodeJob SET OutputStorageId = $storage WHERE Id = $id AND OutputStorageId IS NOT $storage",
+            ("$id", id), ("$storage", storageId));
+
     // Helpers
 
     /// <summary>Runs one statement; raises <see cref="Changed"/> when rows changed, unless a "$quiet" value is passed.</summary>
@@ -313,6 +328,8 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
                     Time(reader, 15)!.Value, Time(reader, 16), Time(reader, 17), Time(reader, 18), reader.GetInt64(19))
                 {
                     Duration = reader.IsDBNull(20) ? null : reader.GetInt64(20) / 1000.0,
+                    SourceStorageId = Text(reader, 21),
+                    OutputStorageId = Text(reader, 22),
                 });
             }
         }

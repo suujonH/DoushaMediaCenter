@@ -6,6 +6,7 @@ using System.Text.Json;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Dispatch;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Transcode;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -120,6 +121,8 @@ public sealed class DispatchApiTests : IAsyncLifetime
             Assert.Equal("1080-h265", root.GetProperty("plan").GetProperty("video")[0].GetProperty("id").GetString());
         }
         Assert.Equal(JobState.Running, _store.Get(jobId)!.State);
+        // The claim records which storage the output goes to.
+        Assert.Equal(FakeStorage.OutputStorageId, _store.Get(jobId)!.OutputStorageId);
 
         // Nothing else queued.
         Assert.Equal(HttpStatusCode.NoContent,
@@ -229,14 +232,17 @@ public sealed class DispatchApiTests : IAsyncLifetime
         public string? Reason { get; set; }
         public string? Unavailable => Reason;
 
-        public string PresignSource(string sha256, TimeSpan lifetime) => $"https://dist.example/source/{sha256}";
+        public const string OutputStorageId = "streaming-1";
 
-        public JobOutput OutputFor(string sha256) =>
-            new("https://s3.example", "us-east-1", "media-bucket", "AK", "SK", null, S3Storage.MediaPrefix(sha256), true);
+        public string PresignSource(TranscodeJobRecord job, TimeSpan lifetime) => $"https://dist.example/source/{job.Sha256}";
 
-        public Task DeleteSourceAsync(string sha256)
+        public (JobOutput Output, string StorageId) OutputFor(TranscodeJobRecord job) =>
+            (new("https://s3.example", "us-east-1", "media-bucket", "AK", "SK", null, StorageKeys.LegacyMediaPrefix(job.Sha256), true),
+                OutputStorageId);
+
+        public Task DeleteSourceAsync(TranscodeJobRecord job)
         {
-            Deleted.Add(sha256);
+            Deleted.Add(job.Sha256);
             return Task.CompletedTask;
         }
     }

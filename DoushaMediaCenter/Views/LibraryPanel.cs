@@ -329,8 +329,11 @@ public sealed class LibraryPanel : UserControl
     private static (string LibraryId, string? ParentId) Location(LibraryNode node) =>
         node.Library is { } library ? (library.Id, null) : (node.Item!.LibraryId, node.Item.Id);
 
-    private void AddMedia(LibraryNode? at, IReadOnlyList<string>? paths)
+    // Also covers the file-drop path in OnDrop, which calls this.
+    private async void AddMedia(LibraryNode? at, IReadOnlyList<string>? paths)
     {
+        if (!await StorageRequiredDialog.CheckAsync(this))
+            return;
         if (TopLevel.GetTopLevel(this) is not Window owner)
             return;
         // Media goes into the selected container, or next to the selected item.

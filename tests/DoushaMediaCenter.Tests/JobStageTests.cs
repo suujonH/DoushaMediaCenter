@@ -3,6 +3,7 @@ using System.Text.Json;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Dispatch;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Transcode;
 
@@ -12,7 +13,9 @@ namespace DoushaMediaCenter.Tests;
 public sealed class JobStageTests : IDisposable
 {
     private readonly TestDatabase _db = new();
-    private readonly FakeBucket _bucket = new();
+    private readonly TestStorages _storages;
+    private readonly StorageRecord _archive;
+    private readonly StorageRecord _streaming;
     private readonly PipelineSettings _pipeline;
     private readonly TranscodeService _service;
     private readonly DispatchService _dispatch;
@@ -32,17 +35,19 @@ public sealed class JobStageTests : IDisposable
 
         var settings = new JsonSettings<PipelineSettings>($"stage-test-{Guid.NewGuid():N}.json");
         _pipeline = settings.Value;
-        _pipeline.Storage.ArchiveRoot = Path.Combine(_db.Directory, "nas");
         _pipeline.Storage.WorkingDirectory = Path.Combine(_db.Directory, "work");
-        _pipeline.Storage.Distribution = new S3Location { Bucket = "b", AccessKeyId = "a", SecretAccessKey = "s" };
-        Directory.CreateDirectory(_pipeline.Storage.ArchiveRoot);
+        _storages = new TestStorages(_db);
+        _archive = _storages.AddLocalArchive();
+        _streaming = _storages.AddStreaming();
         var tasks = new TaskCenter();
-        _service = new TranscodeService(_db.Database, settings, tasks, new DoushaMediaCenter.Library.FileRegistry(_db.Database, tasks))
+        _service = new TranscodeService(_db.Database, settings, tasks, new DoushaMediaCenter.Library.FileRegistry(_db.Database, tasks),
+            _storages.Store)
         {
-            BucketFactory = _ => _bucket,
+            StorageFactory = _storages.Create,
         };
         _workers = new WorkerStore(_db.App);
-        _dispatch = new DispatchService(_service.Store, _workers, () => new DispatchSettings { JoinSecret = "x" }, new FakeStorage());
+        _dispatch = new DispatchService(_service.Store, _workers, () => new DispatchSettings { JoinSecret = "x" },
+            new StorageDispatchStorage(_storages.Store, _service));
     }
 
     public void Dispose() => _db.Dispose();
@@ -82,24 +87,29 @@ public sealed class JobStageTests : IDisposable
         Assert.Equal(StageState.NotStarted, job.Stage(JobStage.Bucket).State);
         Assert.Equal(60.0, job.Duration);
         Assert.Equal(5, job.Stages.Count);
-        Assert.Equal(_sha, Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Archive.FullPath(_pipeline.Storage.ArchiveRoot!, _sha, "片段.mkv")))));
+        // Archived under the file's Uid in 未分类, and the DB says so.
+        var uid = new FileStore(_db.Database).GetUid(_sha)!;
+        var archived = new FileStore(_db.Database).GetArchive(_sha)!;
+        Assert.Equal(new FileArchive(_archive.Id, $"未分类/{uid}.mkv"), archived);
+        Assert.Equal(_sha, Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(_storages.ArchiveRoot, "未分类", uid + ".mkv")))));
         Assert.True(File.Exists(_original));
     }
 
     [Fact]
-    public async Task An_archive_copy_that_is_already_there_is_done_at_once()
+    public async Task A_file_the_db_lists_in_the_archive_is_done_at_once_without_looking_at_the_storage()
     {
-        var target = Archive.FullPath(_pipeline.Storage.ArchiveRoot!, _sha, "片段.mkv");
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        File.Copy(_original, target);
+        // The DB is trusted: nothing exists under the archive folder, yet the stage completes without copying.
+        new FileStore(_db.Database).SetArchive(_sha, _archive.Id, "x/known.mkv");
         var id = Add();
         await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Done, "Archive Done");
+        Assert.False(File.Exists(Path.Combine(_storages.ArchiveRoot, "x", "known.mkv")));
+        Assert.Empty(Directory.GetFiles(_storages.ArchiveRoot, "*", SearchOption.AllDirectories));
     }
 
     [Fact]
     public async Task Confirm_is_instant_and_the_job_is_queued_only_once_the_bucket_has_the_source()
     {
-        _bucket.Gate = new TaskCompletionSource();
+        _storages.Fake.Gate = new TaskCompletionSource();
         var id = Add();
         _service.Confirm(id);
         Assert.Equal(StageState.Done, StageOf(id, JobStage.Confirm).State);
@@ -107,11 +117,12 @@ public sealed class JobStageTests : IDisposable
         Assert.Equal(JobState.Archiving, Store.Get(id)!.State);
         Assert.Null(Store.TryClaim("w"));
 
-        _bucket.Gate.SetResult();
+        _storages.Fake.Gate.SetResult();
         await Eventually(() => Store.Get(id)!.State == JobState.Queued, "Queued");
         Assert.Equal(StageState.Done, StageOf(id, JobStage.Bucket).State);
         Assert.Equal(StageState.NotStarted, StageOf(id, JobStage.Transcode).State);
-        Assert.Contains(_sha, _bucket.Uploaded);
+        Assert.True(_storages.Fake.Has(StorageKeys.Source(_sha)));
+        Assert.Equal(_streaming.Id, Store.Get(id)!.SourceStorageId);
     }
 
     [Fact]
@@ -137,27 +148,28 @@ public sealed class JobStageTests : IDisposable
     }
 
     [Fact]
-    public async Task Manual_upload_and_an_object_already_in_the_bucket_mark_the_bucket_done()
+    public async Task Manual_upload_stages_the_source_in_the_default_streaming_storage()
     {
-        _bucket.Existing.Add(_sha);
         var id = Add();
         _service.UploadToBucket(id);
         await Eventually(() => StageOf(id, JobStage.Bucket).State == StageState.Done, "Bucket Done");
-        Assert.Empty(_bucket.Uploaded);
+        Assert.Equal([StorageKeys.Source(_sha)], _storages.Fake.Keys);
+        Assert.Equal(File.ReadAllBytes(_original), _storages.Fake.Content(StorageKeys.Source(_sha)));
+        Assert.Equal(_streaming.Id, Store.Get(id)!.SourceStorageId);
     }
 
     [Fact]
     public async Task Pausing_the_bucket_cancels_the_upload_and_resuming_restarts_it()
     {
-        _bucket.Gate = new TaskCompletionSource();
+        _storages.Fake.Gate = new TaskCompletionSource();
         var id = Add();
         _service.UploadToBucket(id);
-        await Eventually(() => _bucket.Waiting, "upload started");
+        await Eventually(() => _storages.Fake.Waiting, "upload started");
         _service.ToggleStage(id, JobStage.Bucket);
         Assert.Equal(StageState.Paused, StageOf(id, JobStage.Bucket).State);
-        await Eventually(() => _bucket.Canceled, "upload canceled");
+        await Eventually(() => _storages.Fake.Canceled, "upload canceled");
 
-        _bucket.Gate = null;
+        _storages.Fake.Gate = null;
         _service.ToggleStage(id, JobStage.Bucket);
         await Eventually(() => StageOf(id, JobStage.Bucket).State == StageState.Done, "Bucket Done after resume");
     }
@@ -259,15 +271,19 @@ public sealed class JobStageTests : IDisposable
     [Fact]
     public async Task Toggling_a_failed_stage_retries_it()
     {
-        Directory.Delete(_pipeline.Storage.ArchiveRoot!);
+        // The original is gone, so the copy cannot be made.
+        var moved = _original + ".moved";
+        File.Move(_original, moved);
         var id = Add();
         await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Failed, "Archive Failed");
         Assert.Contains("归档", StageOf(id, JobStage.Archive).Error);
         Assert.Equal(JobState.Pending, Store.Get(id)!.State);
+        Assert.Null(new FileStore(_db.Database).GetArchive(_sha));
 
-        Directory.CreateDirectory(_pipeline.Storage.ArchiveRoot!);
+        File.Move(moved, _original);
         _service.ToggleStage(id, JobStage.Archive);
         await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Done, "Archive Done after retry");
+        Assert.NotNull(new FileStore(_db.Database).GetArchive(_sha));
     }
 
     [Fact]
@@ -288,14 +304,14 @@ public sealed class JobStageTests : IDisposable
     [Fact]
     public async Task Cancel_stops_everything_and_leaves_stages_not_started()
     {
-        _bucket.Gate = new TaskCompletionSource();
+        _storages.Fake.Gate = new TaskCompletionSource();
         var id = Add(confirm: true);
-        await Eventually(() => _bucket.Waiting, "upload started");
+        await Eventually(() => _storages.Fake.Waiting, "upload started");
         _service.Cancel(id);
         var job = Store.Get(id)!;
         Assert.Equal(JobState.Canceled, job.State);
         Assert.All(job.Stages.Where(s => s.Stage is JobStage.Confirm or JobStage.Bucket), s => Assert.Equal(StageState.NotStarted, s.State));
-        await Eventually(() => _bucket.Canceled, "upload canceled");
+        await Eventually(() => _storages.Fake.Canceled, "upload canceled");
     }
 
     [Fact]
@@ -358,52 +374,95 @@ public sealed class JobStageTests : IDisposable
         Assert.Equal([StageState.Done, StageState.Done, StageState.Done, StageState.Running, StageState.NotStarted], States("queued"));
     }
 
-    private sealed class FakeBucket : ISourceBucket
+    [Fact]
+    public void Adding_is_blocked_while_no_archive_storage_is_set()
     {
-        public HashSet<string> Existing { get; } = [];
-        public List<string> Uploaded { get; } = [];
-        public volatile TaskCompletionSource? Gate;
-        public volatile bool Waiting;
-        public volatile bool Canceled;
-
-        public Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken) =>
-            Task.FromResult<long?>(Existing.Contains(key["source/".Length..]) ? 64 * 1024 : null);
-
-        public async Task UploadAsync(string path, string key, Action<long, long> progress, CancellationToken cancellationToken)
-        {
-            if (Gate is { } gate)
-            {
-                Waiting = true;
-                try
-                {
-                    await gate.Task.WaitAsync(cancellationToken);
-                }
-                catch (OperationCanceledException)
-                {
-                    Canceled = true;
-                    throw;
-                }
-            }
-            progress(100, 100);
-            lock (Uploaded)
-                Uploaded.Add(key["source/".Length..]);
-        }
-
-        public Task DeleteAsync(string key, CancellationToken cancellationToken) => Task.CompletedTask;
-
-        public void Dispose()
-        {
-        }
+        _storages.Store.Delete(_archive.Id);
+        Assert.Equal("未设置归档存储，无法添加媒体。", _service.AddBlockedReason);
+        var e = Assert.Throws<InvalidOperationException>(() => Add());
+        Assert.Equal("未设置归档存储，无法添加媒体。", e.Message);
+        Assert.Empty(Store.List());
     }
 
-    private sealed class FakeStorage : IDispatchStorage
+    [Fact]
+    public async Task AddFileAsync_returns_null_without_an_archive_storage()
     {
-        public string? Unavailable => null;
-        public string PresignSource(string sha256, TimeSpan lifetime) => "https://dist.example/" + sha256;
+        _storages.Store.Delete(_archive.Id);
+        Assert.Null(await _service.AddFileAsync(_original, _pipeline.FindPreset(null), false));
+        Assert.Empty(Store.List());
+    }
 
-        public JobOutput OutputFor(string sha256) =>
-            new("https://s3.example", "us-east-1", "media", "AK", "SK", null, S3Storage.MediaPrefix(sha256), true);
+    [Fact]
+    public async Task An_object_storage_archive_is_written_through_the_client_and_doubles_as_the_source()
+    {
+        _storages.Store.Delete(_archive.Id);
+        var s3Archive = _storages.Store.Add(StorageRecord.New(StorageKind.S3) with
+        {
+            Bucket = "arc", Endpoint = "s3.example", AccessKeyId = "AK", SecretAccessKey = "SK",
+        });
+        Assert.True(_storages.Store.Get(s3Archive.Id)!.IsArchive);
 
-        public Task DeleteSourceAsync(string sha256) => Task.CompletedTask;
+        var id = Add(confirm: true);
+        await Eventually(() => Store.Get(id)!.State == JobState.Queued, "Queued");
+        var uid = new FileStore(_db.Database).GetUid(_sha)!;
+        var key = $"archive/未分类/{uid}.mkv";
+        Assert.Equal(new FileArchive(s3Archive.Id, key), new FileStore(_db.Database).GetArchive(_sha));
+        Assert.Equal(File.ReadAllBytes(_original), _storages.Fake.Content(key));
+        // Nothing is staged: the workers read the archive object directly.
+        Assert.DoesNotContain(StorageKeys.Source(_sha), _storages.Fake.Keys);
+        var job = Store.Get(id)!;
+        Assert.Equal(StageState.Done, job.Stage(JobStage.Bucket).State);
+        Assert.Null(job.SourceStorageId);
+
+        // The worker's source URL points at the archive object.
+        var worker = Worker();
+        var claimed = _dispatch.Claim(worker, new ClaimRequest(1))!;
+        Assert.Equal("fake://" + key, claimed.Source.Url);
+    }
+
+    [Fact]
+    public async Task Without_a_default_streaming_storage_the_bucket_stage_fails_for_a_local_archive()
+    {
+        _storages.Store.Delete(_streaming.Id);
+        Assert.Null(_storages.Store.DefaultStreaming);
+        var id = Add(confirm: true);
+        await Eventually(() => StageOf(id, JobStage.Bucket).State == StageState.Failed, "Bucket Failed");
+        Assert.Contains("默认流媒体", StageOf(id, JobStage.Bucket).Error);
+        Assert.Empty(_storages.Fake.Keys);
+    }
+
+    [Fact]
+    public void Dispatch_is_unavailable_without_a_default_streaming_storage()
+    {
+        var storage = new StorageDispatchStorage(_storages.Store, _service);
+        Assert.Null(storage.Unavailable);
+        _storages.Store.SetDefaultStreaming(null);
+        Assert.Equal("未设置默认流媒体存储", storage.Unavailable);
+    }
+
+    [Fact]
+    public void Claiming_presigns_the_staged_source_and_records_the_output_storage()
+    {
+        var id = QueueConfirmed();
+        Assert.Equal(_streaming.Id, Store.Get(id)!.SourceStorageId);
+        Assert.Null(Store.Get(id)!.OutputStorageId);
+
+        var claimed = _dispatch.Claim(Worker(), new ClaimRequest(1))!;
+        Assert.Equal(id, claimed.Id);
+        Assert.Equal("fake://" + StorageKeys.Source(_sha), claimed.Source.Url);
+        Assert.Equal(("media", $"media/{_sha}/"), (claimed.Output.Bucket, claimed.Output.Prefix));
+        Assert.Equal("https://s3.example", claimed.Output.Endpoint);
+        Assert.Equal(_streaming.Id, Store.Get(id)!.OutputStorageId);
+    }
+
+    [Fact]
+    public void Completing_a_job_deletes_the_staged_source_from_its_storage()
+    {
+        var id = QueueConfirmed();
+        var worker = Worker();
+        _dispatch.Claim(worker, new ClaimRequest(1));
+        using var manifest = JsonDocument.Parse("{}");
+        Assert.Equal(DispatchResult.Ok, _dispatch.Complete(worker, id, new CompleteRequest(manifest.RootElement.Clone())));
+        Assert.True(SpinWait.SpinUntil(() => !_storages.Fake.Has(StorageKeys.Source(_sha)), TimeSpan.FromSeconds(10)));
     }
 }

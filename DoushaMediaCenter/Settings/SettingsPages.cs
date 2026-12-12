@@ -9,6 +9,7 @@ public static class SettingsPages
     [
         new("常规", () => new GlobalSettingsView()),
         new("存储", () => new StorageSettingsView()),
+        new("外部访问", () => new ExternalAccessSettingsView()),
         new("转码预设", () => new PresetSettingsView()),
         new("音频", () => new AudioSettingsView()),
         new("编辑", () => new EditSettingsView()),

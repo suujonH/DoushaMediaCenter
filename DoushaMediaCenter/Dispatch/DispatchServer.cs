@@ -4,33 +4,43 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
 using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Transcode;
 
 namespace DoushaMediaCenter.Dispatch;
 
-/// <summary>Hands sources out through the distribution bucket and outputs into the media bucket, as set in settings.</summary>
-public sealed class S3DispatchStorage(JsonSettings<PipelineSettings> settings, TranscodeService transcode) : IDispatchStorage
+/// <summary>Hands sources out from the archive or staging storage and outputs into the default streaming storage.</summary>
+public sealed class StorageDispatchStorage(StorageStore storages, TranscodeService transcode) : IDispatchStorage
 {
-    private StorageSettings Storage => settings.Value.Storage;
+    public string? Unavailable => storages.DefaultStreaming == null ? "未设置默认流媒体存储" : null;
 
-    public string? Unavailable =>
-        !Storage.Distribution.IsConfigured ? "S3 分发桶未设置" : !Storage.Media.IsConfigured ? "S3 媒体桶未设置" : null;
-
-    public string PresignSource(string sha256, TimeSpan lifetime)
+    public string PresignSource(TranscodeJobRecord job, TimeSpan lifetime)
     {
-        using var s3 = new S3Storage(Storage.Distribution);
-        return s3.PresignGet(S3Storage.SourceKey(sha256), lifetime);
+        // Staged copy if there is one, otherwise the archived object itself (object-store archives need no staging).
+        string storageId, key;
+        if (job.SourceStorageId != null)
+            (storageId, key) = (job.SourceStorageId, StorageKeys.Source(job.Sha256));
+        else
+        {
+            var archive = transcode.Archives.Find(job.Sha256) ?? throw new InvalidOperationException("文件没有归档");
+            (storageId, key) = (archive.StorageId, archive.Key);
+        }
+        var record = storages.Get(storageId) ?? throw new InvalidOperationException("源文件所在的存储已删除");
+        using var client = transcode.StorageFactory(record);
+        return client.PresignGet(key, lifetime);
     }
 
-    public JobOutput OutputFor(string sha256)
+    public (JobOutput Output, string StorageId) OutputFor(TranscodeJobRecord job)
     {
-        var media = Storage.Media;
-        return new JobOutput(string.IsNullOrWhiteSpace(media.Endpoint) ? null : media.Endpoint.Trim(), media.Region, media.Bucket!,
-            media.AccessKeyId!, media.SecretAccessKey!, null, S3Storage.MediaPrefix(sha256), media.ForcePathStyle);
+        var s = storages.DefaultStreaming ?? throw new InvalidOperationException("未设置默认流媒体存储");
+        var output = new JobOutput(s.ServiceUrl, s.EffectiveRegion, s.Bucket!, s.AccessKeyId!, s.SecretAccessKey!, s.SessionToken,
+            StorageKeys.LegacyMediaPrefix(job.Sha256), s.ForcePathStyle);
+        return (output, s.Id);
     }
 
-    public Task DeleteSourceAsync(string sha256) => transcode.DeleteSourceAsync(sha256);
+    public Task DeleteSourceAsync(TranscodeJobRecord job) => transcode.DeleteSourceAsync(job.Sha256, job.SourceStorageId);
 }
 
 /// <summary>

@@ -82,10 +82,12 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
             return null;
         try
         {
-            var url = storage.PresignSource(job.Sha256, TimeSpan.FromHours(Math.Max(1, settings().SourceUrlHours)));
+            var url = storage.PresignSource(job, TimeSpan.FromHours(Math.Max(1, settings().SourceUrlHours)));
+            var (output, storageId) = storage.OutputFor(job);
+            store.SetOutputStorage(job.Id, storageId);
             using var plan = JsonDocument.Parse(job.Plan);
             Log.Info("Dispatch", $"{worker.Name} claimed {job.FileName}");
-            return new DispatchJob(job.Id, job.Sha256, job.SourceSize, new JobSource(url, job.FileName), storage.OutputFor(job.Sha256),
+            return new DispatchJob(job.Id, job.Sha256, job.SourceSize, new JobSource(url, job.FileName), output,
                 plan.RootElement.Clone());
         }
         catch (Exception e)
@@ -121,7 +123,7 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
         if (!store.Complete(jobId, worker.Id, request.Manifest.GetRawText()))
             return DispatchResult.Conflict;
         Log.Info("Dispatch", $"{worker.Name} completed {job.FileName}");
-        _ = storage.DeleteSourceAsync(job.Sha256);
+        _ = storage.DeleteSourceAsync(job);
         return DispatchResult.Ok;
     }
 
@@ -132,7 +134,7 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
         if (job == null || !store.Fail(jobId, worker.Id, error, request.Log))
             return DispatchResult.Conflict;
         Log.Warning("Dispatch", $"{worker.Name} failed {job.FileName}: {error}");
-        _ = storage.DeleteSourceAsync(job.Sha256);
+        _ = storage.DeleteSourceAsync(job);
         return DispatchResult.Ok;
     }
 

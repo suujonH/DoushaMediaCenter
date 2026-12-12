@@ -116,7 +116,8 @@ public sealed class TransferTests
         var settings = new JsonSettings<PipelineSettings>($"transfer-test-{Guid.NewGuid():N}.json");
         settings.Value.Transfer.MaxConcurrentUploads = 4;
         var tasks = new TaskCenter();
-        var service = new TranscodeService(db.Database, settings, tasks, new DoushaMediaCenter.Library.FileRegistry(db.Database, tasks));
+        var service = new TranscodeService(db.Database, settings, tasks, new DoushaMediaCenter.Library.FileRegistry(db.Database, tasks),
+            new DoushaMediaCenter.Storages.StorageStore(db.App));
         Assert.Equal(4, tasks.Scheduler.GetCapacity(ResourcePools.Transfer));
 
         settings.Value.Transfer.MaxConcurrentUploads = 1;

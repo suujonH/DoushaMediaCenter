@@ -28,6 +28,7 @@ public sealed class McpServerTests : IAsyncLifetime
     private McpHttpServer _server = null!;
     private McpClient _client = null!;
     private string _video = null!;
+    private TestStorages _storages = null!;
 
     public async Task InitializeAsync()
     {
@@ -37,12 +38,17 @@ public sealed class McpServerTests : IAsyncLifetime
         pipeline.Value.Storage.Distribution = new S3Location { Bucket = "dist", AccessKeyId = "AKIDDIST", SecretAccessKey = S3Secret };
         pipeline.Value.Dispatch.JoinSecret = JoinSecret;
         pipeline.Value.Publish.Token = PublishToken;
+        _storages = new TestStorages(_db);
+        _storages.AddLocalArchive();
         var tasks = new TaskCenter();
         var files = new FileRegistry(_db.Database, tasks);
         _backend = new McpBackend
         {
             Database = _db.Database,
-            Transcode = new TranscodeService(_db.Database, pipeline, tasks, files),
+            Transcode = new TranscodeService(_db.Database, pipeline, tasks, files, _storages.Store)
+            {
+                StorageFactory = _storages.Create,
+            },
             Files = files,
             Workers = new WorkerStore(_db.App),
             Tasks = tasks,
@@ -162,6 +168,16 @@ public sealed class McpServerTests : IAsyncLifetime
 
         var job = await CallJsonAsync("get_job", new() { ["id"] = id });
         Assert.Equal("1080-h265", job.GetProperty("plan").GetProperty("video")[0].GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task Queue_transcode_is_refused_without_an_archive_storage()
+    {
+        _storages.Store.Delete(_storages.Store.Archive!.Id);
+        var (isError, text) = await CallAsync("queue_transcode", new() { ["sha256"] = new[] { _video }, ["confirm"] = false });
+        Assert.True(isError);
+        Assert.Contains("未设置归档存储", text);
+        Assert.Empty(new DoushaMediaCenter.Data.TranscodeStore(_db.Database).List());
     }
 
     [Fact]

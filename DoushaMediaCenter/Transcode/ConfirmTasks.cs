@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Transcode;
@@ -41,17 +42,17 @@ public abstract class StageTask(TaskKind kind, string title) : TrackedTask(kind,
 }
 
 /// <summary>
-/// Archive stage of one job: copy the original to the NAS archive (hash-checked), or note that the copy is already there
-/// (same size). Writes its own result to the stage row; <paramref name="finished"/> runs afterwards, whatever the outcome.
+/// Archive stage of one job: copy the original into the archive storage under <paramref name="key"/> (hash-checked) and
+/// record it in the DB; a file the DB already lists in this storage is not touched (the DB is trusted, nothing is probed).
+/// Writes its own result to the stage row; <paramref name="finished"/> runs afterwards, whatever the outcome.
 /// A pause or cancel is requested by <see cref="TrackedTask.Cancel"/>, after the caller has set the stage state.
 /// </summary>
-public sealed class ArchiveTask(TranscodeStore store, TranscodeJobRecord job, string archiveRoot, string? localPath, Action finished)
+public sealed class ArchiveTask(TranscodeStore store, FileStore files, TranscodeJobRecord job, IStorageClient storage,
+    StorageRecord record, string key, string? localPath, Action finished)
     : StageTask(TaskKind.Upload, "归档 · " + job.FileName)
 {
-    public string ArchivePath { get; } = Archive.FullPath(archiveRoot, job.Sha256, job.FileName);
-
     public override IReadOnlyList<string> Pools { get; } =
-        [ResourcePools.Transfer, ResourcePools.Disk(localPath ?? Archive.FullPath(archiveRoot, job.Sha256, job.FileName))];
+        [ResourcePools.Transfer, ResourcePools.Disk(storage.LocalPathOf(key) ?? localPath ?? key)];
 
     public override double Weight => job.SourceSize;
 
@@ -60,25 +61,24 @@ public sealed class ArchiveTask(TranscodeStore store, TranscodeJobRecord job, st
         MarkStarted();
         try
         {
-            if (!Directory.Exists(archiveRoot))
-                throw new IOException($"无法访问归档目录 {archiveRoot}");
-            var existing = new FileInfo(ArchivePath);
-            if (existing.Exists && existing.Length == job.SourceSize)
+            using var client = storage;
+            if (files.GetArchive(job.Sha256) is { } archived && archived.StorageId == record.Id)
             {
                 progress.Report(1, "已在归档中");
                 store.EndStage(job.Id, JobStage.Archive, StageState.Running, StageState.Done, total: job.SourceSize);
                 return;
             }
             if (localPath is null || !File.Exists(localPath))
-                throw new FileNotFoundException("本地文件不存在，归档中也没有");
+                throw new FileNotFoundException("本地文件不存在");
 
             var reporter = new StageReporter(store, job.Id, JobStage.Archive, job.SourceSize);
-            await Archive.CopyVerifiedAsync(localPath, ArchivePath, job.Sha256, (done, total, text) =>
+            await client.PutFileAsync(localPath, key, job.Sha256, (done, total, text) =>
             {
                 progress.Report(total == 0 ? null : (double)done / total, text);
                 reporter.Report(done, total);
             }, cancellationToken);
-            Log.Info("Archive", $"Archived {job.FileName} to {ArchivePath}");
+            files.SetArchive(job.Sha256, record.Id, key);
+            Log.Info("Archive", $"Archived {job.FileName} to {record.Name}: {key}");
             progress.Report(1, "已归档 · 校验通过");
             store.EndStage(job.Id, JobStage.Archive, StageState.Running, StageState.Done, total: job.SourceSize);
         }
@@ -101,11 +101,11 @@ public sealed class ArchiveTask(TranscodeStore store, TranscodeJobRecord job, st
 }
 
 /// <summary>
-/// Bucket stage of one job: upload the original (local copy, else the archive copy) to the distribution bucket as
-/// source/&lt;sha256&gt;, or note that the object is already there. Same state handling as <see cref="ArchiveTask"/>.
+/// Bucket stage of one job (local archive only): upload the original (local copy, else the archive copy) to the default
+/// streaming storage as source/&lt;sha256&gt;, and remember which storage holds it. Same state handling as <see cref="ArchiveTask"/>.
 /// </summary>
-public sealed class UploadSourceTask(TranscodeStore store, TranscodeJobRecord job, ISourceBucket bucket, string? archivePath,
-    string? localPath, Action finished) : StageTask(TaskKind.Upload, "上传分发桶 · " + job.FileName)
+public sealed class UploadSourceTask(TranscodeStore store, TranscodeJobRecord job, IStorageClient bucket, string storageId,
+    string? archiveLocalPath, string? localPath, Action finished) : StageTask(TaskKind.Upload, "上传源文件 · " + job.FileName)
 {
     // No Disk pool: the upload runs beside the archive copy of the same file.
     public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Transfer];
@@ -117,31 +117,24 @@ public sealed class UploadSourceTask(TranscodeStore store, TranscodeJobRecord jo
         MarkStarted();
         try
         {
-            using var s3 = bucket;
-            var key = S3Storage.SourceKey(job.Sha256);
-            if (await s3.GetSizeAsync(key, cancellationToken) == job.SourceSize)
-            {
-                progress.Report(1, "分发桶中已有");
-                store.EndStage(job.Id, JobStage.Bucket, StageState.Running, StageState.Done, total: job.SourceSize);
-                return;
-            }
+            using var client = bucket;
+            var key = StorageKeys.Source(job.Sha256);
             // The local copy may have gone since this task was made; the archive copy was verified when it was written.
             var path = localPath is { } local && File.Exists(local) ? local
-                : archivePath is { } archived && File.Exists(archived) ? archived
+                : archiveLocalPath is { } archived && File.Exists(archived) ? archived
                 : throw new FileNotFoundException("本地文件和归档副本都不存在，无法上传");
             var reporter = new StageReporter(store, job.Id, JobStage.Bucket, job.SourceSize);
             // Reading the source from the NAS archive counts against the download limit too.
-            var fromArchive = path == archivePath;
+            var fromArchive = path == archiveLocalPath;
             long counted = 0;
-            await s3.UploadAsync(path, key, (done, total) =>
+            await client.PutFileAsync(path, key, job.Sha256, (done, total, text) =>
             {
                 if (fromArchive)
                     Throttle.Download.Wait(done - Interlocked.Exchange(ref counted, done), cancellationToken);
-                var fraction = total > 0 ? (double)done / total : 0;
-                var speed = done / Math.Max(reporter.Elapsed.TotalSeconds, 0.001);
-                progress.Report(fraction, $"{Archive.Size(done)} / {Archive.Size(total)} · {Archive.Size((long)speed)}/s");
+                progress.Report(total > 0 ? (double)done / total : 0, text);
                 reporter.Report(done, total);
             }, cancellationToken);
+            store.SetSourceStorage(job.Id, storageId);
             Log.Info("Upload", $"Uploaded {job.FileName} to {key}");
             progress.Report(1, "已上传");
             store.EndStage(job.Id, JobStage.Bucket, StageState.Running, StageState.Done, total: job.SourceSize);
@@ -153,7 +146,7 @@ public sealed class UploadSourceTask(TranscodeStore store, TranscodeJobRecord jo
         }
         catch (Exception e)
         {
-            store.EndStage(job.Id, JobStage.Bucket, StageState.Running, StageState.Failed, $"上传分发桶失败：{e.Message}");
+            store.EndStage(job.Id, JobStage.Bucket, StageState.Running, StageState.Failed, $"上传源文件失败：{e.Message}");
             throw;
         }
         finally

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Transcode;
 
@@ -42,11 +43,15 @@ public sealed class ReplaceWithFileTests
         LocalPaths.Remember(sha, clip);
 
         var pipeline = new JsonSettings<PipelineSettings>($"replace-test-{Guid.NewGuid():N}.json");
-        pipeline.Value.Storage.ArchiveRoot = Path.Combine(db.Directory, "nas");
+        var storages = new TestStorages(db);
+        storages.AddLocalArchive();
         var tasks = new TaskCenter();
-        var service = new TranscodeService(db.Database, pipeline, tasks, new FileRegistry(db.Database, tasks));
+        var service = new TranscodeService(db.Database, pipeline, tasks, new FileRegistry(db.Database, tasks), storages.Store)
+        {
+            StorageFactory = storages.Create,
+        };
         service.Store.Add("job", sha, "clip.ts", clip, pipeline.Value.FindPreset(null).Name, "{}", JobState.Pending);
-        return new Fixture(db, service, sha, clip, trial, pipeline.Value.Storage.ArchiveRoot);
+        return new Fixture(db, service, sha, clip, trial, storages.ArchiveRoot);
     }
 
     private static long Count(TestDatabase db, string sql)

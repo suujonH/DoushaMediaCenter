@@ -206,6 +206,8 @@ public sealed class McpTools(McpBackend backend)
         if (sha256 is not { Length: > 0 })
             throw Fail("sha256 为空 / sha256 is empty");
         var chosen = FindPreset(preset);
+        if (backend.Transcode.AddBlockedReason is { } blocked)
+            throw Fail(blocked);
         var confirmNow = confirm ?? false;
         var results = new List<object>();
         foreach (var raw in sha256)

@@ -10,6 +10,7 @@ using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Mcp;
 using DoushaMediaCenter.MediaLibrary;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Theming;
 using DoushaMediaCenter.Transcode;
@@ -42,12 +43,15 @@ public partial class App : Application
         Workers = new WorkerStore(AppDatabase);
         if (Pipeline.Value.Normalize())
             Pipeline.Save();
-        Transcode = new TranscodeService(Database, Pipeline, Tasks, Files);
-        DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch, new S3DispatchStorage(Pipeline, Transcode));
+        Storages = new StorageStore(AppDatabase);
+        LegacyMigration.MigrateStorages(Storages, Database, Pipeline);
+        Transcode = new TranscodeService(Database, Pipeline, Tasks, Files, Storages);
+        DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch, new StorageDispatchStorage(Storages, Transcode));
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
         PipelineSettingsChanged += () => _ = Task.Run(Transcode.StartPendingWork);
         Libraries = new LibraryService(Database, Pipeline);
+        Libraries.LocateLocal = sha => Transcode.LocateSource(sha);
         Publisher = new CatalogPublisher(Database, Pipeline);
         Edit = new EditService(Pipeline);
         Mcp = new McpHost(this);
@@ -74,6 +78,8 @@ public partial class App : Application
     public FileRegistry Files { get; }
 
     public JsonSettings<PipelineSettings> Pipeline { get; }
+
+    public StorageStore Storages { get; }
 
     public TranscodeService Transcode { get; }
 

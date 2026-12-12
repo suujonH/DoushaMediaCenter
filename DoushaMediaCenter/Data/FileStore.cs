@@ -16,6 +16,9 @@ public enum DerivationKind
 /// <summary>A file's content, identified by its hash. Where it lives is not recorded here (tasks track paths).</summary>
 public sealed record FileRecord(string Sha256, long Size, DateTimeOffset LastModified, string Mime);
 
+/// <summary>Where a file's archived copy is: the storage and the key inside it.</summary>
+public sealed record FileArchive(string StorageId, string Key);
+
 /// <summary>
 /// Rows of File and FileDerivation. Deleting a file removes its info rows and its parent/child links; derived files
 /// left without a parent are not deleted but listed by the OrphanFile view for the user to clean up.
@@ -67,6 +70,58 @@ public sealed class FileStore(ResourceDatabase database)
         using var connection = database.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT LocalPath FROM File WHERE Sha256 = $sha256";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        return command.ExecuteScalar() as string;
+    }
+
+    /// <summary>Where the archived copy lives; null until archived.</summary>
+    public FileArchive? GetArchive(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT ArchiveStorageId, ArchivePath FROM File WHERE Sha256 = $sha256";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        using var reader = command.ExecuteReader();
+        return reader.Read() && !reader.IsDBNull(0) && !reader.IsDBNull(1)
+            ? new FileArchive(reader.GetString(0), reader.GetString(1))
+            : null;
+    }
+
+    public void SetArchive(string sha256, string storageId, string key)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE File SET ArchiveStorageId = $storage, ArchivePath = $key WHERE Sha256 = $sha256";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        command.Parameters.AddWithValue("$storage", storageId);
+        command.Parameters.AddWithValue("$key", key);
+        command.ExecuteNonQuery();
+    }
+
+    public void ClearArchive(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE File SET ArchiveStorageId = NULL, ArchivePath = NULL WHERE Sha256 = $sha256";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>Forgets the archive location of every file stored in <paramref name="storageId"/>; returns how many.</summary>
+    public int ClearArchiveOf(string storageId)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE File SET ArchiveStorageId = NULL, ArchivePath = NULL WHERE ArchiveStorageId = $storage";
+        command.Parameters.AddWithValue("$storage", storageId);
+        return command.ExecuteNonQuery();
+    }
+
+    public string? GetUid(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Uid FROM File WHERE Sha256 = $sha256";
         command.Parameters.AddWithValue("$sha256", sha256);
         return command.ExecuteScalar() as string;
     }

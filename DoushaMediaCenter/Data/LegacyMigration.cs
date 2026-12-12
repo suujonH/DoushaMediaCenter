@@ -1,3 +1,6 @@
+using System.Runtime.Versioning;
+using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using Microsoft.Data.Sqlite;
 
 namespace DoushaMediaCenter.Data;
@@ -91,6 +94,127 @@ public static class LegacyMigration
             detach.CommandText = "DETACH DATABASE old";
             detach.ExecuteNonQuery();
         }
+    }
+
+    /// <summary>
+    /// Turns the old pipeline settings (ArchiveRoot, Distribution, Media) into Storage rows and fills the File / job /
+    /// output storage columns. Database rows only: archive files and buckets are never touched. Idempotent: storages are
+    /// found before they are created, and the legacy settings are cleared last, so a run that stopped half way continues
+    /// on the next start. Secrets are re-protected by <see cref="StorageStore"/> and never logged.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static void MigrateStorages(StorageStore storages, ResourceDatabase resource, JsonSettings<PipelineSettings> pipeline)
+    {
+        try
+        {
+            var legacy = pipeline.Value.Storage;
+            var root = string.IsNullOrWhiteSpace(legacy.ArchiveRoot) ? null : legacy.ArchiveRoot.Trim();
+            var media = legacy.Media.IsConfigured ? legacy.Media : null;
+            var distribution = legacy.Distribution.IsConfigured ? legacy.Distribution : null;
+            var hasLegacy = root != null || media != null || distribution != null;
+            // Nothing (left) to convert: also the exit of every run after the first.
+            if (!hasLegacy)
+                return;
+
+            var archive = root == null ? null : FindOrAdd(storages, StorageRecord.New(StorageKind.Local) with { Path = root });
+            var mediaStorage = media == null ? null : FindOrAdd(storages, FromLocation(media) with
+            {
+                AccessMode = AccessMode.Backend,
+                Delivery = Delivery.Hmac,
+            });
+            if (mediaStorage != null && storages.DefaultStreaming == null)
+                storages.SetDefaultStreaming(mediaStorage.Id);
+            // Added storages become the archive only when none exists: without ArchiveRoot the media bucket must not.
+            if (root == null && mediaStorage != null && storages.Get(mediaStorage.Id) is { IsArchive: true } current)
+                storages.Update(current with { IsArchive = false });
+            var sameBucket = media != null && distribution != null && SameLocation(media, distribution);
+            var distributionStorage = distribution == null ? null
+                : sameBucket ? mediaStorage
+                : FindOrAdd(storages, FromLocation(distribution));
+
+            using var connection = resource.Open();
+            using var transaction = connection.BeginTransaction();
+            var files = 0;
+            var jobs = 0;
+            var outputs = 0;
+            foreach (var job in new TranscodeStore(resource).List())
+            {
+                // Archived files: the old layout is <sha 2>/<sha>.<ext>.
+                if (archive != null && job.Stage(JobStage.Archive).State == StageState.Done)
+                    files += Execute(connection, transaction,
+                        "UPDATE File SET ArchiveStorageId = $storage, ArchivePath = $path WHERE Sha256 = $sha AND ArchivePath IS NULL",
+                        ("$storage", archive.Id), ("$path", Transcode.Archive.RelativePath(job.Sha256, job.FileName)), ("$sha", job.Sha256));
+                // Sources already in the distribution bucket and still needed by a running job.
+                if (distributionStorage != null && !job.IsFinished && job.SourceStorageId == null &&
+                    job.Stage(JobStage.Bucket).State == StageState.Done)
+                    jobs += Execute(connection, transaction,
+                        "UPDATE TranscodeJob SET SourceStorageId = $storage WHERE Id = $id AND SourceStorageId IS NULL",
+                        ("$storage", distributionStorage.Id), ("$id", job.Id));
+            }
+            if (mediaStorage != null)
+                outputs = Execute(connection, transaction, "UPDATE TranscodeOutput SET StorageId = $storage WHERE StorageId IS NULL",
+                    ("$storage", mediaStorage.Id));
+            transaction.Commit();
+
+            // Last step: the old values go only after everything above is committed.
+            legacy.ArchiveRoot = null;
+            legacy.Distribution = new();
+            legacy.Media = new();
+            pipeline.Save();
+            Logging.Log.Info("Database", $"Migrated pipeline storages: {files} archived file(s), {jobs} job(s), {outputs} output(s)");
+        }
+        catch (Exception e)
+        {
+            Logging.Log.Error("Database", $"Storage migration failed: {e.Message}");
+        }
+    }
+
+    /// <summary>The existing storage describing the same place, else the new one.</summary>
+    [SupportedOSPlatform("windows")]
+    private static StorageRecord FindOrAdd(StorageStore storages, StorageRecord wanted)
+    {
+        var existing = storages.List().FirstOrDefault(s => s.Kind == wanted.Kind && (wanted.Kind == StorageKind.Local
+            ? string.Equals(s.Path, wanted.Path, StringComparison.OrdinalIgnoreCase)
+            : s.Bucket == wanted.Bucket && string.Equals(s.Endpoint, wanted.Endpoint, StringComparison.OrdinalIgnoreCase) &&
+              s.AccessKeyId == wanted.AccessKeyId));
+        return existing ?? storages.Add(wanted);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static StorageRecord FromLocation(S3Location location)
+    {
+        var endpoint = string.IsNullOrWhiteSpace(location.Endpoint) ? "s3.amazonaws.com" : location.Endpoint.Trim();
+        var useHttp = endpoint.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+        if (useHttp)
+            endpoint = endpoint["http://".Length..];
+        else if (endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            endpoint = endpoint["https://".Length..];
+        var record = StorageRecord.New(StorageKind.S3) with
+        {
+            Bucket = location.Bucket?.Trim(),
+            Endpoint = endpoint.TrimEnd('/'),
+            UseHttp = useHttp,
+            Region = location.Region,
+            ForcePathStyle = location.ForcePathStyle,
+            AccessKeyId = location.AccessKeyId,
+            SecretAccessKey = location.SecretAccessKey,
+        };
+        return record with { Name = StorageStore.DefaultName(record) };
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool SameLocation(S3Location a, S3Location b) =>
+        FromLocation(a) is var x && FromLocation(b) is var y &&
+        x.Bucket == y.Bucket && string.Equals(x.Endpoint, y.Endpoint, StringComparison.OrdinalIgnoreCase) && x.AccessKeyId == y.AccessKeyId;
+
+    private static int Execute(SqliteConnection connection, SqliteTransaction transaction, string sql, params (string Name, object? Value)[] values)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        foreach (var (name, value) in values)
+            command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return command.ExecuteNonQuery();
     }
 
     private static void FillOutputColumns(ResourceDatabase resource)

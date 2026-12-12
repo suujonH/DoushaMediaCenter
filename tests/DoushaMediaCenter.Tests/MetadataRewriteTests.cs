@@ -2,6 +2,7 @@ using System.Diagnostics;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Transcode;
 using Microsoft.Data.Sqlite;
@@ -77,6 +78,26 @@ public sealed class MetadataRewriteTests
         Assert.Equal(1, Count(db, $"SELECT count(*) FROM MediaEdit WHERE Sha256 = '{old}'"));
     }
 
+    /// <summary>A service with a local archive storage that already holds a copy of the clip (as the archive stage leaves it).</summary>
+    private static (TranscodeService Service, TestStorages Storages, (string Key, string Path) Archived, StorageRecord Archive) SetUpArchive(
+        TestDatabase db, JsonSettings<PipelineSettings> pipeline, string sha, string clip)
+    {
+        var storages = new TestStorages(db);
+        var archive = storages.AddLocalArchive();
+        var tasks = new TaskCenter();
+        var service = new TranscodeService(db.Database, pipeline, tasks, new FileRegistry(db.Database, tasks), storages.Store)
+        {
+            StorageFactory = storages.Create,
+        };
+        var files = new FileStore(db.Database);
+        var key = $"未分类/{files.GetUid(sha)}{Path.GetExtension(clip)}";
+        var path = Path.Combine(storages.ArchiveRoot, key.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.Copy(clip, path);
+        files.SetArchive(sha, archive.Id, key);
+        return (service, storages, (key, path), archive);
+    }
+
     [Fact]
     public async Task Ts_is_remuxed_to_mkv_with_changed_language_title_and_default()
     {
@@ -103,12 +124,7 @@ public sealed class MetadataRewriteTests
         LocalPaths.Remember(sha, clip);
 
         var pipeline = new JsonSettings<PipelineSettings>($"rewrite-test-{Guid.NewGuid():N}.json");
-        pipeline.Value.Storage.ArchiveRoot = Path.Combine(db.Directory, "nas");
-        var oldArchive = Archive.FullPath(pipeline.Value.Storage.ArchiveRoot, sha, "clip.ts");
-        Directory.CreateDirectory(Path.GetDirectoryName(oldArchive)!);
-        File.Copy(clip, oldArchive);
-        var tasks = new TaskCenter();
-        var service = new TranscodeService(db.Database, pipeline, tasks, new FileRegistry(db.Database, tasks));
+        var (service, storages, oldArchive, archiveRecord) = SetUpArchive(db, pipeline, sha, clip);
         service.Store.Add("job", sha, "clip.ts", clip, pipeline.Value.FindPreset(null).Name, "{}", JobState.Pending);
         var edits = new MediaEditStore(db.Database);
         foreach (var key in new[] { "audio:1:language", "audio:0:bitrate" })
@@ -150,9 +166,13 @@ public sealed class MetadataRewriteTests
         Assert.Equal("日语", rewritten.Audio[1].Tags?["title"]);
         Assert.Equal("测试社", rewritten.Video!.Tags?["publisher"]);
 
-        // Archive: the new copy is there and the old one is gone.
-        Assert.False(File.Exists(oldArchive));
-        Assert.True(File.Exists(Archive.FullPath(pipeline.Value.Storage.ArchiveRoot, newSha, "clip.mkv")));
+        // Archive: the new copy is there (same name, new extension), the old one is gone, and the DB points at the new one.
+        var uid = new FileStore(db.Database).GetUid(newSha)!;
+        var newKey = Path.ChangeExtension(oldArchive.Key, ".mkv");
+        Assert.Equal($"未分类/{uid}.mkv", newKey);
+        Assert.False(File.Exists(oldArchive.Path));
+        Assert.True(File.Exists(Path.Combine(storages.ArchiveRoot, newKey)));
+        Assert.Equal(new FileArchive(archiveRecord.Id, newKey), new FileStore(db.Database).GetArchive(newSha));
 
         // Database: re-keyed, re-probed (bit rates kept), edits split, job awaiting confirmation again.
         Assert.Equal(0, Count(db, $"SELECT count(*) FROM File WHERE Sha256 = '{sha}'"));
@@ -191,12 +211,7 @@ public sealed class MetadataRewriteTests
         });
         LocalPaths.Remember(sha, clip);
         var pipeline = new JsonSettings<PipelineSettings>($"rewrite-test-{Guid.NewGuid():N}.json");
-        pipeline.Value.Storage.ArchiveRoot = Path.Combine(db.Directory, "nas");
-        var oldArchive = Archive.FullPath(pipeline.Value.Storage.ArchiveRoot, sha, Path.GetFileName(clip));
-        Directory.CreateDirectory(Path.GetDirectoryName(oldArchive)!);
-        File.Copy(clip, oldArchive);
-        var tasks = new TaskCenter();
-        var service = new TranscodeService(db.Database, pipeline, tasks, new FileRegistry(db.Database, tasks));
+        var (service, storages, oldArchive, archiveRecord) = SetUpArchive(db, pipeline, sha, clip);
         service.Store.Add("job", sha, Path.GetFileName(clip), clip, pipeline.Value.FindPreset(null).Name, "{}", JobState.Pending);
         Assert.Equal(["artist", "comment", "date", "title"], service.FileTagsToDelete(sha).Select(t => t.Key).Order());
 
@@ -215,13 +230,13 @@ public sealed class MetadataRewriteTests
 
         Assert.NotEqual(sha, newSha);
         Assert.Empty(service.FileTagsToDelete(newSha));  // re-probed: nothing left
-        var archive = Archive.FullPath(pipeline.Value.Storage.ArchiveRoot, newSha, Path.GetFileName(clip));
-        Assert.Equal(newSha, await Archive.HashAsync(archive, (_, _, _) => { }, CancellationToken.None));
+        // The extension is unchanged, so the archive object is overwritten in place and the DB keeps the key.
+        Assert.Equal(new FileArchive(archiveRecord.Id, oldArchive.Key), new FileStore(db.Database).GetArchive(newSha));
+        Assert.Equal(newSha, await Archive.HashAsync(oldArchive.Path, (_, _, _) => { }, CancellationToken.None));
         Assert.Equal(newSha, await Archive.HashAsync(clip, (_, _, _) => { }, CancellationToken.None));
-        Assert.False(File.Exists(oldArchive));
         // The bar only moves forward, through every step, and ends full.
         Assert.Equal(reports.Select(r => r.Done).Order(), reports.Select(r => r.Done));
-        Assert.Equal(["正在写入文件", "正在校验", "正在保存到归档目录"], reports.Select(r => r.Text).Distinct());
+        Assert.Equal(["正在写入文件", "正在校验", "正在保存到归档"], reports.Select(r => r.Text).Distinct());
         Assert.Equal(1, reports[^1].Done, 2);
     }
 

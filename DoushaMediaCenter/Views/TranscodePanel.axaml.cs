@@ -148,6 +148,8 @@ public partial class TranscodePanel : UserControl
 
     private async Task AddAsync(IReadOnlyList<string> paths, TranscodePreset preset, bool confirm)
     {
+        if (!await StorageRequiredDialog.CheckAsync(this))
+            return;
         // Folders add the videos inside them.
         var files = paths.SelectMany(p => Directory.Exists(p)
                 ? Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories)

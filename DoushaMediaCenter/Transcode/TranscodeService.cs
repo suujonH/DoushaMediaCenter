@@ -3,6 +3,7 @@ using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Transcode;
@@ -11,7 +12,8 @@ namespace DoushaMediaCenter.Transcode;
 /// The transcode list: adds files with a preset (plan inferred from their recorded media info), and drives the
 /// local steps of a job (确认编码 = archive + upload). Workers take it from there through the dispatch server.
 /// </summary>
-public sealed partial class TranscodeService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, TaskCenter tasks, FileRegistry files)
+public sealed partial class TranscodeService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, TaskCenter tasks, FileRegistry files,
+    StorageStore storages)
 {
     private readonly MediaInfoStore _media = new(database);
 
@@ -41,8 +43,18 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
 
     public JsonSettings<PipelineSettings> Settings => settings;
 
-    /// <summary>Makes the distribution bucket client; replaceable in tests.</summary>
-    public Func<S3Location, ISourceBucket> BucketFactory { get; set; } = location => new S3Storage(location);
+    /// <summary>Makes the client of a storage; replaceable in tests.</summary>
+    public Func<StorageRecord, IStorageClient> StorageFactory { get; set; } = StorageClients.Create;
+
+    public StorageStore Storages => storages;
+
+    private ArchiveAccess? _archives;
+
+    /// <summary>Where files are archived, answered from the DB only.</summary>
+    public ArchiveAccess Archives => _archives ??= new(database, storages, r => StorageFactory(r), () => Storage.EffectiveWorkingDirectory);
+
+    /// <summary>Why nothing can be added right now (no archive storage), or null.</summary>
+    public string? AddBlockedReason => storages.Archive == null ? "未设置归档存储，无法添加媒体。" : null;
 
     private StorageSettings Storage => settings.Value.Storage;
 
@@ -86,14 +98,18 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         Advance(jobId);
     }
 
-    /// <summary>A readable copy of the job's source: the original file, another local copy, else the NAS archive.</summary>
-    public string? LocateSource(TranscodeJobRecord job)
-    {
-        var root = settings.Value.Storage.ArchiveRoot?.Trim();
-        var archived = string.IsNullOrEmpty(root) ? null : Archive.FullPath(root, job.Sha256, job.FileName);
-        return new[] { job.SourcePath, Library.LocalPaths.Find(job.Sha256), archived }
-            .FirstOrDefault(p => p != null && File.Exists(p));
-    }
+    /// <summary>A readable copy of the job's source: the original file, another local copy, else the archive in a local folder (not probed).</summary>
+    public string? LocateSource(TranscodeJobRecord job) => LocateSource(job.Sha256, job.SourcePath);
+
+    public string? LocateSource(string sha256) => LocateSource(sha256, null);
+
+    private string? LocateSource(string sha256, string? sourcePath) =>
+        new[] { sourcePath, Library.LocalPaths.Find(sha256) }.FirstOrDefault(p => p != null && File.Exists(p))
+        ?? Archives.LocalPath(sha256);
+
+    /// <summary>Like <see cref="LocateSource(TranscodeJobRecord)"/>, but downloads the archived copy from an object storage if needed.</summary>
+    public async Task<string?> LocateOrFetchAsync(TranscodeJobRecord job, IProgress<double>? progress, CancellationToken ct) =>
+        LocateSource(job) ?? (Archives.Find(job.Sha256) != null ? await Archives.FetchAsync(job.Sha256, progress, ct) : null);
 
     /// <summary>The video's length as probed when it was added; null if unknown.</summary>
     public TimeSpan? RecordedDuration(string sha256) =>
@@ -116,15 +132,14 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null, bool preview = false) =>
         WithArchive(_media.Describe(sha256, fileName, preview), sha256, fileName);
 
-    /// <summary>First row under 文件: where the file is (or will be) kept in the NAS archive.</summary>
+    /// <summary>First row under 文件: where the file is kept in the archive storage.</summary>
     private IReadOnlyList<Playback.MetadataEntry> WithArchive(IReadOnlyList<Playback.MetadataEntry> rows, string sha256, string? fileName)
     {
-        var root = settings.Value.Storage.ArchiveRoot?.Trim();
         var header = rows.ToList().FindIndex(e => e.IsHeader && e.Name == "文件");
-        if (string.IsNullOrEmpty(root) || fileName == null || header < 0)
+        if (Archives.Describe(sha256) is not { } where || header < 0)
             return rows;
         var list = rows.ToList();
-        list.Insert(header + 1, new Playback.MetadataEntry("归档目录", Archive.FullPath(root, sha256, fileName), Section: list[header].Section));
+        list.Insert(header + 1, new Playback.MetadataEntry("归档位置", where, Section: list[header].Section));
         return list;
     }
 
@@ -170,20 +185,14 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     private sealed record Replacement(string Action, string Status, string Extension, IReadOnlyList<MediaField> Applied,
         bool Remeasure, double WorkShare, Func<string, Action<double>, CancellationToken, Task> WriteAsync);
 
-    /// <summary>The file's record, its jobs, the local copy (only if it is the recorded content) and its archive copy.</summary>
-    private (FileRecord Old, List<TranscodeJobRecord> Jobs, string? Local, string? Archived, string? Root) FindFile(string sha256)
+    /// <summary>The file's record, its jobs, the local copy (only if it is the recorded content) and its archive record.</summary>
+    private (FileRecord Old, List<TranscodeJobRecord> Jobs, string? Local, FileArchive? Archived) FindFile(string sha256)
     {
         var old = new FileStore(database).Get(sha256) ?? throw new InvalidOperationException("数据库中没有这个文件的记录");
         var jobs = Store.List().Where(j => j.Sha256 == sha256).ToList();
         var local = jobs.Select(j => j.SourcePath).Append(Library.LocalPaths.Find(sha256))
             .FirstOrDefault(p => p != null && File.Exists(p) && new FileInfo(p).Length == old.Size);
-        var root = settings.Value.Storage.ArchiveRoot?.Trim();
-        var archived = string.IsNullOrEmpty(root)
-            ? null
-            : jobs.Select(j => j.FileName).Append(local is null ? null : Path.GetFileName(local))
-                .Where(n => !string.IsNullOrEmpty(n)).Select(n => Archive.FullPath(root, sha256, n!)).Distinct()
-                .FirstOrDefault(File.Exists);
-        return (old, jobs, local, archived, string.IsNullOrEmpty(root) ? null : root);
+        return (old, jobs, local, Archives.Find(sha256));
     }
 
     /// <summary>
@@ -195,17 +204,32 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         CancellationToken cancellationToken, IProgress<(double Done, string Text)>? progress)
     {
         var fileStore = new FileStore(database);
-        var (old, jobs, local, archived, root) = FindFile(sha256);
+        var (old, jobs, local, archived) = FindFile(sha256);
         if (ReplaceBlockedReason(sha256) is { } blocked)
             throw new InvalidOperationException(blocked);
-        var source = local ?? archived
-            ?? throw new InvalidOperationException("本地文件和 NAS 归档副本都不存在，无法修改");
+        var archiveRecord = archived == null ? null
+            : storages.Get(archived.StorageId) ?? throw new InvalidOperationException("归档存储已删除");
+        var fetched = false;
+        string source;
+        if (local != null)
+            source = local;
+        else if (archived != null)
+        {
+            source = Archives.LocalPath(sha256)!;
+            if (source == null)
+            {
+                source = await Archives.FetchAsync(sha256, null, cancellationToken);
+                fetched = true;
+            }
+        }
+        else
+            throw new InvalidOperationException("本地文件和归档副本都不存在，无法修改");
 
         if (await prepare(source, cancellationToken) is not { } plan)
             return sha256;
 
         var displayName = local != null ? Path.GetFileName(local)
-            : jobs.Select(j => j.FileName).FirstOrDefault(n => Path.GetExtension(n).Length > 0) ?? Path.GetFileName(archived!);
+            : jobs.Select(j => j.FileName).FirstOrDefault(n => Path.GetExtension(n).Length > 0) ?? Path.GetFileName(archived!.Key);
         var newFileName = Path.ChangeExtension(displayName, plan.Extension);
         string? localTarget = null;
         string temp;
@@ -222,12 +246,12 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         }
         else
         {
-            var work = settings.Value.Storage.EffectiveWorkingDirectory;
+            var work = Storage.EffectiveWorkingDirectory;
             Directory.CreateDirectory(work);
             temp = Path.Combine(work, $"{Guid.NewGuid():N}.part");
         }
 
-        string? newArchive = null, movedLocal = null;
+        string? newKey = null, movedLocal = null, reprobePath = null;
         var committed = false;
         try
         {
@@ -258,11 +282,12 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             var record = new FileRecord(newSha, info.Length, new DateTimeOffset(info.LastWriteTimeUtc), MimeType.Detect(head.AsSpan(0, read), newFileName));
 
             // Only a file that was archived before is archived again; Confirm archives the others when needed.
-            if (!string.IsNullOrEmpty(root) && archived != null)
+            if (archived != null && archiveRecord != null)
             {
-                newArchive = Archive.FullPath(root, newSha, newFileName);
-                await Archive.CopyVerifiedAsync(temp, newArchive, newSha, (done, total, _) =>
-                    progress?.Report((remuxShare + hashShare + (1 - remuxShare - hashShare) * done / Math.Max(1, total), "正在保存到归档目录")),
+                newKey = Path.ChangeExtension(archived.Key, plan.Extension);
+                using var client = StorageFactory(archiveRecord);
+                await client.PutFileAsync(temp, newKey, newSha, (done, total, _) =>
+                    progress?.Report((remuxShare + hashShare + (1 - remuxShare - hashShare) * done / Math.Max(1, total), "正在保存到归档")),
                     cancellationToken);
             }
             var inPlace = local != null && string.Equals(localTarget, local, StringComparison.OrdinalIgnoreCase);
@@ -271,7 +296,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
                 File.Move(temp, localTarget!);
                 movedLocal = localTarget;
             }
-            FileRekey.Run(database, sha256, record, localTarget, newFileName, plan.Applied);
+            FileRekey.Run(database, sha256, record, localTarget, newFileName, plan.Applied, newKey);
             committed = true;
 
             // Committed: now the old copies go. The user's local file is only ever recycled.
@@ -282,13 +307,33 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
                     File.Move(temp, localTarget!);
                 Library.LocalPaths.Remember(newSha, localTarget!);
             }
+            else if (archived != null && Archives.LocalPath(newSha) == null)
+            {
+                // Object storage: keep the new content as the working-directory copy a later fetch would reuse.
+                reprobePath = Path.Combine(Storage.EffectiveWorkingDirectory, "archive", newSha + Path.GetExtension(newKey!));
+                Directory.CreateDirectory(Path.GetDirectoryName(reprobePath)!);
+                File.Move(temp, reprobePath, overwrite: true);
+            }
             else
                 Archive.TryDelete(temp);
-            if (archived != null && newArchive != null && !string.Equals(archived, newArchive, StringComparison.OrdinalIgnoreCase))
-                Archive.TryDelete(archived);
+            // This stage still replaces the old archived copy at once.
+            if (archived != null && archiveRecord != null && newKey != null && newKey != archived.Key)
+            {
+                try
+                {
+                    using var client = StorageFactory(archiveRecord);
+                    await client.DeleteAsync(archived.Key, CancellationToken.None);
+                }
+                catch (Exception e)
+                {
+                    Log.Warning("Metadata", $"旧归档未能删除（{archived.Key}）：{e.Message}");
+                }
+            }
+            if (fetched)
+                Archive.TryDelete(source);
             Log.Info("Metadata", $"已{plan.Action}：{newFileName}（SHA-256 {sha256[..12]}… → {newSha[..12]}…）");
 
-            await ReprobeAsync(newSha, localTarget ?? newArchive ?? source, plan.Remeasure, cancellationToken);
+            await ReprobeAsync(newSha, localTarget ?? reprobePath ?? Archives.LocalPath(newSha) ?? source, plan.Remeasure, cancellationToken);
             foreach (var job in jobs.Where(j => j.State != JobState.Completed))
             {
                 try
@@ -314,8 +359,18 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             {
                 if (movedLocal != null)
                     Archive.TryDelete(movedLocal);
-                if (newArchive != null)
-                    Archive.TryDelete(newArchive);
+                if (newKey != null && archived != null && archiveRecord != null && newKey != archived.Key)
+                {
+                    try
+                    {
+                        using var client = StorageFactory(archiveRecord);
+                        await client.DeleteAsync(newKey, CancellationToken.None);
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Warning("Metadata", $"未能删除未提交的归档 {newKey}：{e.Message}");
+                    }
+                }
                 Archive.TryDelete(temp);
             }
             throw;
@@ -426,6 +481,11 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
 
     public async Task<string?> AddFileAsync(string path, TranscodePreset preset, bool confirm)
     {
+        if (AddBlockedReason is { } blocked)
+        {
+            Log.Warning("Transcode", $"Not added, {blocked} {path}");
+            return null;
+        }
         var sha256 = await files.EnsureRecordedAsync(path);
         if (sha256 == null)
         {
@@ -450,6 +510,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// <summary>Adds a recorded file; a file already in the list (not finished) is not added twice.</summary>
     public string AddRecorded(string sha256, string? path, TranscodePreset preset, bool confirm)
     {
+        if (AddBlockedReason is { } blocked)
+            throw new InvalidOperationException(blocked);
         path ??= Library.LocalPaths.Find(sha256);
         if (Store.FindActive(sha256) is { } existing)
         {
@@ -503,34 +565,46 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         new[] { job.SourcePath, Library.LocalPaths.Find(job.Sha256) }
             .FirstOrDefault(path => path != null && File.Exists(path) && new FileInfo(path).Length == job.SourceSize);
 
-    private string? ArchivePathOf(TranscodeJobRecord job) =>
-        Storage.ArchiveRoot?.Trim() is { Length: > 0 } root ? Archive.FullPath(root, job.Sha256, job.FileName) : null;
-
-    /// <summary>Starts the archive copy if an archive root is set and the stage is not already running or done.</summary>
+    /// <summary>Starts the archive copy if an archive storage is set and the stage is not already running or done.</summary>
     private void StartArchive(string id, bool report)
     {
-        var root = Storage.ArchiveRoot?.Trim();
-        if (string.IsNullOrEmpty(root))
+        if (storages.Archive is not { } archive)
         {
             if (report)
-                Store.SetStage(id, new StageRecord(JobStage.Archive, StageState.Failed, Error: "未设置 NAS 归档目录（设置 › 存储）"));
+                Store.SetStage(id, new StageRecord(JobStage.Archive, StageState.Failed, Error: "未设置归档存储（设置 › 存储）"));
             return;
         }
-        RunStage(id, JobStage.Archive, (job, finished) => new ArchiveTask(Store, job, root, FindLocal(job), finished));
+        RunStage(id, JobStage.Archive, (job, finished) =>
+        {
+            var key = Archives.Find(job.Sha256)?.Key ?? Archives.InitialKey(archive, job.Sha256, job.FileName);
+            return new ArchiveTask(Store, new FileStore(database), job, StorageFactory(archive), archive, key, FindLocal(job), finished);
+        });
     }
 
-    /// <summary>Starts the bucket upload if the bucket is set up (else, when <paramref name="report"/>, the stage fails with a hint).</summary>
+    /// <summary>
+    /// Distribution stage. An object-storage archive is read by the workers directly, so the stage is Done once the archive
+    /// is (Advance calls this again then). A local archive is uploaded to the default streaming storage as source/&lt;sha&gt;.
+    /// </summary>
     private void StartBucket(string id, bool report)
     {
-        if (!Storage.Distribution.IsConfigured)
+        if (storages.Archive is { IsObject: true })
         {
-            if (report)
-                Store.SetStage(id, new StageRecord(JobStage.Bucket, StageState.Failed, Error: "未设置 S3 分发桶（设置 › 存储）"));
+            if (Store.Get(id) is { } current && current.State != JobState.Completed &&
+                current.Stage(JobStage.Archive).State == StageState.Done && current.Stage(JobStage.Bucket).State != StageState.Done)
+            {
+                Store.SetSourceStorage(id, null);
+                Store.SetStage(id, new StageRecord(JobStage.Bucket, StageState.Done, 100, Total: current.SourceSize));
+            }
             return;
         }
-        var location = Storage.Distribution;
+        if (storages.DefaultStreaming is not { } streaming)
+        {
+            if (report)
+                Store.SetStage(id, new StageRecord(JobStage.Bucket, StageState.Failed, Error: "未设置默认流媒体存储（设置 › 存储）"));
+            return;
+        }
         RunStage(id, JobStage.Bucket, (job, finished) =>
-            new UploadSourceTask(Store, job, BucketFactory(location), ArchivePathOf(job), FindLocal(job), finished));
+            new UploadSourceTask(Store, job, StorageFactory(streaming), streaming.Id, Archives.LocalPath(job.Sha256), FindLocal(job), finished));
     }
 
     /// <summary>
@@ -632,6 +706,12 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// </summary>
     public void Advance(string id)
     {
+        // An object-storage archive doubles as the source: the bucket stage completes with the archive.
+        if (storages.Archive is { IsObject: true } && Store.Get(id) is { State: JobState.Pending or JobState.Archiving or JobState.Queued } before &&
+            before.Stage(JobStage.Archive).State == StageState.Done && before.Stage(JobStage.Bucket).State == StageState.NotStarted &&
+            (before.Stage(JobStage.Confirm).State == StageState.Done || Storage.AutoUploadBucket))
+            StartBucket(id, report: false);
+
         TranscodeJobRecord job;
         // Read and write under one lock, or a stale reading could overwrite a newer state.
         lock (_advanceGate)
@@ -655,10 +735,10 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             DeleteWorkingCopy(job);
     }
 
-    /// <summary>The app's own copy (in the working directory) goes once the NAS and the bucket have the file; the user's own files never.</summary>
+    /// <summary>The app's own copy (in the working directory) goes once the archive and the source storage have the file; the user's own files never.</summary>
     private void DeleteWorkingCopy(TranscodeJobRecord job)
     {
-        if (ArchivePathOf(job) is not { } archived || !File.Exists(archived) || new FileInfo(archived).Length != job.SourceSize)
+        if (Archives.Find(job.Sha256) == null)
             return;
         var work = Storage.EffectiveWorkingDirectory;
         if (FindLocal(job) is { } local && Archive.IsInside(local, work))
@@ -811,7 +891,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         if (bucketUsed)
         {
             Store.ResetStages(id, JobStage.Bucket);
-            _ = DeleteSourceAsync(job.Sha256);
+            _ = DeleteSourceAsync(job.Sha256, job.SourceStorageId);
         }
     }
 
@@ -822,20 +902,24 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             Store.Delete(id);
     }
 
-    /// <summary>Deletes source/&lt;sha256&gt; from the distribution bucket unless another job still needs it. Never throws.</summary>
-    public async Task DeleteSourceAsync(string sha256)
+    /// <summary>Deletes source/&lt;sha256&gt; from the storage that holds it, unless another job still needs it. Never throws.</summary>
+    public async Task DeleteSourceAsync(string sha256, string? storageId)
     {
         try
         {
-            if (Store.FindActive(sha256) != null)
+            if (storageId == null || Store.FindActive(sha256) != null || storages.Get(storageId) is not { } record)
                 return;
-            using var s3 = BucketFactory(settings.Value.Storage.Distribution);
-            await s3.DeleteAsync(S3Storage.SourceKey(sha256), CancellationToken.None);
-            Log.Info("Transcode", $"Deleted source/{sha256[..12]}… from the distribution bucket");
+            using var client = StorageFactory(record);
+            await client.DeleteAsync(StorageKeys.Source(sha256), CancellationToken.None);
+            Log.Info("Transcode", $"Deleted source/{sha256[..12]}… from {record.Name}");
         }
         catch (Exception e)
         {
-            Log.Warning("Transcode", $"Could not delete source/{sha256} from the distribution bucket: {e.Message}");
+            Log.Warning("Transcode", $"Could not delete source/{sha256} from its storage: {e.Message}");
         }
     }
+
+    /// <summary>Compatibility for callers that only know the hash: uses the storage recorded on the file's latest job that has one.</summary>
+    public Task DeleteSourceAsync(string sha256) =>
+        DeleteSourceAsync(sha256, Store.List().LastOrDefault(j => j.Sha256 == sha256 && j.SourceStorageId != null)?.SourceStorageId);
 }

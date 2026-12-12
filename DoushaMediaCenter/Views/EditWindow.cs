@@ -344,7 +344,7 @@ public sealed class EditWindow : ChromeWindow
         try
         {
             // The NAS may be slow: never look for the file on the UI thread.
-            var source = await Task.Run(() => App.Current.Transcode.LocateSource(_job));
+            var source = await Task.Run(() => App.Current.Transcode.LocateOrFetchAsync(_job, null, CancellationToken.None));
             if (_closed)
                 return;
             if (source == null)

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Transcode;
 
@@ -21,15 +22,18 @@ public class DeleteOriginalTests
         var store = new TranscodeStore(db.Database);
         store.Add("job", sha, "片段.ts", original, "p", "{}", JobState.Pending);
 
-        var archiveRoot = Path.Combine(db.Directory, "nas");
-        Directory.CreateDirectory(archiveRoot);
+        var storages = new TestStorages(db);
+        var record = storages.AddLocalArchive();
+        var key = "未分类/uid.ts";
         var job = store.Get("job")!;
         store.SetStage("job", new StageRecord(JobStage.Archive, StageState.Running, 0));
-        var archive = new ArchiveTask(store, job, archiveRoot, original, () => { });
+        var archive = new ArchiveTask(store, new FileStore(db.Database), job, storages.Create(record), record, key, original, () => { });
         await archive.ExecuteAsync(new TaskProgress(archive), CancellationToken.None);
 
-        Assert.Equal(sha, Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(archive.ArchivePath))));
-        return (File.Exists(original), File.Exists(archive.ArchivePath), store.Get("job")!.Stage(JobStage.Archive).State.ToString());
+        var archivePath = Path.Combine(storages.ArchiveRoot, "未分类", "uid.ts");
+        Assert.Equal(sha, Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(archivePath))));
+        Assert.Equal(new FileArchive(record.Id, key), new FileStore(db.Database).GetArchive(sha));
+        return (File.Exists(original), File.Exists(archivePath), store.Get("job")!.Stage(JobStage.Archive).State.ToString());
     }
 
     [Fact]
