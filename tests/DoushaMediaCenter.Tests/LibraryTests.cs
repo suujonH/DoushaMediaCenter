@@ -180,6 +180,31 @@ public sealed class LibraryTests : IDisposable
         Assert.Equal(cover, service.Store.ListImages(work.Root.Id).Single(i => i.Type == ImageType.Primary).Sha256);
     }
 
+    [Fact]
+    public async Task A_video_adopted_into_unsorted_on_completion_gets_its_cover_as_poster_but_other_items_are_left_alone()
+    {
+        var (service, _) = Service();
+        var video = _db.AddVideo();
+        var cover = service.Images.Import(Png(600, 900), imported: false, "cover.png");
+        new FileStore(_db.Database).AddDerivation(video, cover, DerivationKind.Extract);
+        new MediaInfoStore(_db.Database).SetDefaultCover(video, cover);
+        // A library item of the same file whose poster the user removed stays without one.
+        var library = service.Store.CreateLibrary("电影", LibraryCategory.Video);
+        var own = service.Store.CreateItem(ItemRecord.New(library.Id, null, ItemKind.Video, "Own"));
+
+        var store = new TranscodeStore(_db.Database);
+        store.Add("job", video, "Movie.mkv", null, "p", "{}", JobState.Queued);
+        Assert.Equal("job", store.TryClaim("w")?.Id);
+        Assert.True(store.Complete("job", "w", "{}"));  // the file is in no item yet: adopted into 未分类
+        service.Store.SetFile(own.Id, LibraryStore.SourceRole, video);
+
+        await service.AddUnsortedImagesAsync(video);
+
+        var adopted = Assert.Single(Unsorted(service.Store));
+        Assert.Equal(cover, service.Store.ListImages(adopted.Id).Single(i => i.Type == ImageType.Primary).Sha256);
+        Assert.Empty(service.Store.ListImages(own.Id));
+    }
+
     private void Transcoded(string sha)
     {
         _db.Execute("INSERT INTO TranscodeOutput (Id, Sha256, JobId, Prefix, Manifest, CompletedAt) VALUES ($id, $sha, 'j', 'media/x/', '{}', 1)",

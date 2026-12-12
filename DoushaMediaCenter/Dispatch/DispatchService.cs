@@ -28,6 +28,9 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
 
     private string? _lastUnavailable;
 
+    /// <summary>A job's output was recorded; the argument is the source sha256. Raised on the request thread.</summary>
+    public event Action<string>? Completed;
+
     /// <summary>Registers a worker; null if the join secret is wrong.</summary>
     public RegisterResponse? Register(RegisterRequest request)
     {
@@ -127,6 +130,7 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
             return DispatchResult.Conflict;
         Log.Info("Dispatch", $"{worker.Name} completed {job.FileName}");
         _ = storage.DeleteSourceAsync(job);
+        Completed?.Invoke(job.Sha256);
         return DispatchResult.Ok;
     }
 

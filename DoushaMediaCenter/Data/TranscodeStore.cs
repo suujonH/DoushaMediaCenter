@@ -63,7 +63,24 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
     // Claims must not hand one job to two workers.
     private readonly Lock _claimGate = new();
 
+    /// <summary>Any change, progress reports included (lists and panels refresh on this).</summary>
     public event Action? Changed;
+
+    /// <summary>
+    /// Changes other than progress reports. Auto-publish listens to this: a running job reports every few seconds, and
+    /// kicking the debounced publish on each report would postpone it until every worker is idle.
+    /// </summary>
+    public event Action? ContentChanged;
+
+    /// <summary>Pass as a value to <see cref="Execute"/> to mark the write as a progress report (no <see cref="ContentChanged"/>).</summary>
+    private const string ProgressOnly = "$onlyProgress";
+
+    private void Notify(bool progressOnly)
+    {
+        Changed?.Invoke();
+        if (!progressOnly)
+            ContentChanged?.Invoke();
+    }
 
     public static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -178,7 +195,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
                 Upsert(c, id, new StageRecord(JobStage.Process, StageState.NotStarted));
             }
             return n;
-        }) > 0;
+        }, progressOnly: true) > 0;
 
     /// <summary>MediaCenter starts recording the finished output (Process stays Running until <see cref="Complete"/>).</summary>
     public void BeginProcessing(string id, string workerId) =>
@@ -192,7 +209,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             Upsert(c, id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
             Upsert(c, id, new StageRecord(JobStage.Process, StageState.Running, 100, Phase: "Processing"));
             return 1;
-        });
+        }, progressOnly: true);
 
     /// <summary>Marks the job completed and stores its manifest as the file's output (replacing an older one).</summary>
     public bool Complete(string id, string workerId, string manifest)
@@ -251,7 +268,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
         Upsert(connection, id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
         Upsert(connection, id, new StageRecord(JobStage.Process, StageState.Done, 100));
         transaction.Commit();
-        Changed?.Invoke();
+        Notify(progressOnly: false);
         return true;
     }
 
@@ -347,14 +364,18 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
 
     // Helpers
 
-    /// <summary>Runs one statement; raises <see cref="Changed"/> when rows changed, unless a "$quiet" value is passed.</summary>
+    /// <summary>
+    /// Runs one statement; raises <see cref="Changed"/> when rows changed, unless a "$quiet" value is passed
+    /// (<see cref="ProgressOnly"/> raises Changed but not <see cref="ContentChanged"/>).
+    /// </summary>
     private int Execute(string sql, params (string Name, object? Value)[] values)
     {
         using var connection = database.Open();
         var quiet = values.Any(v => v.Name == "$quiet");
-        var count = Run(connection, sql, values.Where(v => v.Name != "$quiet").ToArray());
+        var progressOnly = values.Any(v => v.Name == ProgressOnly);
+        var count = Run(connection, sql, values.Where(v => v.Name != "$quiet" && v.Name != ProgressOnly).ToArray());
         if (count > 0 && !quiet)
-            Changed?.Invoke();
+            Notify(progressOnly);
         return count;
     }
 
@@ -425,7 +446,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
     }
 
     /// <summary>Runs <paramref name="work"/> in a transaction; raises <see cref="Changed"/> if it changed any row. Returns the count.</summary>
-    private int Transact(Func<SqliteConnection, int> work)
+    private int Transact(Func<SqliteConnection, int> work, bool progressOnly = false)
     {
         int count;
         using (var connection = database.Open())
@@ -435,7 +456,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             transaction.Commit();
         }
         if (count > 0)
-            Changed?.Invoke();
+            Notify(progressOnly);
         return count;
     }
 

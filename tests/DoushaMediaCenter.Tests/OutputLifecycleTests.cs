@@ -47,6 +47,23 @@ public sealed class OutputLifecycleTests : IDisposable
     }
 
     [Fact]
+    public void Progress_reports_refresh_lists_but_do_not_count_as_content_changes()
+    {
+        Claim("job");
+        int changed = 0, content = 0;
+        _store.Changed += () => changed++;
+        _store.ContentChanged += () => content++;
+
+        Assert.True(_store.ReportProgress("job", "w", "Transcoding", 40, 1.5));
+        Assert.True(_store.ReportProgress("job", "w", "Uploading", 90, null));
+        _store.BeginProcessing("job", "w");
+        Assert.Equal((3, 0), (changed, content));
+
+        Assert.True(_store.Complete("job", "w", "{}"));
+        Assert.Equal((4, 1), (changed, content));
+    }
+
+    [Fact]
     public void Each_attempt_gets_its_own_prefix_and_the_older_one_is_retired_and_purged_in_an_hour()
     {
         Claim("job");

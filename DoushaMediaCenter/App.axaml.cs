@@ -57,6 +57,7 @@ public partial class App : Application
         Transcode.ArchiveCompleted += _ => Organizer.RequestAll();
         DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch,
             new StorageDispatchStorage(Storages, Transcode, Libraries.Store), purge: Purge);
+        DispatchService.Completed += sha => _ = Task.Run(() => Libraries.AddUnsortedImagesAsync(sha));
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
         PipelineSettingsChanged += () => _ = Task.Run(Transcode.StartPendingWork);
@@ -64,7 +65,8 @@ public partial class App : Application
         Publisher = new CatalogPublisher(Database, Pipeline);
         Sync = new SyncService(Database, Pipeline);
         Publishing = new PublishScheduler(Publisher, Sync, Pipeline);
-        Transcode.Store.Changed += Publishing.Kick;
+        // Not Changed: progress reports would keep restarting the debounce while any job runs.
+        Transcode.Store.ContentChanged += Publishing.Kick;
         Libraries.Store.Changed += Publishing.Kick;
         Edit = new EditService(Pipeline);
         Mcp = new McpHost(this);

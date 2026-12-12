@@ -116,7 +116,8 @@ public sealed partial class TranscodeStore
     public bool UpdateStageProgress(string id, JobStage stage, double? progress, double? speed, long? total) =>
         Execute("UPDATE JobStage SET Progress = $progress, Speed = $speed, Total = coalesce($total, Total), UpdatedAt = $now " +
                 "WHERE JobId = $id AND Stage = $stage AND State = 'Running'",
-            ("$progress", progress), ("$speed", speed), ("$total", total), ("$now", Now()), ("$id", id), ("$stage", stage.ToString())) > 0;
+            ("$progress", progress), ("$speed", speed), ("$total", total), ("$now", Now()), ("$id", id), ("$stage", stage.ToString()),
+            (ProgressOnly, 1)) > 0;
 
     /// <summary>Moves a stage from one state to another (progress and speed cleared unless it becomes Done/Failed/Paused); false if it was not in <paramref name="from"/>.</summary>
     public bool EndStage(string id, JobStage stage, StageState from, StageState to, string? error = null, long? total = null) =>

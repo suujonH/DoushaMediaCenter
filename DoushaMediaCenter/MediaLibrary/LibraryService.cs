@@ -246,6 +246,22 @@ public sealed class LibraryService
         }
     }
 
+    /// <summary>
+    /// After a transcode completes: the 未分类 video made for the file (TranscodeStore.Complete adopts files that are in no
+    /// item) gets its default poster like any video added to a library. Best effort; never throws.
+    /// </summary>
+    public async Task AddUnsortedImagesAsync(string sha256)
+    {
+        try
+        {
+            await AddFrameImagesAsync(Store.FindByFile(sha256).Where(i => i.LibraryId == LibraryStore.UnsortedId));
+        }
+        catch (Exception e)
+        {
+            Log.Warning("Library", $"No default image for {sha256[..Math.Min(12, sha256.Length)]}: {e.Message}");
+        }
+    }
+
     /// <summary>Finds a readable local copy of a recorded file; replaceable so callers (tests) can supply paths.</summary>
     public Func<string, string?> LocateLocal { get; set; } = Library.LocalPaths.Find;
 
