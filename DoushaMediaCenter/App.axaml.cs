@@ -74,6 +74,11 @@ public partial class App : Application
         Sync.ConfigSource = () => SyncConfigBuilder.Build(Storages.List(), Workers.ListTokenHashes());
         Sync.Images = new ImagePublisher(Database, Storages, r => Transcode.StorageFactory(r), new MediaLibrary.ImageImporter(Database, new HttpClient()).Read);
         Sync.JobReports = DispatchService.ApplyReports;
+        Sync.RemoteApplied = () =>
+        {
+            Libraries.Store.NotifyExternalChange(); // library panel refresh + archive organizer
+            Transcode.Store.NotifyExternalChange();
+        };
         Storages.Changed += Deployer.RequestSecretSync;
         Storages.Changed += Sync.Kick;
         Workers.Changed += Sync.Kick;

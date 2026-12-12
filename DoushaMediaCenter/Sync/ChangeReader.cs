@@ -69,30 +69,49 @@ public sealed class ChangeReader(ResourceDatabase database)
         command.ExecuteNonQuery();
     }
 
-    /// <summary>All synced rows, table by table, in pages. Uses one read transaction so the pages are consistent.</summary>
+    /// <summary>
+    /// All synced rows, table by table, in pages. Each page is read completely on its own short-lived connection (keyset
+    /// paging on the primary key) before it is yielded, so no database lock is held while the caller sends it over the
+    /// network. Pages are therefore not one consistent view; callers capture <see cref="LastSeq"/> first and push the
+    /// ChangeLog from there, which covers whatever changed meanwhile.
+    /// </summary>
     public IEnumerable<(string Table, List<JsonObject> Rows)> Snapshot(int pageSize = 500)
     {
-        using var connection = database.Open();
-        using var transaction = connection.BeginTransaction();
         foreach (var (table, (key, columns)) in SyncSchema.Tables)
         {
-            using var command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = $"SELECT {Columns(columns)} FROM \"{table}\" ORDER BY {Columns(key)}";
-            using var reader = command.ExecuteReader();
-            var page = new List<JsonObject>(pageSize);
-            while (reader.Read())
+            JsonObject? lastRow = null;
+            while (true)
             {
-                page.Add(ToObject(reader, columns));
+                var page = ReadPage(table, key, columns, lastRow, pageSize);
+                if (page.Count == 0)
+                    break;
+                lastRow = page[^1];
+                yield return (table, page);
                 if (page.Count < pageSize)
-                    continue;
-                yield return (table, page);
-                page = new List<JsonObject>(pageSize);
+                    break;
             }
-
-            if (page.Count > 0)
-                yield return (table, page);
         }
+    }
+
+    private List<JsonObject> ReadPage(string table, string[] key, string[] columns, JsonObject? after, int pageSize)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        var where = "";
+        if (after is not null)
+        {
+            where = $" WHERE ({Columns(key)}) > ({string.Join(", ", key.Select((_, i) => "$k" + i))})";
+            for (var i = 0; i < key.Length; i++)
+                command.Parameters.AddWithValue("$k" + i, ToParameter(after[key[i]]));
+        }
+
+        command.CommandText = $"SELECT {Columns(columns)} FROM \"{table}\"{where} ORDER BY {Columns(key)} LIMIT $limit";
+        command.Parameters.AddWithValue("$limit", pageSize);
+        var page = new List<JsonObject>(pageSize);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            page.Add(ToObject(reader, columns));
+        return page;
     }
 
     /// <summary>

@@ -80,6 +80,9 @@ public sealed class LibraryStore(ResourceDatabase database)
 
     public event Action? Changed;
 
+    /// <summary>Raises <see cref="Changed"/> for rows written behind the store's back (remote sync apply).</summary>
+    public void NotifyExternalChange() => Changed?.Invoke();
+
     // Libraries
 
     public IReadOnlyList<LibraryRecord> ListLibraries()
@@ -168,7 +171,10 @@ public sealed class LibraryStore(ResourceDatabase database)
         return stored;
     }
 
-    /// <summary>Inserts several items (parents before children) and their source files in one transaction.</summary>
+    /// <summary>
+    /// Inserts several items (parents before children) and their source files in one transaction. A file adopted into
+    /// a real library leaves 未分类: its 未分类 items are removed in the same transaction.
+    /// </summary>
     public IReadOnlyList<ItemRecord> CreateItems(IReadOnlyList<(ItemRecord Item, string? SourceSha256)> items)
     {
         using var connection = database.Open();
@@ -178,7 +184,12 @@ public sealed class LibraryStore(ResourceDatabase database)
         {
             var row = Insert(connection, item);
             if (source != null)
+            {
+                if (item.LibraryId != UnsortedId)
+                    Run(connection, "DELETE FROM Item WHERE LibraryId = $unsorted AND Id IN (SELECT ItemId FROM ItemFile WHERE Sha256 = $sha)",
+                        ("$unsorted", UnsortedId), ("$sha", source));
                 SetFile(connection, row.Id, SourceRole, source);
+            }
             stored.Add(row);
         }
         transaction.Commit();

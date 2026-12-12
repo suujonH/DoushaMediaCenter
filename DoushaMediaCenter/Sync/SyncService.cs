@@ -25,6 +25,7 @@ public sealed class SyncService : IDisposable
     string? _leaseToken;
     string _status = "未设置";
     string? _configHash;
+    string? _lastProblem;
 
     public SyncService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, Func<HttpClient>? http = null)
     {
@@ -56,6 +57,9 @@ public sealed class SyncService : IDisposable
 
     /// <summary>Receives transcode reports relayed by the backend while this MediaCenter was unreachable.</summary>
     public Action<IReadOnlyList<JobReport>>? JobReports { get; set; }
+
+    /// <summary>Raised after remote changes were written to resource.db (so panels refresh and the organizer runs).</summary>
+    public Action? RemoteApplied { get; set; }
 
     /// <summary>Runs once now, then every 60 seconds (this also renews the lease).</summary>
     public void Start()
@@ -128,6 +132,7 @@ public sealed class SyncService : IDisposable
                 {
                     await SyncPassAsync(client, publish.CenterId, remoteId, ct);
                     Status = $"已同步 {DateTime.Now:HH:mm}";
+                    _lastProblem = null;
                     return true;
                 }
                 catch (SyncGapException) when (attempt < MaxAligns - 1)
@@ -142,12 +147,14 @@ public sealed class SyncService : IDisposable
         {
             _leaseToken = null;
             Status = $"另一个 MediaCenter 正在连接（{e.Holder}）";
+            LogProblem(Status);
             SaveError(Status);
             return false;
         }
         catch (SyncVersionException e)
         {
             Status = $"后端数据结构版本 {e.Remote} 与本机 {SyncSchema.Version} 不一致，请更新后端";
+            LogProblem(Status);
             SaveError(Status);
             return false;
         }
@@ -155,9 +162,19 @@ public sealed class SyncService : IDisposable
         {
             // Network errors and malformed 409/412 bodies alike: stay offline, keep the changes in ChangeLog.
             Status = $"离线：{e.Message}";
+            LogProblem(Status);
             SaveError(e.Message);
             return false;
         }
+    }
+
+    /// <summary>Logs a problem once per change of message (the 60 s timer would otherwise repeat it). Never includes the token.</summary>
+    void LogProblem(string message)
+    {
+        if (_lastProblem == message)
+            return;
+        _lastProblem = message;
+        Log.Warning("Sync", message);
     }
 
     async Task SyncPassAsync(SyncClient client, string centerId, string remoteId, CancellationToken ct)
@@ -170,7 +187,8 @@ public sealed class SyncService : IDisposable
             throw new SyncVersionException(lease.SchemaVersion);
 
         // Align: decide whether the remote still matches what we believe we pushed.
-        var otherRemote = state.RemoteId is not null && state.RemoteId != remoteId;
+        // A remote we have never talked to (RemoteId null included) needs every row, not only the ChangeLog.
+        var otherRemote = state.RemoteId != remoteId;
         if (lease.AppliedSeq < state.PushedSeq || lease.SchemaVersion != SyncSchema.Version || otherRemote)
         {
             var upTo = _reader.LastSeq(); // changes after this are pushed normally afterwards
@@ -213,7 +231,18 @@ public sealed class SyncService : IDisposable
             var reports = remote.Changes.Select(JobReport.From).OfType<JobReport>().ToList();
             if (reports.Count > 0)
                 JobReports?.Invoke(reports);
-            _reader.ApplyRemote(remote.Changes, state.PushedSeq);
+            if (_reader.ApplyRemote(remote.Changes, state.PushedSeq) > 0)
+            {
+                try
+                {
+                    RemoteApplied?.Invoke();
+                }
+                catch (Exception e)
+                {
+                    Log.Warning("Sync", e.Message);
+                }
+            }
+
             await client.AckAsync(new AckRequest(token, remote.LastSeq), ct);
             state = state with { PulledSeq = Math.Max(state.PulledSeq, remote.LastSeq) };
             WriteState(state);

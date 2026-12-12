@@ -243,6 +243,7 @@ public sealed class SyncServiceTests : IDisposable
     [Fact]
     public async Task First_run_pushes_pending_changes_updates_SyncState_and_prunes()
     {
+        _h.SetState("https://sync.test", pushed: 0); // not first contact
         _h.AddFiles(3);
         var last = _h.Reader.LastSeq();
 
@@ -316,6 +317,7 @@ public sealed class SyncServiceTests : IDisposable
     [Fact]
     public async Task Large_backlogs_are_pushed_in_batches_of_2000_rows()
     {
+        _h.SetState("https://sync.test", pushed: 0); // not first contact
         _h.AddFiles(2500);
         var last = _h.Reader.LastSeq();
 
@@ -383,15 +385,17 @@ public sealed class SyncServiceTests : IDisposable
     {
         _h.AddFiles(2);
         await _h.Sync.RunOnceAsync(CancellationToken.None);
+        var snapshots = _h.Backend.To("snapshot").Count; // first contact
 
         await _h.Sync.RunOnceAsync(CancellationToken.None);
 
-        Assert.Empty(_h.Backend.To("snapshot"));
+        Assert.Equal(snapshots, _h.Backend.To("snapshot").Count);
     }
 
     [Fact]
     public async Task Remote_ahead_of_us_moves_PushedSeq_forward_without_snapshot()
     {
+        _h.SetState("https://sync.test", pushed: 0); // not first contact
         _h.Backend.AppliedSeq = 100;
 
         Assert.True(await _h.Sync.RunOnceAsync(CancellationToken.None));
@@ -403,6 +407,7 @@ public sealed class SyncServiceTests : IDisposable
     [Fact]
     public async Task Gap_412_realigns_by_leasing_again_and_retrying()
     {
+        _h.SetState("https://sync.test", pushed: 0); // not first contact
         _h.AddFiles(2);
         var last = _h.Reader.LastSeq();
         _h.Backend.Push412Remaining = 1;
@@ -419,6 +424,7 @@ public sealed class SyncServiceTests : IDisposable
     [Fact]
     public async Task Endless_412_ends_offline_instead_of_looping()
     {
+        _h.SetState("https://sync.test", pushed: 0); // not first contact
         _h.AddFiles(1);
         _h.Backend.Push412Remaining = int.MaxValue;
 
@@ -526,6 +532,100 @@ public sealed class SyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task First_contact_snapshots_and_includes_the_seed_library_row()
+    {
+        _h.AddFiles(2);
+
+        Assert.True(await _h.Sync.RunOnceAsync(CancellationToken.None));
+
+        var parts = _h.Backend.To("snapshot");
+        Assert.NotEmpty(parts);
+        var libraries = parts.SelectMany(p => p.Body!["tables"]!.AsObject()).Where(t => t.Key == "Library")
+            .SelectMany(t => t.Value!.AsArray()).ToList();
+        Assert.Contains(libraries, l => l!["Id"]!.GetValue<string>() == "00000000-0000-4000-8000-000000000001");
+        Assert.Empty(_h.Backend.To("push"));
+        Assert.Equal("https://sync.test", _h.State().RemoteId);
+    }
+
+    [Fact]
+    public async Task Sync_status_reaches_the_PublishScheduler_without_a_publish()
+    {
+        using var scheduler = new DoushaMediaCenter.Catalog.PublishScheduler(
+            new DoushaMediaCenter.Catalog.CatalogPublisher(_h.Db.Database, _h.Settings), _h.Sync, _h.Settings);
+        var raised = 0;
+        scheduler.StatusChanged += () => raised++;
+        _h.Backend.Fail = new HttpRequestException("boom");
+
+        await _h.Sync.RunOnceAsync(CancellationToken.None); // as the 60 s timer does
+
+        Assert.Equal("离线：boom", scheduler.Status);
+        Assert.True(raised >= 1);
+
+        _h.Backend.Fail = null;
+        await _h.Sync.RunOnceAsync(CancellationToken.None);
+        Assert.StartsWith("已同步 ", scheduler.Status);
+    }
+
+    [Fact]
+    public async Task A_write_during_a_slow_snapshot_part_succeeds()
+    {
+        _h.AddFiles(3);
+        var release = new TaskCompletionSource();
+        _h.Backend.Gate = () => _h.Backend.To("snapshot").Count > 0 ? release.Task : Task.CompletedTask;
+
+        var run = _h.Sync.RunOnceAsync(CancellationToken.None);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (_h.Backend.To("snapshot").Count == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(20);
+        Assert.NotEmpty(_h.Backend.To("snapshot"));
+
+        var write = Task.Run(() => _h.AddFiles(1, "during"));
+        Assert.True(await Task.WhenAny(write, Task.Delay(5000)) == write, "write blocked during snapshot upload");
+        await write;
+
+        release.SetResult();
+        Assert.True(await run);
+        // The write happened after upTo was captured, so the normal push carries it.
+        Assert.Contains(_h.Backend.To("push"), c => c.RawBody.Contains("during"));
+    }
+
+    [Fact]
+    public async Task Offline_is_logged_once_per_state_change_without_the_token()
+    {
+        using var capture = new TraceCapture();
+        _h.Backend.Fail = new HttpRequestException("boom");
+
+        await _h.Sync.RunOnceAsync(CancellationToken.None);
+        await _h.Sync.RunOnceAsync(CancellationToken.None);
+        await _h.Sync.RunOnceAsync(CancellationToken.None);
+
+        var lines = capture.Text.Split('\n').Where(l => l.Contains("离线：boom")).ToList();
+        Assert.Single(lines);
+        Assert.DoesNotContain(SyncHarness.Token, capture.Text);
+
+        // Recovery resets the memory: the next outage is logged again.
+        _h.Backend.Fail = null;
+        await _h.Sync.RunOnceAsync(CancellationToken.None);
+        _h.Backend.Fail = new HttpRequestException("boom");
+        await _h.Sync.RunOnceAsync(CancellationToken.None);
+        Assert.Equal(2, capture.Text.Split('\n').Count(l => l.Contains("离线：boom")));
+    }
+
+    [Fact]
+    public async Task Applying_remote_changes_raises_RemoteApplied()
+    {
+        var handler = new RemoteChangesHandler(_h.Backend);
+        var service = new SyncService(_h.Db.Database, _h.Settings, () => new HttpClient(handler, disposeHandler: false));
+        var raised = 0;
+        service.RemoteApplied = () => raised++;
+
+        Assert.True(await service.RunOnceAsync(CancellationToken.None));
+        service.Dispose();
+
+        Assert.Equal(1, raised);
+    }
+
+    [Fact]
     public async Task Remote_changes_are_pulled_applied_and_acknowledged()
     {
         var handler = new RemoteChangesHandler(_h.Backend);
@@ -599,6 +699,7 @@ public sealed class SyncServiceTests : IDisposable
     [Fact]
     public async Task Image_hooks_run_before_push_and_before_snapshot_parts()
     {
+        _h.SetState("https://sync.test", pushed: 0); // not first contact
         var events = new List<string>();
         var images = new RecordingImages(events);
         _h.Sync.Images = images;

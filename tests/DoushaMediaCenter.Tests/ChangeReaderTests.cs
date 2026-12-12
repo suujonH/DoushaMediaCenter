@@ -205,6 +205,48 @@ public sealed class ChangeReaderTests : IDisposable
     }
 
     [Fact]
+    public void Snapshot_holds_no_lock_between_pages()
+    {
+        for (var i = 0; i < 5; i++)
+            AddFile("f" + i);
+
+        var seen = 0;
+        foreach (var page in _reader.Snapshot(pageSize: 2))
+        {
+            if (page.Table != "File")
+                continue;
+            seen += page.Rows.Count;
+            if (seen == 2)
+            {
+                // A writer on another connection must not be blocked while the caller sits on a page (journal mode delete).
+                var write = Task.Run(() => AddFile("late"));
+                Assert.True(write.Wait(TimeSpan.FromSeconds(5)), "write blocked by snapshot");
+            }
+        }
+
+        Assert.Equal(1, Count("SELECT count(*) FROM File WHERE Sha256 = 'late'"));
+        Assert.True(seen >= 5);
+    }
+
+    [Fact]
+    public void Snapshot_pages_composite_keys_without_gaps_or_duplicates()
+    {
+        _db.Execute("INSERT INTO Item (Id, LibraryId, Kind, Name, DateCreated, DateModified) " +
+                    $"VALUES ('i1', '{UnsortedLibrary}', 'Video', 'N', 1, 2)");
+        string[] roles = ["a", "b", "c", "d", "e"];
+        foreach (var role in roles)
+        {
+            AddFile("s-" + role);
+            _db.Execute("INSERT INTO ItemFile (ItemId, Role, Sha256) VALUES ('i1', $r, $s)", ("$r", role), ("$s", "s-" + role));
+        }
+
+        var rows = _reader.Snapshot(pageSize: 2).Where(p => p.Table == "ItemFile").SelectMany(p => p.Rows)
+            .Select(r => r["Role"]!.GetValue<string>()).ToList();
+
+        Assert.Equal(roles, rows);
+    }
+
+    [Fact]
     public void ApplyRemote_upserts_and_leaves_no_ChangeLog_echo()
     {
         AddFile("local"); // pending local change must survive

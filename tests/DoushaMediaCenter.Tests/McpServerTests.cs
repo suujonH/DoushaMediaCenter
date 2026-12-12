@@ -50,6 +50,7 @@ public sealed class McpServerTests : IAsyncLifetime
                 StorageFactory = _storages.Create,
             },
             Files = files,
+            Libraries = new MediaLibrary.LibraryService(_db.Database, pipeline),
             Workers = new WorkerStore(_db.App),
             Tasks = tasks,
             AppSettings = new AppSettings(),
@@ -103,13 +104,55 @@ public sealed class McpServerTests : IAsyncLifetime
         [
             "list_files", "get_file", "find_orphans", "add_files", "list_tasks", "get_task", "list_presets", "plan_transcode",
             "queue_transcode", "list_jobs", "get_job", "retry_job", "cancel_job", "list_workers", "export_catalog",
-            "publish_catalog", "get_settings",
+            "publish_catalog", "get_settings", "create_library", "create_library_item", "move_item", "set_item_order",
         ];
         Assert.All(expected, name => Assert.Contains(name, tools));
 
         var resources = (await _client.ListResourcesAsync()).Select(r => r.Uri).ToList();
         Assert.Contains(McpResources.ArchitectureUri, resources);
         Assert.Contains(McpResources.SchemaUri, resources);
+    }
+
+    [Fact]
+    public async Task Library_flow_is_drivable_end_to_end_without_leaving_copies_in_unsorted()
+    {
+        var store = _backend.Libraries!.Store;
+        // The transcode flow adopts a recorded file into 未分类 first.
+        store.CreateItems([(ItemRecord.New(LibraryStore.UnsortedId, null, ItemKind.Video, "散片") with { SortOrder = -1 }, _video)]);
+
+        // No libraryId: must not land in 未分类, a 电影 library is created instead.
+        var added = await CallJsonAsync("add_to_library", new() { ["sha256"] = new[] { _video }, ["title"] = "第一集" });
+        Assert.NotEqual(LibraryStore.UnsortedId, added.GetProperty("libraryId").GetString());
+        Assert.Empty(store.ListItems(LibraryStore.UnsortedId));
+
+        var library = await CallJsonAsync("create_library", new() { ["name"] = "剧集", ["category"] = "Video" });
+        var libraryId = library.GetProperty("id").GetString()!;
+        var series = await CallJsonAsync("create_library_item", new() { ["libraryId"] = libraryId, ["kind"] = "Collection", ["name"] = "某剧" });
+        var season = await CallJsonAsync("create_library_item", new()
+        {
+            ["libraryId"] = libraryId, ["kind"] = "Session", ["name"] = "第 1 季", ["number"] = 1,
+            ["parentId"] = series.GetProperty("itemId").GetString(),
+        });
+        Assert.Equal(1, season.GetProperty("number").GetInt32());
+
+        var episodeId = added.GetProperty("itemId").GetString()!;
+        await CallJsonAsync("move_item", new() { ["itemId"] = episodeId, ["libraryId"] = libraryId, ["parentId"] = season.GetProperty("itemId").GetString() });
+        var order = await CallJsonAsync("set_item_order", new() { ["itemId"] = episodeId, ["sortOrder"] = 3 });
+        Assert.Equal(3, order.GetProperty("sortOrder").GetInt32());
+
+        var moved = store.GetItem(episodeId)!;
+        Assert.Equal(libraryId, moved.LibraryId);
+        Assert.Equal(season.GetProperty("itemId").GetString(), moved.ParentId);
+        Assert.Single(store.ListItems(libraryId).Where(i => i.Kind == ItemKind.Video));
+    }
+
+    [Fact]
+    public async Task Library_tools_reject_bad_input()
+    {
+        Assert.True((await CallAsync("create_library", new() { ["name"] = "x", ["category"] = "Nope" })).IsError);
+        Assert.True((await CallAsync("create_library_item", new() { ["libraryId"] = LibraryStore.UnsortedId, ["kind"] = "Collection", ["name"] = "x" })).IsError);
+        Assert.True((await CallAsync("move_item", new() { ["itemId"] = "missing", ["libraryId"] = LibraryStore.UnsortedId })).IsError);
+        Assert.True((await CallAsync("set_item_order", new() { ["itemId"] = "missing", ["sortOrder"] = 1 })).IsError);
     }
 
     [Fact]

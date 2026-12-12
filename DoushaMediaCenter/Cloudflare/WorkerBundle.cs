@@ -43,16 +43,21 @@ public sealed class WorkerBundle(HttpClient http, Func<CloudflareSettings> setti
     /// <summary>Latest tag of the backend repo; any failure yields null.</summary>
     public async Task<string?> LatestVersionAsync(CancellationToken ct)
     {
+        JsonDocument doc;
         try
         {
-            using var doc = await GetReleaseAsync(settings().BackendRepo, ct);
-            return doc.RootElement.TryGetProperty("tag_name", out var tag) ? tag.GetString() : null;
+            doc = await GetReleaseAsync(settings().BackendRepo, ct);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
             return null;
         }
+        using (doc)
+            return TagOf(doc);
     }
+
+    private static string? TagOf(JsonDocument doc) =>
+        doc.RootElement.TryGetProperty("tag_name", out var tag) && tag.ValueKind == JsonValueKind.String ? tag.GetString() : null;
 
     private async Task<JsonDocument> GetReleaseAsync(string repo, CancellationToken ct)
     {

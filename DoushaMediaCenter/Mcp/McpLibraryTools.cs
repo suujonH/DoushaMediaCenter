@@ -104,7 +104,8 @@ public sealed class McpLibraryTools(McpBackend backend)
         }
 
         var library = string.IsNullOrWhiteSpace(libraryId)
-            ? libraries.Store.ListLibraries().FirstOrDefault(l => l.Category == LibraryCategory.Video) ?? libraries.Store.CreateLibrary("电影", LibraryCategory.Video)
+            ? libraries.Store.ListLibraries().FirstOrDefault(l => l.Category == LibraryCategory.Video && l.Id != LibraryStore.UnsortedId)
+              ?? libraries.Store.CreateLibrary("电影", LibraryCategory.Video)
             : libraries.Store.GetLibrary(libraryId) ?? throw new McpException($"找不到库 / library not found: {libraryId}");
         var result = await libraries.AddWorkAsync(library.Id, null, metadata, files, cancellationToken: cancellationToken);
         return McpJson.Serialize(new
@@ -112,6 +113,97 @@ public sealed class McpLibraryTools(McpBackend backend)
             libraryId = library.Id, library = library.Name, itemId = result.Root.Id, result.Root.Name,
             created = result.Created.Count, result.Warnings,
         });
+    }
+
+    [McpServerTool(Name = "create_library")]
+    [Description("新建媒体库。Create a media library. category: Video, Music, Photo or Mixed.")]
+    public string CreateLibrary([Description("名称 / name")] string name, [Description("类别 / category")] string category = "Video")
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new McpException("名称不能为空 / name is empty");
+        if (!Enum.TryParse<LibraryCategory>(category, true, out var parsed))
+            throw new McpException($"未知类别 / unknown category: {category}");
+        var library = Libraries.Store.CreateLibrary(name, parsed);
+        return McpJson.Serialize(new { library.Id, library.Name, category = library.Category.ToString() });
+    }
+
+    [McpServerTool(Name = "create_library_item")]
+    [Description("新建合集（剧集）或分组（季）。Create an empty Collection (series) or Session (season), e.g. a season under a series. " +
+                 "number (season number) also sets the order. Then move_item videos into it and set their episode order with set_item_order.")]
+    public string CreateLibraryItem(
+        [Description("库 id / library id")] string libraryId,
+        [Description("Collection 或 Session / kind")] string kind,
+        [Description("名称 / name")] string name,
+        [Description("父条目 id（季放在剧集下）/ parent item id")] string? parentId = null,
+        [Description("季号 / season number")] int? number = null)
+    {
+        var store = Libraries.Store;
+        if (libraryId == LibraryStore.UnsortedId || store.GetLibrary(libraryId) == null)
+            throw new McpException($"找不到库或不可用 / library not found or not allowed: {libraryId}");
+        if (!Enum.TryParse<ItemKind>(kind, true, out var parsed) || parsed is not (ItemKind.Collection or ItemKind.Session))
+            throw new McpException($"kind 须为 Collection 或 Session / kind must be Collection or Session: {kind}");
+        if (string.IsNullOrWhiteSpace(name))
+            throw new McpException("名称不能为空 / name is empty");
+        if (parentId != null)
+        {
+            var parent = store.GetItem(parentId) ?? throw new McpException($"找不到父条目 / parent not found: {parentId}");
+            if (parent.LibraryId != libraryId)
+                throw new McpException("父条目不在该库 / parent is in another library");
+        }
+        var item = store.CreateItem(ItemRecord.New(libraryId, parentId, parsed, name.Trim()) with { SortOrder = number ?? -1, Number = number });
+        return McpJson.Serialize(new { itemId = item.Id, kind = item.Kind.ToString(), item.Name, item.SortOrder, item.Number });
+    }
+
+    [McpServerTool(Name = "move_item")]
+    [Description("移动条目到另一个库或父条目下（后代随之移动）。Move an item (with its descendants) to a library, optionally under a parent item " +
+                 "(e.g. a video into a season), at index among its new siblings (default: last).")]
+    public string MoveItem(
+        [Description("条目 id / item id")] string itemId,
+        [Description("目标库 id / target library id")] string libraryId,
+        [Description("目标父条目 id；为空放在库顶层 / parent item id; empty = top level")] string? parentId = null,
+        [Description("位置 / index among siblings")] int index = int.MaxValue)
+    {
+        var store = Libraries.Store;
+        if (store.GetItem(itemId) == null)
+            throw new McpException($"找不到条目 / item not found: {itemId}");
+        if (store.GetLibrary(libraryId) == null)
+            throw new McpException($"找不到库 / library not found: {libraryId}");
+        if (parentId != null)
+        {
+            var parent = store.GetItem(parentId) ?? throw new McpException($"找不到父条目 / parent not found: {parentId}");
+            if (parent.LibraryId != libraryId)
+                throw new McpException("父条目不在目标库 / parent is not in the target library");
+        }
+        try
+        {
+            store.MoveItem(itemId, libraryId, parentId, index);
+        }
+        catch (InvalidOperationException e)
+        {
+            throw new McpException(e.Message);
+        }
+        var moved = store.GetItem(itemId)!;
+        return McpJson.Serialize(new { itemId, moved.LibraryId, moved.ParentId, moved.SortOrder });
+    }
+
+    [McpServerTool(Name = "set_item_order")]
+    [Description("设置条目的排序（集号/季内顺序）与季号。Set an item's sort order (episode number within its season) and/or number (season number).")]
+    public string SetItemOrder(
+        [Description("条目 id / item id")] string itemId,
+        [Description("排序值，如集号 / sort order, e.g. episode number")] int? sortOrder = null,
+        [Description("编号，如季号 / number, e.g. season number")] int? number = null)
+    {
+        var store = Libraries.Store;
+        if (store.GetItem(itemId) == null)
+            throw new McpException($"找不到条目 / item not found: {itemId}");
+        if (sortOrder == null && number == null)
+            throw new McpException("需要 sortOrder 或 number / pass sortOrder or number");
+        if (sortOrder is { } order)
+            store.SetSortOrder(itemId, order);
+        if (number is { } n)
+            store.SetNumber(itemId, n);
+        var item = store.GetItem(itemId)!;
+        return McpJson.Serialize(new { itemId, item.SortOrder, item.Number });
     }
 
     [McpServerTool(Name = "delete_library_item", Destructive = true)]

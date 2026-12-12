@@ -82,6 +82,9 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             ContentChanged?.Invoke();
     }
 
+    /// <summary>Raises <see cref="Changed"/> (panels refresh) for rows written behind the store's back (remote sync apply).</summary>
+    public void NotifyExternalChange() => Notify(progressOnly: true);
+
     public static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     public void Add(string id, string sha256, string fileName, string? sourcePath, string preset, string plan, JobState state)
