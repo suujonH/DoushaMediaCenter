@@ -39,6 +39,14 @@ public sealed class PurgeStore(ResourceDatabase database)
         Run(connection, "DELETE FROM PendingPurge WHERE Id = $id", ("$id", id));
     }
 
+    /// <summary>Drops the queued cleanup of a partial output prefix (its result turned out to be good). False if there was none.</summary>
+    public bool CancelPartial(string storageId, string prefix)
+    {
+        using var connection = database.Open();
+        return Run(connection, "DELETE FROM PendingPurge WHERE StorageId = $s AND Target = $t AND IsPrefix = 1 AND Reason = 'partial'",
+            ("$s", storageId), ("$t", prefix)) > 0;
+    }
+
     /// <summary>Counts the attempt and backs off: 2^attempts minutes, at most 60.</summary>
     public void Failed(long id, string error)
     {

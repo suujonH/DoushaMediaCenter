@@ -14,6 +14,7 @@ public sealed class FakeStorageClient : IStorageClient
 
     public List<string> Calls { get; } = [];
     public HashSet<string> ThrowOn { get; } = [];
+    public Dictionary<string, string> ContentTypes { get; } = [];
 
     /// <summary>While set, <see cref="PutFileAsync"/> waits for it (and honours cancellation).</summary>
     public volatile TaskCompletionSource? Gate;
@@ -114,6 +115,17 @@ public sealed class FakeStorageClient : IStorageClient
         return Task.CompletedTask;
     }
 
+    public Task PutBytesAsync(string key, byte[] data, string contentType, string? cacheControl, CancellationToken ct)
+    {
+        Record(nameof(PutBytesAsync), key);
+        lock (_gate)
+        {
+            _objects[key] = data;
+            ContentTypes[key] = contentType;
+        }
+        return Task.CompletedTask;
+    }
+
     public Task DeleteAsync(string key, CancellationToken ct)
     {
         Record(nameof(DeleteAsync), key);
@@ -202,6 +214,8 @@ public sealed class TestStorages
         public Task GetFileAsync(string key, string path, Action<long, long> progress, CancellationToken ct) =>
             inner.GetFileAsync(key, path, progress, ct);
         public Task MoveAsync(string fromKey, string toKey, CancellationToken ct) => inner.MoveAsync(fromKey, toKey, ct);
+        public Task PutBytesAsync(string key, byte[] data, string contentType, string? cacheControl, CancellationToken ct) =>
+            inner.PutBytesAsync(key, data, contentType, cacheControl, ct);
         public Task DeleteAsync(string key, CancellationToken ct) => inner.DeleteAsync(key, ct);
         public Task DeletePrefixAsync(string prefix, CancellationToken ct) => inner.DeletePrefixAsync(prefix, ct);
         public Task<bool> IsEmptyAsync(CancellationToken ct) => inner.IsEmptyAsync(ct);

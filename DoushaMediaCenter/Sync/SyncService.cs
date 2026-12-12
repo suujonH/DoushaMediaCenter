@@ -24,6 +24,7 @@ public sealed class SyncService : IDisposable
     CancellationTokenSource? _kick;
     string? _leaseToken;
     string _status = "未设置";
+    string? _configHash;
 
     public SyncService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, Func<HttpClient>? http = null)
     {
@@ -46,6 +47,15 @@ public sealed class SyncService : IDisposable
     }
 
     public event Action? StatusChanged;
+
+    /// <summary>Supplies the public storage/worker configuration pushed to the backend (PUT /config) when it changes.</summary>
+    public Func<SyncConfig>? ConfigSource { get; set; }
+
+    /// <summary>Uploads pictures referenced by rows before they are sent.</summary>
+    public ISyncImages? Images { get; set; }
+
+    /// <summary>Receives transcode reports relayed by the backend while this MediaCenter was unreachable.</summary>
+    public Action<IReadOnlyList<JobReport>>? JobReports { get; set; }
 
     /// <summary>Runs once now, then every 60 seconds (this also renews the lease).</summary>
     public void Start()
@@ -135,6 +145,12 @@ public sealed class SyncService : IDisposable
             SaveError(Status);
             return false;
         }
+        catch (SyncVersionException e)
+        {
+            Status = $"后端数据结构版本 {e.Remote} 与本机 {SyncSchema.Version} 不一致，请更新后端";
+            SaveError(Status);
+            return false;
+        }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
             // Network errors and malformed 409/412 bodies alike: stay offline, keep the changes in ChangeLog.
@@ -150,6 +166,8 @@ public sealed class SyncService : IDisposable
         var lease = await client.LeaseAsync(new LeaseRequest(centerId, _leaseToken), ct);
         _leaseToken = lease.Token;
         var token = lease.Token;
+        if (lease.SchemaVersion != 0 && lease.SchemaVersion != SyncSchema.Version)
+            throw new SyncVersionException(lease.SchemaVersion);
 
         // Align: decide whether the remote still matches what we believe we pushed.
         var otherRemote = state.RemoteId is not null && state.RemoteId != remoteId;
@@ -157,7 +175,8 @@ public sealed class SyncService : IDisposable
         {
             var upTo = _reader.LastSeq(); // changes after this are pushed normally afterwards
             await PushSnapshotAsync(client, token, upTo, ct);
-            state = state with { PushedSeq = upTo, RemoteId = remoteId };
+            state = state with { PushedSeq = upTo, PulledSeq = 0, RemoteId = remoteId };
+            _configHash = null;
             WriteState(state);
             _reader.Prune(upTo);
         }
@@ -166,7 +185,24 @@ public sealed class SyncService : IDisposable
             state = state with { PushedSeq = lease.AppliedSeq };
         }
 
+        if (otherRemote)
+            _configHash = null;
         state = state with { RemoteId = remoteId };
+
+        // Publish storage/worker configuration when it differs from what the remote last received.
+        if (ConfigSource is { } configSource)
+        {
+            var config = configSource();
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(config, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))));
+            if (hash != _configHash)
+            {
+                await client.PutConfigAsync(new ConfigRequest(token, config.Storages, config.Workers), ct);
+                _configHash = hash;
+                if (Images != null)
+                    await Images.EnsureAllAsync(ct);
+            }
+        }
 
         // Pull whatever only the remote can write, then acknowledge it.
         while (true)
@@ -174,6 +210,9 @@ public sealed class SyncService : IDisposable
             var remote = await client.GetRemoteChangesAsync(token, state.PulledSeq, ct);
             if (remote.Changes.Count == 0 && remote.LastSeq <= state.PulledSeq)
                 break;
+            var reports = remote.Changes.Select(JobReport.From).OfType<JobReport>().ToList();
+            if (reports.Count > 0)
+                JobReports?.Invoke(reports);
             _reader.ApplyRemote(remote.Changes, state.PushedSeq);
             await client.AckAsync(new AckRequest(token, remote.LastSeq), ct);
             state = state with { PulledSeq = Math.Max(state.PulledSeq, remote.LastSeq) };
@@ -188,6 +227,8 @@ public sealed class SyncService : IDisposable
             var (changes, upTo) = _reader.Read(state.PushedSeq);
             if (upTo <= state.PushedSeq)
                 break;
+            if (Images != null)
+                await Images.EnsureForChangesAsync(changes, ct);
             var response = await client.PushAsync(new PushRequest(token, state.PushedSeq, upTo, changes), ct);
             state = state with { PushedSeq = response.AppliedSeq };
             WriteState(state, success: true);
@@ -213,6 +254,8 @@ public sealed class SyncService : IDisposable
         {
             var (table, rows) = pages.Current;
             more = pages.MoveNext(); // look ahead so the final page can be flagged
+            if (Images != null)
+                await Images.EnsureForRowsAsync(table, rows, ct);
             await client.SnapshotAsync(
                 new SnapshotRequest(token, part++, !more, upTo, new Dictionary<string, List<System.Text.Json.Nodes.JsonObject>> { [table] = rows }),
                 ct);
@@ -273,4 +316,10 @@ public sealed class SyncService : IDisposable
         if (_ownHttp.IsValueCreated)
             _ownHttp.Value.Dispose();
     }
+}
+
+/// <summary>The remote reports a sync-table schema version this build does not speak.</summary>
+public sealed class SyncVersionException(int remote) : Exception($"Remote schema {remote}")
+{
+    public int Remote { get; } = remote;
 }

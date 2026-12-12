@@ -9,13 +9,20 @@ namespace DoushaMediaCenter.Cloudflare;
 /// <summary>What a token test found. Error is set when the token is unusable or Cloudflare could not be reached.</summary>
 public sealed record CloudflareCheck(string? TokenId, string? AccountId, string? AccountName, IReadOnlyList<string> Missing, string? Error);
 
+/// <summary>A Worker binding. Type: "d1" (Id), "kv" (NamespaceId) or "plain" (Text).</summary>
+public sealed record WorkerBinding(string Type, string Name, string? Id = null, string? NamespaceId = null, string? Text = null);
+
+public sealed record KvEntry(string Key, string Base64Value);
+
+public sealed record CloudflareZone(string Id, string Name);
+
 /// <summary>Minimal Cloudflare API client. The token is read per request and never logged.</summary>
 public sealed class CloudflareClient(HttpClient http, Func<string?> token)
 {
     private const string ApiBase = "https://api.cloudflare.com/client/v4/";
 
     private const string TokenTemplate =
-        """[{"key":"workers_r2","type":"edit"},{"key":"workers_scripts","type":"edit"},{"key":"d1","type":"edit"},{"key":"workers_kv_storage","type":"edit"},{"key":"dns","type":"edit"},{"key":"zone","type":"read"},{"key":"account_settings","type":"read"}]""";
+        """[{"key":"workers_r2","type":"edit"},{"key":"workers_scripts","type":"edit"},{"key":"d1","type":"edit"},{"key":"workers_kv_storage","type":"edit"},{"key":"dns","type":"edit"},{"key":"zone","type":"read"},{"key":"account_settings","type":"read"},{"key":"workers_routes","type":"edit"}]""";
 
     public static string CreateTokenUrl() =>
         "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=" + Uri.EscapeDataString(TokenTemplate)
@@ -94,6 +101,214 @@ public sealed class CloudflareClient(HttpClient http, Func<string?> token)
         var body = await response.Content.ReadAsStringAsync(ct);
         if (!response.IsSuccessStatusCode || !ParseSuccess(body, out _))
             throw new InvalidOperationException($"创建 R2 存储桶失败（HTTP {(int)response.StatusCode}）");
+    }
+
+    // Cloudflare limits (docs: KV bulk write allows 10,000 pairs / 100 MB, bulk delete 10,000 keys); the smaller figures are kept on purpose.
+    private const int KvBulkMaxEntries = 1000;
+    private const long KvBulkMaxBytes = 50L * 1024 * 1024;
+
+    public async Task<bool> ScriptExistsAsync(string accountId, string name, CancellationToken ct)
+    {
+        // The script body is returned as multipart, not the JSON envelope, so only the status matters here.
+        using var request = NewRequest(HttpMethod.Get, $"accounts/{accountId}/workers/scripts/{Uri.EscapeDataString(name)}");
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return false;
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Cloudflare 请求失败（workers/scripts，HTTP {(int)response.StatusCode}）");
+        return true;
+    }
+
+    public async Task UploadScriptAsync(string accountId, string name, byte[] module, string compatibilityDate,
+        IReadOnlyList<WorkerBinding> bindings, CancellationToken ct)
+    {
+        var metadata = new Dictionary<string, object?>
+        {
+            ["main_module"] = "worker.js",
+            ["compatibility_date"] = compatibilityDate,
+            ["bindings"] = bindings.Select(b => b.Type switch
+            {
+                "d1" => (object)new { type = "d1", name = b.Name, id = b.Id },
+                "kv" => new { type = "kv_namespace", name = b.Name, namespace_id = b.NamespaceId },
+                "plain" => new { type = "plain_text", name = b.Name, text = b.Text },
+                _ => throw new ArgumentException("未知的绑定类型：" + b.Type),
+            }).ToList(),
+            // Secrets are written separately; keep them across re-uploads.
+            ["keep_bindings"] = new[] { "secret_text" },
+        };
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(JsonSerializer.Serialize(metadata), Encoding.UTF8, "application/json"), "metadata");
+        var file = new ByteArrayContent(module);
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/javascript+module");
+        form.Add(file, "worker.js", "worker.js");
+        await SendAsync(HttpMethod.Put, $"accounts/{accountId}/workers/scripts/{Uri.EscapeDataString(name)}", form, ct);
+    }
+
+    public Task DeleteScriptAsync(string accountId, string name, CancellationToken ct) =>
+        SendAsync(HttpMethod.Delete, $"accounts/{accountId}/workers/scripts/{Uri.EscapeDataString(name)}?force=true", null, ct, notFoundOk: true);
+
+    public Task PutSecretAsync(string accountId, string script, string name, string value, CancellationToken ct) =>
+        SendAsync(HttpMethod.Put, $"accounts/{accountId}/workers/scripts/{Uri.EscapeDataString(script)}/secrets",
+            Json(new { name, text = value, type = "secret_text" }), ct);
+
+    public Task DeleteSecretAsync(string accountId, string script, string name, CancellationToken ct) =>
+        SendAsync(HttpMethod.Delete, $"accounts/{accountId}/workers/scripts/{Uri.EscapeDataString(script)}/secrets/{Uri.EscapeDataString(name)}",
+            null, ct, notFoundOk: true);
+
+    public async Task<string> CreateD1Async(string accountId, string name, CancellationToken ct)
+    {
+        var result = await SendAsync(HttpMethod.Post, $"accounts/{accountId}/d1/database", Json(new { name }), ct);
+        return result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("uuid", out var id) && id.GetString() is { } s
+            ? s : throw new InvalidOperationException("Cloudflare 没有返回 D1 数据库 Id");
+    }
+
+    public Task DeleteD1Async(string accountId, string id, CancellationToken ct) =>
+        SendAsync(HttpMethod.Delete, $"accounts/{accountId}/d1/database/{Uri.EscapeDataString(id)}", null, ct, notFoundOk: true);
+
+    public async Task<string> CreateKvAsync(string accountId, string title, CancellationToken ct)
+    {
+        var result = await SendAsync(HttpMethod.Post, $"accounts/{accountId}/storage/kv/namespaces", Json(new { title }), ct);
+        return result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("id", out var id) && id.GetString() is { } s
+            ? s : throw new InvalidOperationException("Cloudflare 没有返回 KV 命名空间 Id");
+    }
+
+    public Task DeleteKvAsync(string accountId, string id, CancellationToken ct) =>
+        SendAsync(HttpMethod.Delete, $"accounts/{accountId}/storage/kv/namespaces/{Uri.EscapeDataString(id)}", null, ct, notFoundOk: true);
+
+    public async Task KvPutBulkAsync(string accountId, string ns, IReadOnlyList<KvEntry> entries, CancellationToken ct)
+    {
+        var path = $"accounts/{accountId}/storage/kv/namespaces/{Uri.EscapeDataString(ns)}/bulk";
+        var batch = new List<object>();
+        long bytes = 0;
+        async Task Flush()
+        {
+            if (batch.Count == 0)
+                return;
+            await SendAsync(HttpMethod.Put, path, Json(batch), ct);
+            batch.Clear();
+            bytes = 0;
+        }
+        foreach (var e in entries)
+        {
+            var size = e.Base64Value.Length + e.Key.Length + 64;
+            if (batch.Count >= KvBulkMaxEntries || (batch.Count > 0 && bytes + size > KvBulkMaxBytes))
+                await Flush();
+            batch.Add(new { key = e.Key, value = e.Base64Value, base64 = true });
+            bytes += size;
+        }
+        await Flush();
+    }
+
+    public async Task KvDeleteBulkAsync(string accountId, string ns, IReadOnlyList<string> keys, CancellationToken ct)
+    {
+        var path = $"accounts/{accountId}/storage/kv/namespaces/{Uri.EscapeDataString(ns)}/bulk/delete";
+        for (var i = 0; i < keys.Count; i += KvBulkMaxEntries)
+            await SendAsync(HttpMethod.Post, path, Json(keys.Skip(i).Take(KvBulkMaxEntries).ToList()), ct);
+    }
+
+    public async Task<IReadOnlyList<string>> KvListKeysAsync(string accountId, string ns, string prefix, CancellationToken ct)
+    {
+        var keys = new List<string>();
+        string? cursor = null;
+        do
+        {
+            var path = $"accounts/{accountId}/storage/kv/namespaces/{Uri.EscapeDataString(ns)}/keys?limit=1000&prefix={Uri.EscapeDataString(prefix)}"
+                + (cursor != null ? "&cursor=" + Uri.EscapeDataString(cursor) : "");
+            var root = await SendRootAsync(HttpMethod.Get, path, null, ct, false);
+            if (root is not { } r)
+                break;
+            if (r.TryGetProperty("result", out var list) && list.ValueKind == JsonValueKind.Array)
+                foreach (var k in list.EnumerateArray())
+                    if (k.TryGetProperty("name", out var name) && name.GetString() is { } s)
+                        keys.Add(s);
+            cursor = r.TryGetProperty("result_info", out var info) && info.ValueKind == JsonValueKind.Object
+                && info.TryGetProperty("cursor", out var c) && c.ValueKind == JsonValueKind.String && c.GetString() is { Length: > 0 } cs
+                ? cs : null;
+        } while (cursor != null);
+        return keys;
+    }
+
+    public async Task<IReadOnlyList<CloudflareZone>> ListZonesAsync(string accountId, CancellationToken ct)
+    {
+        var zones = new List<CloudflareZone>();
+        for (var page = 1; ; page++)
+        {
+            var root = await SendRootAsync(HttpMethod.Get,
+                $"zones?account.id={Uri.EscapeDataString(accountId)}&per_page=50&page={page}", null, ct, false);
+            if (root is not { } r)
+                break;
+            if (r.TryGetProperty("result", out var list) && list.ValueKind == JsonValueKind.Array)
+                foreach (var z in list.EnumerateArray())
+                    if (z.TryGetProperty("id", out var id) && z.TryGetProperty("name", out var name)
+                        && id.GetString() is { } i && name.GetString() is { } n)
+                        zones.Add(new(i, n));
+            var totalPages = r.TryGetProperty("result_info", out var info) && info.ValueKind == JsonValueKind.Object
+                && info.TryGetProperty("total_pages", out var tp) && tp.TryGetInt32(out var t) ? t : 1;
+            if (page >= totalPages)
+                break;
+        }
+        return zones;
+    }
+
+    public async Task<string?> GetWorkersSubdomainAsync(string accountId, CancellationToken ct)
+    {
+        var result = await SendAsync(HttpMethod.Get, $"accounts/{accountId}/workers/subdomain", null, ct, notFoundOk: true);
+        return result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("subdomain", out var s) && s.ValueKind == JsonValueKind.String
+            ? s.GetString() : null;
+    }
+
+    public Task EnableWorkersDevAsync(string accountId, string script, CancellationToken ct) =>
+        SendAsync(HttpMethod.Post, $"accounts/{accountId}/workers/scripts/{Uri.EscapeDataString(script)}/subdomain",
+            Json(new { enabled = true }), ct);
+
+    public async Task<string> AttachDomainAsync(string accountId, string script, string zoneId, string hostname, CancellationToken ct)
+    {
+        var result = await SendAsync(HttpMethod.Put, $"accounts/{accountId}/workers/domains",
+            Json(new { environment = "production", hostname, service = script, zone_id = zoneId }), ct);
+        return result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("id", out var id) && id.GetString() is { } s
+            ? s : throw new InvalidOperationException("Cloudflare 没有返回自定义域名 Id");
+    }
+
+    public Task DetachDomainAsync(string accountId, string domainId, CancellationToken ct) =>
+        SendAsync(HttpMethod.Delete, $"accounts/{accountId}/workers/domains/{Uri.EscapeDataString(domainId)}", null, ct, notFoundOk: true);
+
+    private static StringContent Json(object value) =>
+        new(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json");
+
+    /// <summary>Result of a successful call, or null for a tolerated 404. Error text never contains the token or request body.</summary>
+    private async Task<JsonElement?> SendAsync(HttpMethod method, string path, HttpContent? content, CancellationToken ct, bool notFoundOk = false)
+    {
+        var root = await SendRootAsync(method, path, content, ct, notFoundOk);
+        return root is { } r && r.TryGetProperty("result", out var result) ? result : null;
+    }
+
+    /// <summary>The whole response envelope (cloned), or null for a tolerated 404.</summary>
+    private async Task<JsonElement?> SendRootAsync(HttpMethod method, string path, HttpContent? content, CancellationToken ct, bool notFoundOk)
+    {
+        using var request = NewRequest(method, path);
+        request.Content = content;
+        using var response = await http.SendAsync(request, ct);
+        if (notFoundOk && response.StatusCode == HttpStatusCode.NotFound)
+            return null;
+        var body = await response.Content.ReadAsStringAsync(ct);
+        JsonElement? root = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                root = doc.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+        }
+        var success = root is { } r && r.TryGetProperty("success", out var s) && s.ValueKind == JsonValueKind.True;
+        if (response.IsSuccessStatusCode && success)
+            return root;
+        var detail = "";
+        if (root is { } e && e.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0
+            && errors[0].TryGetProperty("message", out var m) && m.GetString() is { Length: > 0 } text)
+            detail = "：" + text;
+        throw new InvalidOperationException($"Cloudflare 请求失败（{path.Split('?')[0]}，HTTP {(int)response.StatusCode}）{detail}");
     }
 
     private HttpRequestMessage NewRequest(HttpMethod method, string path)

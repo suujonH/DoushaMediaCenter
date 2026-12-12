@@ -61,6 +61,7 @@ public sealed class FakeSyncBackend : HttpMessageHandler
                 "snapshot" => Snapshot(body!),
                 "remote-changes" => Json(HttpStatusCode.OK, new JsonObject { ["changes"] = new JsonArray(), ["lastSeq"] = 0L }),
                 "ack" => Json(HttpStatusCode.OK, new JsonObject()),
+                "config" => Json(HttpStatusCode.OK, new JsonObject()),
                 _ => Json(HttpStatusCode.NotFound, new JsonObject()),
             };
         }
@@ -334,7 +335,7 @@ public sealed class SyncServiceTests : IDisposable
     {
         _h.AddFiles(3);
         var last = _h.Reader.LastSeq();
-        _h.Backend.SchemaVersion = SyncSchema.Version - 1;
+        _h.Backend.SchemaVersion = 0; // fresh remote (a different non-zero version is now refused, plan item 33)
 
         Assert.True(await _h.Sync.RunOnceAsync(CancellationToken.None));
 
@@ -538,6 +539,174 @@ public sealed class SyncServiceTests : IDisposable
         Assert.Equal(7, _h.State().Pulled);
         Assert.Equal(7, handler.Acked);
         Assert.Empty(_h.Backend.To("push"));
+    }
+
+    static SyncConfig Config(params string[] storageIds) =>
+        new([.. storageIds.Select(id => new ConfigStorage(id, "S3", "bucket", "host", "us-east-1", false, true, "Worker", "Hmac", null, null, true))], []);
+
+    sealed class RecordingImages(List<string> events) : ISyncImages
+    {
+        public int All;
+        public int ForChanges;
+        public int ForRows;
+
+        public Task EnsureForChangesAsync(IReadOnlyList<SyncChange> changes, CancellationToken ct)
+        {
+            ForChanges++;
+            events.Add("images-changes");
+            return Task.CompletedTask;
+        }
+
+        public Task EnsureForRowsAsync(string table, IReadOnlyList<System.Text.Json.Nodes.JsonObject> rows, CancellationToken ct)
+        {
+            ForRows++;
+            events.Add("images-rows");
+            return Task.CompletedTask;
+        }
+
+        public Task EnsureAllAsync(CancellationToken ct)
+        {
+            All++;
+            events.Add("images-all");
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task Config_is_put_once_and_again_only_when_it_changes()
+    {
+        var images = new RecordingImages([]);
+        var config = Config("s1");
+        _h.Sync.ConfigSource = () => config;
+        _h.Sync.Images = images;
+
+        Assert.True(await _h.Sync.RunOnceAsync(CancellationToken.None));
+        Assert.Single(_h.Backend.To("config"));
+        Assert.Equal("PUT", _h.Backend.To("config")[0].Method);
+        Assert.Equal("lease-1", _h.Backend.To("config")[0].Body!["token"]!.GetValue<string>());
+        Assert.Equal(1, images.All);
+
+        Assert.True(await _h.Sync.RunOnceAsync(CancellationToken.None));
+        Assert.Single(_h.Backend.To("config"));
+        Assert.Equal(1, images.All);
+
+        config = Config("s1", "s2");
+        Assert.True(await _h.Sync.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(2, _h.Backend.To("config").Count);
+        Assert.Equal(2, images.All);
+    }
+
+    [Fact]
+    public async Task Image_hooks_run_before_push_and_before_snapshot_parts()
+    {
+        var events = new List<string>();
+        var images = new RecordingImages(events);
+        _h.Sync.Images = images;
+
+        _h.AddFiles(2);
+        Assert.True(await _h.Sync.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(1, images.ForChanges);
+        Assert.Equal(0, images.ForRows);
+
+        _h.Backend.SchemaVersion = 0;
+        _h.AddFiles(1, "z");
+        Assert.True(await _h.Sync.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(1, images.ForChanges); // the snapshot pass does not use the push hook
+        Assert.True(images.ForRows >= 1);
+        Assert.Equal(_h.Backend.To("snapshot").Count, images.ForRows);
+    }
+
+    [Fact]
+    public async Task Job_reports_are_delivered_before_the_ack()
+    {
+        var events = new List<string>();
+        IReadOnlyList<JobReport>? received = null;
+        _h.Sync.JobReports = r =>
+        {
+            received = r;
+            events.Add("reports");
+        };
+        var handler = new ReportHandler(_h.Backend, events);
+        var service = new SyncService(_h.Db.Database, _h.Settings, () => new HttpClient(handler, disposeHandler: false))
+        {
+            JobReports = _h.Sync.JobReports,
+        };
+
+        Assert.True(await service.RunOnceAsync(CancellationToken.None));
+        service.Dispose();
+
+        var report = Assert.Single(received!);
+        Assert.Equal("job-1", report.JobId);
+        Assert.Equal("media/job-1-x/", report.Prefix);
+        Assert.Equal("w1", report.WorkerId);
+        Assert.Equal("fail", report.Kind);
+        Assert.Equal("boom", report.Error);
+        Assert.Equal(["fetch", "reports", "ack"], events);
+        Assert.Equal(9, _h.State().Pulled);
+    }
+
+    [Fact]
+    public async Task Different_nonzero_remote_schema_version_is_refused_with_a_status_and_no_snapshot()
+    {
+        _h.AddFiles(2);
+        _h.Backend.SchemaVersion = SyncSchema.Version + 1;
+
+        Assert.False(await _h.Sync.RunOnceAsync(CancellationToken.None));
+
+        Assert.Equal($"后端数据结构版本 {SyncSchema.Version + 1} 与本机 {SyncSchema.Version} 不一致，请更新后端", _h.Sync.Status);
+        Assert.Empty(_h.Backend.To("snapshot"));
+        Assert.Empty(_h.Backend.To("push"));
+        Assert.Equal(_h.Sync.Status, _h.State().LastError);
+        Assert.Equal(2, _h.LogCount());
+    }
+
+    [Fact]
+    public async Task Fresh_remote_schema_zero_snapshots_and_resets_PulledSeq()
+    {
+        _h.AddFiles(1);
+        _h.SetState("https://sync.test", pushed: 0, pulled: 5);
+        _h.Backend.SchemaVersion = 0;
+
+        Assert.True(await _h.Sync.RunOnceAsync(CancellationToken.None));
+
+        Assert.NotEmpty(_h.Backend.To("snapshot"));
+        Assert.Equal(0, _h.State().Pulled);
+    }
+
+    /// <summary>Returns one JobReport change on the first remote-changes call and records the order of calls.</summary>
+    sealed class ReportHandler(FakeSyncBackend inner, List<string> events) : DelegatingHandler(inner)
+    {
+        int _served;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/ack", StringComparison.Ordinal))
+                events.Add("ack");
+            else if (path.EndsWith("/remote-changes", StringComparison.Ordinal) && _served++ == 0)
+            {
+                events.Add("fetch");
+                var json = new JsonObject
+                {
+                    ["lastSeq"] = 9L,
+                    ["changes"] = new JsonArray(new JsonObject
+                    {
+                        ["seq"] = 9L, ["table"] = "JobReport", ["key"] = new JsonArray("job-1", "media/job-1-x/"), ["op"] = "U",
+                        ["row"] = new JsonObject
+                        {
+                            ["workerId"] = "w1", ["kind"] = "fail", ["prefix"] = "media/job-1-x/", ["manifest"] = null,
+                            ["error"] = "boom", ["log"] = null, ["reportedAt"] = 1L,
+                        },
+                    }),
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json.ToJsonString(), Encoding.UTF8, "application/json"),
+                };
+            }
+
+            return await base.SendAsync(request, cancellationToken);
+        }
     }
 
     long Count(string sql)

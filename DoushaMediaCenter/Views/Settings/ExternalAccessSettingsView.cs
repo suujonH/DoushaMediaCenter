@@ -17,7 +17,13 @@ public sealed class ExternalAccessSettingsView : UserControl
         {
             Spacing = 10,
             Margin = new Thickness(0, 4),
-            Children = { _rows },
+            Children =
+            {
+                new WorkerSection(),
+                new Separator(),
+                new TextBlock { Text = "存储", FontWeight = Avalonia.Media.FontWeight.SemiBold },
+                _rows,
+            },
         };
         var storages = App.Current.Storages;
         void OnChanged() => Dispatcher.UIThread.Post(Rebuild);

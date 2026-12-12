@@ -26,6 +26,17 @@ public sealed class WorkerStore(AppDatabase database)
         QueryWorkers("SELECT Id, Name, Host, Version, Slots, CreatedAt, LastSeen FROM Worker WHERE TokenHash = $token",
             ("$token", tokenHash)).FirstOrDefault();
 
+    public IReadOnlyList<(string Id, string Name, string TokenHash)> ListTokenHashes()
+    {
+        using var connection = database.Open();
+        using var command = Command(connection, "SELECT Id, Name, TokenHash FROM Worker ORDER BY CreatedAt");
+        using var reader = command.ExecuteReader();
+        var list = new List<(string, string, string)>();
+        while (reader.Read())
+            list.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        return list;
+    }
+
     public IReadOnlyList<WorkerRecord> ListWorkers() =>
         QueryWorkers("SELECT Id, Name, Host, Version, Slots, CreatedAt, LastSeen FROM Worker ORDER BY Name");
 

@@ -29,8 +29,11 @@ public sealed class ExternalAccessDialog : ChromeWindow
 
         _mode.Items.Add("不提供外部访问");
         _mode.Items.Add("由 Backend");
-        var worker = new ComboBoxItem { Content = "由 Worker", IsEnabled = false };
-        ToolTip.SetTip(worker, "需要先创建 Worker");
+        // A record already in Worker mode stays selectable so the setting is not lost.
+        var deployed = App.Current.Pipeline.Value.Cloudflare.Worker is { Complete: true };
+        var worker = new ComboBoxItem { Content = "由 Worker", IsEnabled = deployed || record.AccessMode == AccessMode.Worker };
+        if (!deployed)
+            ToolTip.SetTip(worker, "需要先创建 Worker");
         _mode.Items.Add(worker);
         _delivery.Items.Add("签发 HMAC");
         _delivery.Items.Add("代理转发");

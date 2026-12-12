@@ -15,6 +15,9 @@ public static class StorageClients
         _ => new S3Storage(record),
     };
 
+    /// <summary>The record with R2 endpoint, region and derived credentials filled in; throws when R2 is not set up.</summary>
+    public static StorageRecord Effective(StorageRecord record) => record.Kind == StorageKind.R2 ? ResolveR2(record) : record;
+
     private static StorageRecord ResolveR2(StorageRecord record)
     {
         var settings = Cloudflare?.Invoke();

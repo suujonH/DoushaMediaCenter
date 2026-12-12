@@ -25,12 +25,63 @@ public sealed record RemoteChangesResponse(IReadOnlyList<RemoteChange> Changes, 
 
 public sealed record AckRequest(string Token, long Seq);
 
+public sealed record ConfigStorage(string Id, string Kind, string? Bucket, string? Endpoint, string? Region, bool UseHttp, bool ForcePathStyle,
+    string AccessMode, string Delivery, int? HmacTtlSeconds, string? CacheControl, bool IsDefaultStreaming);
+
+public sealed record ConfigWorker(string Id, string Name, string TokenHash);
+
+public sealed record SyncConfig(IReadOnlyList<ConfigStorage> Storages, IReadOnlyList<ConfigWorker> Workers);
+
+public sealed record ConfigRequest(string Token, IReadOnlyList<ConfigStorage> Storages, IReadOnlyList<ConfigWorker> Workers);
+
+/// <summary>A transcode result a worker handed to the backend while this MediaCenter was unreachable.</summary>
+public sealed record JobReport(string JobId, string Prefix, string WorkerId, string Kind, JsonObject? Manifest, string? Error, string? Log)
+{
+    public const string Table = "JobReport";
+
+    public static JobReport? From(RemoteChange change)
+    {
+        if (change.Table != Table || change.Row is not { } row || change.Key.Count != 2)
+            return null;
+        try
+        {
+            var jobId = change.Key[0]?.GetValue<string>();
+            var prefix = change.Key[1]?.GetValue<string>();
+            var workerId = row["workerId"]?.GetValue<string>();
+            var kind = row["kind"]?.GetValue<string>();
+            if (jobId is null || prefix is null || workerId is null || kind is null)
+                return null;
+            var manifest = row["manifest"] switch
+            {
+                JsonObject o => o,
+                JsonValue v when v.TryGetValue<string>(out var s) && !string.IsNullOrEmpty(s) => JsonNode.Parse(s) as JsonObject,
+                _ => null,
+            };
+            return new JobReport(jobId, prefix, workerId, kind, manifest,
+                row["error"]?.GetValue<string>(), row["log"]?.GetValue<string>());
+        }
+        catch (Exception e) when (e is InvalidOperationException or FormatException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+}
+
+/// <summary>Uploads the pictures referenced by synced rows before they are pushed.</summary>
+public interface ISyncImages
+{
+    Task EnsureForChangesAsync(IReadOnlyList<SyncChange> changes, CancellationToken ct);
+    Task EnsureForRowsAsync(string table, IReadOnlyList<JsonObject> rows, CancellationToken ct);
+    Task EnsureAllAsync(CancellationToken ct);
+}
+
 /// <summary>
 /// Synced tables, keys and columns. Must match the ChangeLog triggers in the resource.db template.
 /// Key order equals the json_array order used for ChangeLog.RowKey. Columns include the key columns.
 /// </summary>
 public static class SyncSchema
 {
+    /// <summary>同步表结构版本；只在同步表的列或键变化时提升，与 resource.db 的 user_version 无关。必须等于后端 <c>SYNC_SCHEMA_VERSION</c>。</summary>
     public const int Version = 14;
 
     public static readonly IReadOnlyDictionary<string, (string[] Key, string[] Columns)> Tables =

@@ -85,7 +85,41 @@ public class DatabaseUpgradeTests
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM File WHERE Sha256 = 'sha-a' AND OutputId = 'job-a' AND length(Uid) = 32"));
                 Assert.True(Scalar(connection, "SELECT count(*) FROM ChangeLog WHERE TableName = 'File'") > 0);
                 Assert.Equal(0L, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE name IN ('Worker', 'Log')"));
-                Assert.Equal(14L, Scalar(connection, "PRAGMA user_version"));
+                Assert.Equal(15L, Scalar(connection, "PRAGMA user_version"));
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void V14_database_upgrades_to_v15_keeping_data_and_adding_ImageUpload()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "dmc-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "schema"));
+        try
+        {
+            File.Copy(TestDatabase.Locate(), Path.Combine(dir, "schema", ResourceDatabase.FileName));
+
+            var first = ResourceDatabase.Prepare(dir);
+            using (var connection = first.Open())
+            {
+                Run(connection, "INSERT INTO File (Sha256, Size, LastModified, Mime, Imported) VALUES ('abc', 5, 0, 'video/mp4', 1)");
+                Run(connection, "DROP TABLE ImageUpload");
+                Run(connection, "PRAGMA user_version = 14");
+            }
+            SqliteConnection.ClearAllPools();
+
+            var upgraded = ResourceDatabase.Prepare(dir);
+            Assert.Equal(14L, upgraded.UpgradedFrom);
+            using (var connection = upgraded.Open())
+            {
+                Assert.Equal(15L, Scalar(connection, "PRAGMA user_version"));
+                Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM File WHERE Sha256 = 'abc' AND Size = 5"));
+                Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ImageUpload'"));
             }
         }
         finally

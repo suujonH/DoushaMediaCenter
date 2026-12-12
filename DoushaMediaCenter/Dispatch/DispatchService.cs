@@ -19,7 +19,7 @@ public enum DispatchResult
 
 /// <summary>Server side of the dispatch protocol, independent of HTTP. Thread-safe; state lives in resource.db.</summary>
 public sealed class DispatchService(TranscodeStore store, WorkerStore workers, Func<DispatchSettings> settings, IDispatchStorage storage,
-    PurgeStore? purge = null)
+    PurgeStore? purge = null, Func<string?>? reportUrl = null)
 {
     /// <summary>A job claimed longer ago than this and missing from the worker's heartbeat was lost by a restart.</summary>
     private static readonly TimeSpan LostAfter = TimeSpan.FromMinutes(2);
@@ -67,7 +67,7 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
         if (lostJobs.Count > 0)
             Log.Warning("Dispatch", $"{worker.Name} no longer runs {lostJobs.Count} claimed job(s); marked failed (not retried)");
         var s = settings();
-        return new HeartbeatResponse(new WorkerSettings(s.MaxSlots, s.CpuLimit));
+        return new HeartbeatResponse(new WorkerSettings(s.MaxSlots, s.CpuLimit, reportUrl?.Invoke()));
     }
 
     /// <summary>The next queued job, now running on this worker; null if there is none (or storage is not set up).</summary>
@@ -144,6 +144,74 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
         PurgePartial([job]);
         _ = storage.DeleteSourceAsync(job);
         return DispatchResult.Ok;
+    }
+
+    /// <summary>Applies results a worker posted to the backend while this app was unreachable; stale or duplicate reports are ignored.</summary>
+    public void ApplyReports(IReadOnlyList<Sync.JobReport> reports)
+    {
+        foreach (var r in reports)
+        {
+            try
+            {
+                ApplyReport(r);
+            }
+            catch (Exception e)
+            {
+                Log.Warning("Dispatch", $"Remote report for {r.JobId} failed: {e.Message}");
+            }
+        }
+    }
+
+    private void ApplyReport(Sync.JobReport r)
+    {
+        var job = store.Get(r.JobId);
+        if (job == null)
+        {
+            Log.Info("Dispatch", $"Ignored remote report for unknown job {r.JobId}");
+            return;
+        }
+        var expected = StorageKeys.OutputPrefix(job.Id, job.Attempts);
+        if (r.Prefix != expected || job.WorkerId != r.WorkerId)
+        {
+            Log.Info("Dispatch", $"Ignored stale remote report for {job.FileName}");
+            return;
+        }
+        if (r.Kind == "complete")
+        {
+            if (r.Manifest == null)
+                return;
+            if (r.Manifest.TryGetPropertyValue("sourceSha256", out var sha) && sha is System.Text.Json.Nodes.JsonValue v &&
+                v.TryGetValue<string>(out var s) && !string.Equals(s, job.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                Log.Warning("Dispatch", $"Remote report for {job.FileName} has a different source sha256; ignored");
+                return;
+            }
+            var ok = job.State == JobState.Running ||
+                     (job.State == JobState.Failed && job.Error?.StartsWith("Worker 失联") == true && job.OutputStorageId != null &&
+                      purge?.CancelPartial(job.OutputStorageId, expected) == true && store.ReviveLost(job.Id, r.WorkerId, job.Attempts));
+            if (!ok)
+            {
+                Log.Info("Dispatch", $"Ignored remote completion for {job.FileName} (state {job.State})");
+                return;
+            }
+            store.BeginProcessing(job.Id, r.WorkerId);
+            if (store.Complete(job.Id, r.WorkerId, r.Manifest.ToJsonString()))
+            {
+                Log.Info("Dispatch", $"Completed {job.FileName} from a report relayed by the backend");
+                _ = storage.DeleteSourceAsync(job);
+                Completed?.Invoke(job.Sha256);
+            }
+        }
+        else if (r.Kind == "fail")
+        {
+            if (job.State == JobState.Running &&
+                store.Fail(job.Id, r.WorkerId, string.IsNullOrWhiteSpace(r.Error) ? "Worker 报告失败" : r.Error.Trim(), r.Log))
+            {
+                Log.Warning("Dispatch", $"Failed {job.FileName} from a report relayed by the backend: {r.Error}");
+                PurgePartial([job]);
+                _ = storage.DeleteSourceAsync(job);
+            }
+        }
     }
 
     /// <summary>Fails (does not requeue) the running jobs nobody reported on within the reclaim time.</summary>

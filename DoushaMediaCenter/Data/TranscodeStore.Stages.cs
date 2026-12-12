@@ -226,6 +226,24 @@ public sealed partial class TranscodeStore
                 "WHERE Id = $id AND State IN ('Pending', 'Archiving', 'Queued') AND (State <> $state OR Error IS NOT $error)",
             ("$state", state.ToString()), ("$error", error), ("$now", Now()), ("$finished", state == JobState.Failed ? Now() : null), ("$id", id)) > 0;
 
+    /// <summary>
+    /// A job failed as "Worker 失联" runs again because that worker's result arrived late (same worker and attempt): the job
+    /// and its failed worker stages go back to Running. False if the job is not in that state. Raises ContentChanged.
+    /// </summary>
+    public bool ReviveLost(string id, string workerId, int attempts) =>
+        Transact(c =>
+        {
+            EnsureStages(c, id);
+            var now = Now();
+            var n = Run(c, "UPDATE TranscodeJob SET State = 'Running', Error = NULL, ErrorLog = NULL, FinishedAt = NULL, UpdatedAt = $now, LastReportAt = $now " +
+                           "WHERE Id = $id AND WorkerId = $worker AND Attempts = $attempts AND State = 'Failed' AND Error LIKE 'Worker 失联%'",
+                ("$now", now), ("$id", id), ("$worker", workerId), ("$attempts", attempts));
+            if (n == 1)
+                Run(c, "UPDATE JobStage SET State = 'Running', Error = NULL, UpdatedAt = $now WHERE JobId = $id AND State = 'Failed' AND Stage IN ('Transcode', 'Process')",
+                    ("$now", now), ("$id", id));
+            return n;
+        }) == 1;
+
     /// <summary>A failed or canceled job becomes active again (Archiving; the service then settles the real state).</summary>
     public bool Reopen(string id) =>
         Execute("UPDATE TranscodeJob SET State = 'Archiving', Error = NULL, ErrorLog = NULL, FinishedAt = NULL, WorkerId = NULL, " +

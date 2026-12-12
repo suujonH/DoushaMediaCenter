@@ -66,6 +66,15 @@ public sealed class LocalFolderStorage(string root) : IStorageClient
         }
     }, ct);
 
+    public Task PutBytesAsync(string key, byte[] data, string contentType, string? cacheControl, CancellationToken ct) => Task.Run(() =>
+    {
+        var path = FullPath(key);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var part = path + ".part";
+        File.WriteAllBytes(part, data);
+        File.Move(part, path, overwrite: true);
+    }, ct);
+
     public Task DeleteAsync(string key, CancellationToken ct) => Task.Run(() => File.Delete(FullPath(key)), ct);
 
     public Task DeletePrefixAsync(string prefix, CancellationToken ct) => Task.Run(() =>

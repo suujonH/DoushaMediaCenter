@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using DoushaMediaCenter.Catalog;
+using DoushaMediaCenter.Cloudflare;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Dispatch;
 using DoushaMediaCenter.Edit;
@@ -56,7 +57,8 @@ public partial class App : Application
         Libraries.Store.Changed += Organizer.RequestAll;
         Transcode.ArchiveCompleted += _ => Organizer.RequestAll();
         DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch,
-            new StorageDispatchStorage(Storages, Transcode, Libraries.Store), purge: Purge);
+            new StorageDispatchStorage(Storages, Transcode, Libraries.Store), purge: Purge,
+            reportUrl: () => Pipeline.Value.Publish is { Mode: PublishMode.Sync, BackendUrl: { Length: > 0 } url } ? url.Trim().TrimEnd('/') : null);
         DispatchService.Completed += sha => _ = Task.Run(() => Libraries.AddUnsortedImagesAsync(sha));
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
@@ -64,6 +66,19 @@ public partial class App : Application
         Libraries.LocateLocal = sha => Transcode.LocateSource(sha);
         Publisher = new CatalogPublisher(Database, Pipeline);
         Sync = new SyncService(Database, Pipeline);
+        var cfHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(100) };
+        Cloudflare = new CloudflareClient(cfHttp, () => Pipeline.Value.Cloudflare.ApiToken);
+        WorkerBundle = new WorkerBundle(new HttpClient { Timeout = TimeSpan.FromMinutes(10) }, () => Pipeline.Value.Cloudflare,
+            Path.Combine(AppContext.BaseDirectory, "cache", "worker"));
+        Deployer = new WorkerDeployer(Cloudflare, WorkerBundle, Pipeline, Storages, StorageClients.Effective, cfHttp);
+        Sync.ConfigSource = () => SyncConfigBuilder.Build(Storages.List(), Workers.ListTokenHashes());
+        Sync.Images = new ImagePublisher(Database, Storages, r => Transcode.StorageFactory(r), new MediaLibrary.ImageImporter(Database, new HttpClient()).Read);
+        Sync.JobReports = DispatchService.ApplyReports;
+        Storages.Changed += Deployer.RequestSecretSync;
+        Storages.Changed += Sync.Kick;
+        Workers.Changed += Sync.Kick;
+        PipelineSettingsChanged += Deployer.RequestSecretSync;
+        PipelineSettingsChanged += Sync.Kick;
         Publishing = new PublishScheduler(Publisher, Sync, Pipeline);
         // Not Changed: progress reports would keep restarting the debounce while any job runs.
         Transcode.Store.ContentChanged += Publishing.Kick;
@@ -113,6 +128,12 @@ public partial class App : Application
     public CatalogPublisher Publisher { get; }
 
     public SyncService Sync { get; }
+
+    public CloudflareClient Cloudflare { get; }
+
+    public WorkerBundle WorkerBundle { get; }
+
+    public WorkerDeployer Deployer { get; }
 
     public PublishScheduler Publishing { get; }
 

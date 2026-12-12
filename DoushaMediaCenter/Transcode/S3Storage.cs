@@ -209,6 +209,14 @@ public sealed class S3Storage : IStorageClient, ISourceBucket
         await DeleteAsync(fromKey, ct);
     }
 
+    public async Task PutBytesAsync(string key, byte[] data, string contentType, string? cacheControl, CancellationToken ct)
+    {
+        var request = new PutObjectRequest { BucketName = Bucket, Key = key, InputStream = new MemoryStream(data), ContentType = contentType };
+        if (!string.IsNullOrEmpty(cacheControl))
+            request.Headers.CacheControl = cacheControl;
+        await _client.PutObjectAsync(request, ct);
+    }
+
     public async Task DeleteAsync(string key, CancellationToken ct) =>
         await _client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = Bucket, Key = key }, ct);
 

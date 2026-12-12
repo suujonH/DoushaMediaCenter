@@ -11,7 +11,7 @@ public sealed record RegisterResponse(string WorkerId, string Token);
 
 public sealed record HeartbeatRequest(int Slots, IReadOnlyList<string>? Running, JsonElement? Host, string? Version);
 
-public sealed record WorkerSettings(int MaxSlots, int CpuLimit);
+public sealed record WorkerSettings(int MaxSlots, int CpuLimit, string? ReportUrl = null);
 
 public sealed record HeartbeatResponse(WorkerSettings Settings);
 

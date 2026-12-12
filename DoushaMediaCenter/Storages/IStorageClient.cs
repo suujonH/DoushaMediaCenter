@@ -14,6 +14,9 @@ public interface IStorageClient : IDisposable
     /// <summary>Local: File.Move (creates directories). Object storage: copy, then delete.</summary>
     Task MoveAsync(string fromKey, string toKey, CancellationToken ct);
 
+    /// <summary>Writes a small object from memory, overwriting any existing one.</summary>
+    Task PutBytesAsync(string key, byte[] data, string contentType, string? cacheControl, CancellationToken ct);
+
     /// <summary>A missing key counts as success.</summary>
     Task DeleteAsync(string key, CancellationToken ct);
 

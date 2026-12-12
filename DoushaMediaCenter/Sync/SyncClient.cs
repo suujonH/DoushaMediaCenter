@@ -41,6 +41,9 @@ public sealed class SyncClient(HttpClient http, Uri baseUrl, string secret)
     public Task AckAsync(AckRequest request, CancellationToken ct = default) =>
         PostAsync<JsonElement?>("ack", request, ct);
 
+    public Task PutConfigAsync(ConfigRequest request, CancellationToken ct = default) =>
+        SendJsonAsync<JsonElement?>(HttpMethod.Put, "config", request, ct);
+
     HttpRequestMessage Build(HttpMethod method, string path)
     {
         var root = baseUrl.AbsoluteUri.TrimEnd('/');
@@ -49,9 +52,12 @@ public sealed class SyncClient(HttpClient http, Uri baseUrl, string secret)
         return message;
     }
 
-    async Task<T> PostAsync<T>(string path, object body, CancellationToken ct)
+    Task<T> PostAsync<T>(string path, object body, CancellationToken ct) =>
+        SendJsonAsync<T>(HttpMethod.Post, path, body, ct);
+
+    async Task<T> SendJsonAsync<T>(HttpMethod method, string path, object body, CancellationToken ct)
     {
-        using var message = Build(HttpMethod.Post, path);
+        using var message = Build(method, path);
         message.Content = JsonContent.Create(body, body.GetType(), options: Json);
         return await SendAsync<T>(message, ct);
     }
@@ -70,6 +76,8 @@ public sealed class SyncClient(HttpClient http, Uri baseUrl, string secret)
             case HttpStatusCode.PreconditionFailed:
                 throw new SyncGapException(Field(text, "appliedSeq")?.GetInt64() ?? 0);
         }
+        if (secret.Length > 0)
+            text = text.Replace(secret, "***");
         var snippet = text.Length > 300 ? text[..300] : text;
         throw new HttpRequestException($"{(int)response.StatusCode} {response.StatusCode}: {snippet}", null, response.StatusCode);
     }

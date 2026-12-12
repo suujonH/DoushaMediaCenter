@@ -1,0 +1,197 @@
+using System.Text.Json.Nodes;
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Sync;
+using SkiaSharp;
+
+namespace DoushaMediaCenter.Tests;
+
+public sealed class ImagePublisherTests : IDisposable
+{
+    const string UnsortedLibrary = "00000000-0000-4000-8000-000000000001";
+
+    readonly TestDatabase _db = new();
+    readonly TestStorages _storages;
+    readonly Dictionary<string, byte[]> _cache = [];
+    readonly ImagePublisher _publisher;
+
+    public ImagePublisherTests()
+    {
+        _storages = new TestStorages(_db);
+        _publisher = new ImagePublisher(_db.Database, _storages.Store, _storages.Create, sha => _cache.GetValueOrDefault(sha));
+    }
+
+    public void Dispose() => _db.Dispose();
+
+    static byte[] Png(int width, int height)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        bitmap.Erase(SKColors.Red);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
+    string AddCached(string sha, int width = 3000, int height = 2000)
+    {
+        _cache[sha] = Png(width, height);
+        _db.Execute("INSERT INTO File (Sha256, Uid, Size, LastModified, Mime) VALUES ($s, $u, 1, 0, 'image/png')", ("$s", sha), ("$u", "u-" + sha));
+        return sha;
+    }
+
+    void AddItem(string id, string kind) =>
+        _db.Execute("INSERT INTO Item (Id, LibraryId, Kind, Name, DateCreated, DateModified) VALUES ($id, $lib, $kind, 'N', 0, 0)",
+            ("$id", id), ("$lib", UnsortedLibrary), ("$kind", kind));
+
+    static SyncChange Change(string table, string op, JsonObject row, params string[] key) =>
+        new(table, new JsonArray(key.Select(k => (JsonNode?)JsonValue.Create(k)).ToArray()), op, op == "D" ? null : row);
+
+    static SyncChange ItemImageChange(string sha, string op = "U") =>
+        Change("ItemImage", op, new JsonObject { ["ItemId"] = "i1", ["Type"] = "Primary", ["Ordinal"] = 0, ["Sha256"] = sha }, "i1", "Primary", "0");
+
+    [Fact]
+    public async Task ItemImage_change_uploads_the_1280_copy_as_jpeg_with_cache_control()
+    {
+        var streaming = _storages.AddStreaming();
+        AddCached("aa");
+
+        await _publisher.EnsureForChangesAsync([ItemImageChange("aa")], default);
+
+        var key = ImagePublisher.Key("aa", 1280);
+        Assert.Equal(["images/aa/1280"], _storages.Fake.Keys);
+        Assert.Equal("image/jpeg", _storages.Fake.ContentTypes[key]);
+        using var scaled = SKBitmap.Decode(_storages.Fake.Content(key)!);
+        Assert.Equal(1280, scaled.Width);
+        Assert.True(new ImageUploadStore(_db.Database).Has("aa", 1280, streaming.Id));
+    }
+
+    [Fact]
+    public async Task Deleted_ItemImage_uploads_nothing()
+    {
+        _storages.AddStreaming();
+        AddCached("aa");
+
+        await _publisher.EnsureForChangesAsync([ItemImageChange("aa", "D")], default);
+
+        Assert.Empty(_storages.Fake.Keys);
+    }
+
+    [Fact]
+    public async Task Source_of_an_Image_item_uploads_1280_and_2560()
+    {
+        _storages.AddStreaming();
+        AddCached("pp", 4000, 3000);
+        AddItem("i1", "Image");
+        var link = Change("ItemFile", "U", new JsonObject { ["ItemId"] = "i1", ["Role"] = "Source", ["Sha256"] = "pp" }, "i1", "Source");
+
+        await _publisher.EnsureForChangesAsync([link], default);
+
+        Assert.Equal(["images/pp/1280", "images/pp/2560"], _storages.Fake.Keys);
+    }
+
+    [Fact]
+    public async Task Source_of_a_video_item_is_not_published()
+    {
+        _storages.AddStreaming();
+        AddCached("vv");
+        AddItem("i1", "Video");
+        var link = Change("ItemFile", "U", new JsonObject { ["ItemId"] = "i1", ["Role"] = "Source", ["Sha256"] = "vv" }, "i1", "Source");
+
+        await _publisher.EnsureForChangesAsync([link], default);
+
+        Assert.Empty(_storages.Fake.Keys);
+    }
+
+    [Fact]
+    public async Task Image_item_row_looks_up_its_source_locally()
+    {
+        _storages.AddStreaming();
+        AddCached("pp", 4000, 3000);
+        AddItem("i1", "Image");
+        _db.Execute("INSERT INTO ItemFile (ItemId, Role, Sha256) VALUES ('i1', 'Source', 'pp')");
+        var row = new JsonObject { ["Id"] = "i1", ["Kind"] = "Image" };
+
+        await _publisher.EnsureForRowsAsync("Item", [row], default);
+
+        Assert.Equal(["images/pp/1280", "images/pp/2560"], _storages.Fake.Keys);
+    }
+
+    [Fact]
+    public async Task Other_tables_are_ignored()
+    {
+        _storages.AddStreaming();
+
+        await _publisher.EnsureForRowsAsync("File", [new JsonObject { ["Sha256"] = "aa" }], default);
+
+        Assert.Empty(_storages.Fake.Calls);
+    }
+
+    [Fact]
+    public async Task An_image_already_uploaded_to_the_same_storage_is_not_uploaded_again()
+    {
+        _storages.AddStreaming();
+        AddCached("aa");
+
+        await _publisher.EnsureForChangesAsync([ItemImageChange("aa")], default);
+        await _publisher.EnsureForChangesAsync([ItemImageChange("aa")], default);
+
+        Assert.Equal(1, _storages.Fake.CallCount("PutBytesAsync"));
+    }
+
+    [Fact]
+    public async Task EnsureAll_uploads_everything_again_after_the_default_streaming_storage_changed()
+    {
+        var first = _storages.AddStreaming();
+        AddCached("aa");
+        AddCached("pp", 4000, 3000);
+        AddItem("i1", "Image");
+        _db.Execute("INSERT INTO ImageInfo (Sha256, Format, Width, Height, BitDepth, HasAlpha, FrameCount, Orientation) VALUES ('aa', 'png', 3000, 2000, 8, 0, 1, 1)");
+        _db.Execute("INSERT INTO ItemImage (ItemId, Type, Ordinal, Sha256) VALUES ('i1', 'Primary', 0, 'aa')");
+        _db.Execute("INSERT INTO ItemFile (ItemId, Role, Sha256) VALUES ('i1', 'Source', 'pp')");
+
+        await _publisher.EnsureAllAsync(default);
+        Assert.Equal(["images/aa/1280", "images/pp/1280", "images/pp/2560"], _storages.Fake.Keys);
+        Assert.Equal(3, _storages.Fake.CallCount("PutBytesAsync"));
+
+        await _publisher.EnsureAllAsync(default);
+        Assert.Equal(3, _storages.Fake.CallCount("PutBytesAsync"));
+
+        var second = _storages.AddStreaming(bucket: "other");
+        Assert.NotEqual(first.Id, second.Id);
+        await _publisher.EnsureAllAsync(default);
+        Assert.Equal(6, _storages.Fake.CallCount("PutBytesAsync"));
+    }
+
+    [Fact]
+    public async Task Without_a_default_streaming_storage_nothing_is_uploaded_and_nothing_throws()
+    {
+        AddCached("aa");
+
+        await _publisher.EnsureForChangesAsync([ItemImageChange("aa")], default);
+
+        Assert.Empty(_storages.Fake.Calls);
+    }
+
+    [Fact]
+    public async Task A_picture_missing_from_the_cache_is_skipped_and_the_rest_is_uploaded()
+    {
+        var streaming = _storages.AddStreaming();
+        AddCached("bb");
+
+        await _publisher.EnsureForChangesAsync([ItemImageChange("missing"), ItemImageChange("bb")], default);
+
+        Assert.Equal(["images/bb/1280"], _storages.Fake.Keys);
+        Assert.False(new ImageUploadStore(_db.Database).Has("missing", 1280, streaming.Id));
+    }
+
+    [Fact]
+    public async Task Upload_failure_propagates_and_is_not_marked()
+    {
+        var streaming = _storages.AddStreaming();
+        AddCached("aa");
+        _storages.Fake.ThrowOn.Add("PutBytesAsync");
+
+        await Assert.ThrowsAsync<IOException>(() => _publisher.EnsureForChangesAsync([ItemImageChange("aa")], default));
+
+        Assert.False(new ImageUploadStore(_db.Database).Has("aa", 1280, streaming.Id));
+    }
+}

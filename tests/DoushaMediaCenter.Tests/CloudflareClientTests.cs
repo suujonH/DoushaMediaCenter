@@ -151,7 +151,7 @@ public sealed class CloudflareClientTests : IDisposable
         var json = Uri.UnescapeDataString(rest[..rest.IndexOf('&')]);
         var groups = JsonSerializer.Deserialize<List<Dictionary<string, string>>>(json)!;
         Assert.Equal(
-            ["workers_r2:edit", "workers_scripts:edit", "d1:edit", "workers_kv_storage:edit", "dns:edit", "zone:read", "account_settings:read"],
+            ["workers_r2:edit", "workers_scripts:edit", "d1:edit", "workers_kv_storage:edit", "dns:edit", "zone:read", "account_settings:read", "workers_routes:edit"],
             groups.Select(g => $"{g["key"]}:{g["type"]}").ToArray());
     }
 
