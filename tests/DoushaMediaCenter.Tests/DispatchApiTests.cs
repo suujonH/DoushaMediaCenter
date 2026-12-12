@@ -21,6 +21,7 @@ public sealed class DispatchApiTests : IAsyncLifetime
     private readonly FakeStorage _storage = new();
     private readonly DispatchSettings _settings = new() { JoinSecret = Secret, MaxSlots = 2, CpuLimit = 80 };
     private TranscodeStore _store = null!;
+    private WorkerStore _workers = null!;
     private DispatchService _service = null!;
     private WebApplication _app = null!;
     private HttpClient _client = null!;
@@ -28,7 +29,8 @@ public sealed class DispatchApiTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _store = new TranscodeStore(_db.Database);
-        _service = new DispatchService(_store, () => _settings, _storage);
+        _workers = new WorkerStore(_db.App);
+        _service = new DispatchService(_store, _workers, () => _settings, _storage);
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
         DispatchApi.ConfigureServices(builder.Services);
@@ -88,8 +90,8 @@ public sealed class DispatchApiTests : IAsyncLifetime
     {
         var jobId = QueueJob();
         var token = await RegisterAsync();
-        Assert.Null(_store.FindWorkerByToken(token)); // stored hashed only
-        Assert.NotNull(_store.FindWorkerByToken(DispatchService.HashToken(token)));
+        Assert.Null(_workers.FindWorkerByToken(token)); // stored hashed only
+        Assert.NotNull(_workers.FindWorkerByToken(DispatchService.HashToken(token)));
 
         var heartbeat = await _client.PostAsJsonAsync(DispatchApi.Prefix + "/workers/heartbeat",
             new { slots = 2, running = Array.Empty<string>(), host = new { cpu = "x" }, version = "1.0.0" });

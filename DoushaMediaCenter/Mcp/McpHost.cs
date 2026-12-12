@@ -10,11 +10,12 @@ public sealed class McpHost : IAsyncDisposable
 
     public McpHost(App app)
     {
-        Settings = new JsonSettings<McpSettings>(McpSettings.FileName);
+        Settings = new JsonSettings<McpSettings>(app.AppDatabase, "mcp", McpSettings.FileName);
         Backend = new McpBackend
         {
             Database = app.Database,
             Transcode = app.Transcode,
+            Workers = app.Workers,
             Files = app.Files,
             Tasks = app.Tasks,
             Publisher = app.Publisher,

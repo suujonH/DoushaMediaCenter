@@ -1,0 +1,42 @@
+namespace DoushaMediaCenter.Edit;
+
+public enum SelectionMode { Detector, Area, Mosaic }
+
+public sealed record BoxAt(double At, int X, int Y, int W, int H);
+
+public sealed record Detection(int X, int Y, int W, int H, double Score, IReadOnlyList<(int X, int Y)>? Polygon);
+
+public sealed record ScanSample(double At, IReadOnlyList<Detection> Detections);
+
+public sealed record DetectedRange(double Start, double End, int X, int Y, int W, int H);
+
+public sealed record MediaGeometry(int Width, int Height, double Fps, double Duration, bool Interlaced);
+
+public sealed record EngineProgress(string Stage, double? Done, string Text);
+
+/// <summary>One selection as saved in session.json.</summary>
+public sealed class SelectionDefinition
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public string Name { get; set; } = "";
+    public bool Renamed { get; set; }
+    public SelectionMode Mode { get; set; }
+    /// <summary>The user switched the type on the card: no more suggestions.</summary>
+    public bool ModeChosen { get; set; }
+    public BoxAt? Box { get; set; }
+    public double Interval { get; set; }
+    public double Threshold { get; set; }
+    public string? Weights { get; set; }
+    public string? ScanFile { get; set; }
+    /// <summary>[start, end] spans the user deleted.</summary>
+    public List<double[]> Excluded { get; set; } = [];
+}
+
+/// <summary>session.json of one file.</summary>
+public sealed class EditSessionFile
+{
+    public int Version { get; set; } = 1;
+    /// <summary>Counter for default names: 新选区, 新选区2, ...</summary>
+    public int NextNumber { get; set; } = 1;
+    public List<SelectionDefinition> Selections { get; set; } = [];
+}

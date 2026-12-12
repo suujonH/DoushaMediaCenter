@@ -44,6 +44,7 @@ public sealed class McpServerTests : IAsyncLifetime
             Database = _db.Database,
             Transcode = new TranscodeService(_db.Database, pipeline, tasks, files),
             Files = files,
+            Workers = new WorkerStore(_db.App),
             Tasks = tasks,
             AppSettings = new AppSettings(),
             McpSettings = () => _mcpSettings,

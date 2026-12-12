@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace DoushaMediaCenter.Tests;
 
-/// <summary>A private copy of the committed resource.db in a temp folder, deleted on dispose.</summary>
+/// <summary>A private copy of the committed resource.db and app.db in a temp folder, deleted on dispose.</summary>
 public sealed class TestDatabase : IDisposable
 {
     public TestDatabase()
@@ -11,12 +11,16 @@ public sealed class TestDatabase : IDisposable
         Directory = Path.Combine(Path.GetTempPath(), "dmc-tests", Guid.NewGuid().ToString("N"));
         System.IO.Directory.CreateDirectory(Directory);
         var path = Path.Combine(Directory, ResourceDatabase.FileName);
-        File.Copy(Locate(), path);
+        File.Copy(Locate(ResourceDatabase.FileName), path);
         Database = new ResourceDatabase(path);
+        var appPath = Path.Combine(Directory, AppDatabase.FileName);
+        File.Copy(Locate(AppDatabase.FileName), appPath);
+        App = new AppDatabase(appPath);
     }
 
     public string Directory { get; }
     public ResourceDatabase Database { get; }
+    public AppDatabase App { get; }
 
     /// <summary>Records a 1920×1080 video with one stereo AAC track.</summary>
     public string AddVideo(string? sha256 = null, int width = 1920, int height = 1080, long bitRate = 8_000_000)
@@ -53,17 +57,17 @@ public sealed class TestDatabase : IDisposable
         }
     }
 
-    internal static string Locate()
+    internal static string Locate(string fileName = ResourceDatabase.FileName)
     {
-        var local = Path.Combine(AppContext.BaseDirectory, "schema", ResourceDatabase.FileName);
+        var local = Path.Combine(AppContext.BaseDirectory, "schema", fileName);
         if (File.Exists(local))
             return local;
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "DoushaMediaCenter", ResourceDatabase.FileName);
+            var candidate = Path.Combine(dir.FullName, "DoushaMediaCenter", fileName);
             if (File.Exists(candidate))
                 return candidate;
         }
-        throw new FileNotFoundException("resource.db not found");
+        throw new FileNotFoundException($"{fileName} not found");
     }
 }

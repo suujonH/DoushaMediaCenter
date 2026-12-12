@@ -1,0 +1,39 @@
+using Avalonia.Controls;
+using DoushaMediaCenter.Settings;
+
+namespace DoushaMediaCenter.Views.Settings;
+
+/// <summary>编辑: defaults for selection scanning, plus engine and model paths.</summary>
+public sealed class EditSettingsView : UserControl
+{
+    private sealed record IntervalOption(string Text, double Value)
+    {
+        public override string ToString() => Text;
+    }
+
+    public EditSettingsView()
+    {
+        var settings = App.Current.Pipeline;
+        var edit = settings.Value.Edit;
+        var form = new SettingsForm(settings.Save);
+
+        // One option per EditSettings.Intervals entry, in the same order.
+        var intervals = EditSettings.Intervals
+            .Select(v => new IntervalOption(v == 0 ? "每帧" : $"{v:0.##} 秒", v)).ToList();
+        form.Choice("扫描间隔", intervals, () => intervals.First(o => o.Value == edit.EffectiveInterval),
+            v => edit.ScanInterval = v.Value);
+        form.Tip("新选区的默认间隔，可在编辑窗口里逐个修改");
+        form.Number("检测阈值", () => edit.Threshold, v => edit.Threshold = v, 0.05, 0.95, 0.05, "0.00");
+
+        var advanced = form.Advanced();
+        advanced.Text("Python", () => edit.Python, v => edit.Python = string.IsNullOrWhiteSpace(v) ? "python" : v.Trim());
+        advanced.Folder("LTX 模型目录", () => edit.LtxModel, v => edit.LtxModel = v ?? "");
+        advanced.Text("马赛克模型", () => edit.MosaicModel, v => edit.MosaicModel = v ?? "");
+        advanced.Text("基础检测模型", () => edit.BaseModel, v => edit.BaseModel = v ?? "");
+        advanced.Number("训练轮数", () => edit.TrainEpochs, v => edit.TrainEpochs = (int)v, 1, 100);
+        advanced.Number("遮罩扩展 (像素)", () => edit.MaskDilate, v => edit.MaskDilate = (int)v, 0, 64);
+        advanced.Toggle("使用 TensorRT", () => edit.UseTensorRt, v => edit.UseTensorRt = v);
+        advanced.Choice("去除引擎", new[] { "ltx", "opencv" }, () => edit.Engine, v => edit.Engine = v);
+        Content = form.Panel;
+    }
+}

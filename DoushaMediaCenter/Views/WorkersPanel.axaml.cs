@@ -14,16 +14,23 @@ public partial class WorkersPanel : UserControl
     public static readonly TimeSpan OnlineWindow = TimeSpan.FromSeconds(45);
 
     private readonly TranscodeService _service;
+    private readonly WorkerStore _workers;
 
     public WorkersPanel() : this(App.Current.Transcode)
     {
     }
 
-    public WorkersPanel(TranscodeService service)
+    public WorkersPanel(TranscodeService service) : this(service, App.Current.Workers)
+    {
+    }
+
+    public WorkersPanel(TranscodeService service, WorkerStore workers)
     {
         InitializeComponent();
         _service = service;
+        _workers = workers;
         service.Store.Changed += () => Dispatcher.UIThread.Post(Reload);
+        workers.Changed += () => Dispatcher.UIThread.Post(Reload);
         new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => Reload()).Start();
         App.Current.DispatchStatusChanged += () => Dispatcher.UIThread.Post(Reload);
 
@@ -31,7 +38,7 @@ public partial class WorkersPanel : UserControl
         RemoveItem.Click += (_, _) =>
         {
             if (Workers.SelectedItem is WorkerRow row)
-                service.Store.DeleteWorker(row.Id);
+                workers.DeleteWorker(row.Id);
         };
         Reload();
     }
@@ -43,7 +50,7 @@ public partial class WorkersPanel : UserControl
             var jobs = _service.Store.List().Where(j => j.State == JobState.Running && j.WorkerId != null)
                 .ToLookup(j => j.WorkerId!);
             var selected = (Workers.SelectedItem as WorkerRow)?.Id;
-            var rows = _service.Store.ListWorkers().Select(w => new WorkerRow(w, jobs[w.Id].ToList())).ToList();
+            var rows = _workers.ListWorkers().Select(w => new WorkerRow(w, jobs[w.Id].ToList())).ToList();
             Workers.ItemsSource = rows;
             Workers.SelectedItem = rows.FirstOrDefault(r => r.Id == selected);
             EmptyText.IsVisible = rows.Count == 0;

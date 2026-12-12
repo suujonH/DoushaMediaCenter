@@ -4,6 +4,7 @@ using Avalonia.Markup.Xaml;
 using DoushaMediaCenter.Catalog;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Dispatch;
+using DoushaMediaCenter.Edit;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Mcp;
@@ -27,24 +28,28 @@ public partial class App : Application
     public App()
     {
         Log.CaptureTrace();
-        AppSettings = new JsonSettings<AppSettings>(Settings.AppSettings.FileName);
+        AppDatabase = AppDatabase.Prepare(AppContext.BaseDirectory);
         Database = ResourceDatabase.Prepare(AppContext.BaseDirectory);
-        Log.AttachDatabase(Database);
+        LegacyMigration.Run(AppDatabase, Database);
+        Log.AttachDatabase(AppDatabase);
+        AppSettings = new JsonSettings<AppSettings>(AppDatabase, "app", Settings.AppSettings.FileName);
         UiSettings = new JsonSettings<UiSettings>(Settings.UiSettings.FileName);
         Theme = new ThemeManager(UiSettings);
         Layout = new JsonSettings<LayoutSettings>(LayoutSettings.FileName);
         Tasks = new TaskCenter();
         Files = new FileRegistry(Database, Tasks);
-        Pipeline = new JsonSettings<PipelineSettings>(PipelineSettings.FileName);
+        Pipeline = new JsonSettings<PipelineSettings>(AppDatabase, "pipeline", PipelineSettings.FileName);
+        Workers = new WorkerStore(AppDatabase);
         if (Pipeline.Value.Normalize())
             Pipeline.Save();
         Transcode = new TranscodeService(Database, Pipeline, Tasks, Files);
-        DispatchService = new DispatchService(Transcode.Store, () => Pipeline.Value.Dispatch, new S3DispatchStorage(Pipeline, Transcode));
+        DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch, new S3DispatchStorage(Pipeline, Transcode));
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
         PipelineSettingsChanged += () => _ = Task.Run(Transcode.StartPendingWork);
         Libraries = new LibraryService(Database, Pipeline);
         Publisher = new CatalogPublisher(Database, Pipeline);
+        Edit = new EditService(Pipeline);
         Mcp = new McpHost(this);
     }
 
@@ -52,7 +57,11 @@ public partial class App : Application
 
     public JsonSettings<AppSettings> AppSettings { get; }
 
+    public AppDatabase AppDatabase { get; }
+
     public ResourceDatabase Database { get; }
+
+    public WorkerStore Workers { get; }
 
     public JsonSettings<UiSettings> UiSettings { get; }
 
@@ -76,6 +85,8 @@ public partial class App : Application
 
     public CatalogPublisher Publisher { get; }
 
+    public EditService Edit { get; }
+
     public McpHost Mcp { get; }
 
     /// <summary>Dispatch server state shown in Settings, e.g. "运行中：http://0.0.0.0:8780".</summary>
@@ -96,7 +107,10 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        // Fail fast if resource.db is missing or unreadable.
+        // Fail fast if app.db or resource.db is missing or unreadable.
+        using (AppDatabase.Open())
+        {
+        }
         using (Database.Open())
         {
         }

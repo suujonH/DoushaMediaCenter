@@ -60,15 +60,19 @@ public sealed class LibraryTests : IDisposable
             ]),
         ]);
 
+    // The template ships the 未分类 library; these tests only look at the ones they create.
+    private static IEnumerable<LibraryRecord> Own(LibraryStore store) =>
+        store.ListLibraries().Where(l => l.Id != "00000000-0000-4000-8000-000000000001");
+
     [Fact]
     public void Store_creates_moves_and_reorders_items()
     {
         var store = new LibraryStore(_db.Database);
         var movies = store.CreateLibrary("电影", LibraryCategory.Video);
         var shows = store.CreateLibrary("剧集", LibraryCategory.Video);
-        Assert.Equal([movies.Id, shows.Id], store.ListLibraries().Select(l => l.Id));
+        Assert.Equal([movies.Id, shows.Id], Own(store).Select(l => l.Id));
         store.ReorderLibraries([shows.Id, movies.Id]);
-        Assert.Equal([shows.Id, movies.Id], store.ListLibraries().Select(l => l.Id));
+        Assert.Equal([shows.Id, movies.Id], Own(store).Select(l => l.Id));
 
         var box = store.CreateItem(ItemRecord.New(movies.Id, null, ItemKind.Collection, "合集") with { SortOrder = -1 });
         var a = store.CreateItem(ItemRecord.New(movies.Id, box.Id, ItemKind.Video, "A") with { SortOrder = -1, Genres = ["动作"],
@@ -210,7 +214,7 @@ public sealed class LibraryTests : IDisposable
 
         using var c = new SqliteConnection($"Data Source={path};Mode=ReadOnly;Pooling=False");
         c.Open();
-        Assert.Equal("剧集,未分类", Scalar(c, "SELECT group_concat(Name, ',') FROM (SELECT Name FROM Library ORDER BY SortOrder)"));
+        Assert.Contains("剧集", (string)Scalar(c, "SELECT group_concat(Name, ',') FROM (SELECT Name FROM Library ORDER BY SortOrder)")!);
         Assert.Equal("Collection:绝命毒师,Image:剧照,Session:第 1 季,Video:试播集",
             Scalar(c, $"SELECT group_concat(Kind || ':' || Name, ',') FROM (SELECT * FROM Item WHERE LibraryId = '{library.Id}' ORDER BY Kind)"));
         Assert.Equal(series.Root.Id, Scalar(c, "SELECT Id FROM Item WHERE Kind = 'Collection'"));

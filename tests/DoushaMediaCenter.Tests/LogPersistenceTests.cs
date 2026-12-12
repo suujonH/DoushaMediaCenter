@@ -9,7 +9,7 @@ public class LogPersistenceTests
 
     private static List<(string Level, string Message, string Session)> Rows(TestDatabase db)
     {
-        using var connection = db.Database.Open();
+        using var connection = db.App.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT Level, Message, Session FROM Log ORDER BY Id";
         using var reader = command.ExecuteReader();
@@ -26,7 +26,7 @@ public class LogPersistenceTests
         var writer = new LogWriter("session-a");
         writer.Enqueue(Entry(1));
         writer.Enqueue(Entry(2));
-        writer.Attach(db.Database);
+        writer.Attach(db.App);
         writer.Enqueue(Entry(3));
         Assert.True(writer.Flush(TimeSpan.FromSeconds(10)));
         var rows = Rows(db);
@@ -40,7 +40,7 @@ public class LogPersistenceTests
     {
         using var db = new TestDatabase();
         var writer = new LogWriter("session-b");
-        writer.Attach(db.Database);
+        writer.Attach(db.App);
         for (var i = 0; i < 1200; i++)
             writer.Enqueue(Entry(i));
         Assert.True(writer.Flush(TimeSpan.FromSeconds(20)));

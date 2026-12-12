@@ -16,6 +16,7 @@ public sealed class JobStageTests : IDisposable
     private readonly PipelineSettings _pipeline;
     private readonly TranscodeService _service;
     private readonly DispatchService _dispatch;
+    private readonly WorkerStore _workers;
     private readonly string _original;
     private readonly string _sha;
 
@@ -40,7 +41,8 @@ public sealed class JobStageTests : IDisposable
         {
             BucketFactory = _ => _bucket,
         };
-        _dispatch = new DispatchService(_service.Store, () => new DispatchSettings { JoinSecret = "x" }, new FakeStorage());
+        _workers = new WorkerStore(_db.App);
+        _dispatch = new DispatchService(_service.Store, _workers, () => new DispatchSettings { JoinSecret = "x" }, new FakeStorage());
     }
 
     public void Dispose() => _db.Dispose();
@@ -65,8 +67,8 @@ public sealed class JobStageTests : IDisposable
 
     private WorkerRecord Worker()
     {
-        Store.AddWorker("w", "worker", "hash", null);
-        return Store.ListWorkers()[0];
+        _workers.AddWorker("w", "worker", "hash", null);
+        return _workers.ListWorkers()[0];
     }
 
     [Fact]
@@ -323,8 +325,6 @@ public sealed class JobStageTests : IDisposable
 
         void Legacy(string id, string state, string? phase = null, string? worker = null, double? progress = null, string? error = null)
         {
-            if (worker != null)
-                _db.Execute("INSERT OR IGNORE INTO Worker (Id, Name, TokenHash, CreatedAt, LastSeen) VALUES ($w, 'w', $w, 0, 0)", ("$w", worker));
             _db.Execute("INSERT INTO TranscodeJob (Id, Sha256, FileName, Preset, Plan, State, Phase, Progress, WorkerId, Error, CreatedAt, UpdatedAt) " +
                         "VALUES ($id, $sha, 'a.mkv', 'p', $plan, $state, $phase, $progress, $worker, $error, 1, 1)",
                 ("$id", id), ("$sha", _sha), ("$plan", plan), ("$state", state), ("$phase", phase), ("$progress", progress), ("$worker", worker), ("$error", error));

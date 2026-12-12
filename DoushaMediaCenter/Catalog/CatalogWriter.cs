@@ -241,6 +241,14 @@ public static class CatalogWriter
         CatalogLibraries? libraries = null)
     {
         libraries ??= CatalogLibraries.Empty;
+        // The template seeds an empty 「未分类」 library; the catalog adds its own one below, so skip the seeded row
+        // while nothing has been put into it.
+        if (libraries.Libraries.Any(l => l.Name == DefaultLibraryName && libraries.Items.All(i => i.LibraryId != l.Id)))
+            libraries = libraries with
+            {
+                Libraries = libraries.Libraries
+                    .Where(l => l.Name != DefaultLibraryName || libraries.Items.Any(i => i.LibraryId == l.Id)).ToList(),
+            };
         var temp = path + ".tmp";
         File.Delete(temp);
         var connectionString = new SqliteConnectionStringBuilder

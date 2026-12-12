@@ -17,6 +17,8 @@ public sealed class McpBackend
 
     public required TranscodeService Transcode { get; init; }
 
+    public WorkerStore? Workers { get; init; }
+
     public FileRegistry? Files { get; init; }
 
     public TaskCenter? Tasks { get; init; }

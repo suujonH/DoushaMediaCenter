@@ -95,6 +95,7 @@ public partial class MainWindow : ChromeWindow
                 return;
             ShowJob(job);
         };
+        transcodePanel.EditOpening += () => _player.Pause();
         transcodePanel.JobReplaced += job =>
         {
             if (_shownJob?.Id == job.Id)

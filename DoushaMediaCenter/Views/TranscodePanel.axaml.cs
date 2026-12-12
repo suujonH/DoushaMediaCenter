@@ -38,6 +38,9 @@ public partial class TranscodePanel : UserControl
     /// <summary>A file was replaced by its processed version (new hash): the job to show again.</summary>
     public event Action<TranscodeJobRecord>? JobReplaced;
 
+    /// <summary>The edit window is about to open (the main player should pause).</summary>
+    public event Action? EditOpening;
+
     /// <summary>Every job in the list, in order.</summary>
     public IEnumerable<TranscodeJobRecord> AllJobs => _rows.Select(r => r.Record);
 
@@ -112,7 +115,10 @@ public partial class TranscodePanel : UserControl
         ProcessItem.Click += (_, _) =>
         {
             if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
-                new ProcessWindow(row.Record, job => JobReplaced?.Invoke(job)).Show(owner);
+            {
+                EditOpening?.Invoke();
+                new EditWindow(row.Record, job => JobReplaced?.Invoke(job)).Show(owner);
+            }
         };
         LibraryItem.Click += (_, _) =>
         {
@@ -184,7 +190,8 @@ public partial class TranscodePanel : UserControl
         RemoveItem.IsEnabled = SelectedRows().Any(r => r.Record.IsFinished);
         CopyErrorItem.IsEnabled = SelectedRows().Any(r => r.Error != null);
         LibraryItem.IsEnabled = SelectedRows().Count > 0;
-        ProcessItem.IsEnabled = SelectedRows().LastOrDefault() is { } last && !last.Record.IsFinished && last.State != JobState.Running;
+        // Any job state; the window locates the file itself (no NAS access here).
+        ProcessItem.IsEnabled = SelectedRows().LastOrDefault() != null;
         UploadItem.IsEnabled = SelectedRows().Any(r => r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running));
     }
 
@@ -225,7 +232,7 @@ public partial class TranscodePanel : UserControl
         try
         {
             jobs = _service.Store.List();
-            workers = _service.Store.ListWorkers().ToDictionary(w => w.Id, w => w.Name);
+            workers = App.Current.Workers.ListWorkers().ToDictionary(w => w.Id, w => w.Name);
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {

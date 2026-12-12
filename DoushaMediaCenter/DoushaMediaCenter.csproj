@@ -43,6 +43,7 @@
   <ItemGroup>
     <!-- Schema template; the live database next to the exe is created and upgraded from it at start. -->
     <None Include="resource.db" Link="schema\resource.db" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="app.db" Link="schema\app.db" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Tools\delogo\*.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

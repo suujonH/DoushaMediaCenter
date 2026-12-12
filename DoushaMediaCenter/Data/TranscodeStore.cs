@@ -37,13 +37,10 @@ public sealed record TranscodeJobRecord(
     public StageRecord Stage(JobStage stage) => Stages.First(s => s.Stage == stage);
 }
 
-public sealed record WorkerRecord(
-    string Id, string Name, string? Host, string? Version, int Slots, DateTimeOffset CreatedAt, DateTimeOffset LastSeen);
-
 public sealed record TranscodeOutputRecord(string Sha256, string JobId, string Manifest, DateTimeOffset CompletedAt, string FileName);
 
 /// <summary>
-/// Rows of TranscodeJob, TranscodeOutput and Worker. Called from the UI, tasks and the dispatch server's request
+/// Rows of TranscodeJob and TranscodeOutput. Called from the UI, tasks and the dispatch server's request
 /// threads; every write raises <see cref="Changed"/> (on the writing thread).
 /// </summary>
 public sealed partial class TranscodeStore(ResourceDatabase database)
@@ -201,10 +198,16 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             ("$now", now), ("$id", id), ("$worker", workerId));
         if (updated == 0)
             return false;
+        // New output replaces the file's current one (retired, not deleted); File.OutputId points at the new row.
+        Run(connection, "DELETE FROM TranscodeOutput WHERE Id = $id", ("$id", id));
         Run(connection,
-            "INSERT INTO TranscodeOutput (Sha256, JobId, Manifest, CompletedAt) SELECT Sha256, Id, $manifest, $now FROM TranscodeJob WHERE Id = $id " +
-            "ON CONFLICT (Sha256) DO UPDATE SET JobId = excluded.JobId, Manifest = excluded.Manifest, CompletedAt = excluded.CompletedAt",
+            "INSERT INTO TranscodeOutput (Id, Sha256, JobId, StorageId, Prefix, Manifest, CompletedAt) " +
+            "SELECT Id, Sha256, Id, OutputStorageId, 'media/' || Sha256 || '/', $manifest, $now FROM TranscodeJob WHERE Id = $id",
             ("$manifest", manifest), ("$now", now), ("$id", id));
+        Run(connection,
+            "UPDATE TranscodeOutput SET Retired = 1 WHERE Id = (SELECT OutputId FROM File WHERE Sha256 = (SELECT Sha256 FROM TranscodeJob WHERE Id = $id))",
+            ("$id", id));
+        Run(connection, "UPDATE File SET OutputId = $id WHERE Sha256 = (SELECT Sha256 FROM TranscodeJob WHERE Id = $id)", ("$id", id));
         Upsert(connection, id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
         Upsert(connection, id, new StageRecord(JobStage.Process, StageState.Done, 100));
         transaction.Commit();
@@ -255,8 +258,8 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
     {
         using var connection = database.Open();
         using var command = Command(connection,
-            "SELECT o.Sha256, o.JobId, o.Manifest, o.CompletedAt, coalesce(j.FileName, o.Sha256) FROM TranscodeOutput o " +
-            "LEFT JOIN TranscodeJob j ON j.Id = o.JobId ORDER BY o.CompletedAt");
+            "SELECT f.Sha256, o.JobId, o.Manifest, o.CompletedAt, coalesce(j.FileName, f.Sha256) FROM File f " +
+            "JOIN TranscodeOutput o ON o.Id = f.OutputId LEFT JOIN TranscodeJob j ON j.Id = o.JobId ORDER BY o.CompletedAt");
         using var reader = command.ExecuteReader();
         var list = new List<TranscodeOutputRecord>();
         while (reader.Read())
@@ -264,32 +267,6 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
                 DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)), reader.GetString(4)));
         return list;
     }
-
-    // Workers
-
-    public void AddWorker(string id, string name, string tokenHash, string? host)
-    {
-        var now = Now();
-        Execute("INSERT INTO Worker (Id, Name, TokenHash, Host, CreatedAt, LastSeen) VALUES ($id, $name, $token, $host, $now, $now)",
-            ("$id", id), ("$name", name), ("$token", tokenHash), ("$host", host), ("$now", now));
-    }
-
-    public WorkerRecord? FindWorkerByToken(string tokenHash) =>
-        QueryWorkers("SELECT Id, Name, Host, Version, Slots, CreatedAt, LastSeen FROM Worker WHERE TokenHash = $token",
-            ("$token", tokenHash)).FirstOrDefault();
-
-    public IReadOnlyList<WorkerRecord> ListWorkers() =>
-        QueryWorkers("SELECT Id, Name, Host, Version, Slots, CreatedAt, LastSeen FROM Worker ORDER BY Name");
-
-    public void Heartbeat(string id, int slots, string? host, string? version) =>
-        Execute("UPDATE Worker SET Slots = $slots, Host = coalesce($host, Host), Version = coalesce($version, Version), LastSeen = $now WHERE Id = $id",
-            ("$slots", slots), ("$host", host), ("$version", version), ("$now", Now()), ("$id", id));
-
-    /// <summary>Records that the worker made a request; does not raise <see cref="Changed"/>.</summary>
-    public void TouchWorker(string id) =>
-        Execute("UPDATE Worker SET LastSeen = $now WHERE Id = $id", ("$now", Now()), ("$id", id), ("$quiet", 1));
-
-    public void DeleteWorker(string id) => Execute("DELETE FROM Worker WHERE Id = $id", ("$id", id));
 
     // Helpers
 
@@ -381,18 +358,6 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
         if (count > 0)
             Changed?.Invoke();
         return count;
-    }
-
-    private List<WorkerRecord> QueryWorkers(string sql, params (string Name, object? Value)[] values)
-    {
-        using var connection = database.Open();
-        using var command = Command(connection, sql, values);
-        using var reader = command.ExecuteReader();
-        var list = new List<WorkerRecord>();
-        while (reader.Read())
-            list.Add(new WorkerRecord(reader.GetString(0), reader.GetString(1), Text(reader, 2), Text(reader, 3), reader.GetInt32(4),
-                Time(reader, 5)!.Value, Time(reader, 6)!.Value));
-        return list;
     }
 
     private static string? Text(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? null : reader.GetString(i);

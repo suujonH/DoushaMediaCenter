@@ -18,6 +18,8 @@ public sealed class PipelineSettings
 
     public AudioSettings Audio { get; set; } = new();
 
+    public EditSettings Edit { get; set; } = new();
+
     public DispatchSettings Dispatch { get; set; } = new();
 
     public PublishSettings Publish { get; set; } = new();
@@ -136,6 +138,40 @@ public sealed class AudioSettings
     public double LoudnessTarget { get; set; } = -16;
 
     public double TruePeak { get; set; } = -1.5;
+}
+
+/// <summary>编辑: selection detection, per-selection fine-tuning and removal (Tools/delogo).</summary>
+public sealed class EditSettings
+{
+    /// <summary>Scan intervals offered, in seconds; 0 = every frame.</summary>
+    public static readonly double[] Intervals = [0, 0.25, 0.5, 1, 2];
+
+    public string Python { get; set; } = "python";
+
+    public string LtxModel { get; set; } = "E:/models/ltx/LTX-Video-0.9.8-13B-distilled";
+
+    public string MosaicModel { get; set; } = "E:/models/rfdetr/rfdetr-v6.onnx";
+
+    public string BaseModel { get; set; } = "E:/models/rfdetr/rf-detr-seg-medium.pt";
+
+    public double ScanInterval { get; set; } = 0.5;
+
+    public double Threshold { get; set; } = 0.5;
+
+    public int TrainEpochs { get; set; } = 10;
+
+    public int MaskDilate { get; set; } = 8;
+
+    public bool UseTensorRt { get; set; }
+
+    /// <summary>"ltx" or "opencv" (quick stand-in for testing).</summary>
+    public string Engine { get; set; } = "ltx";
+
+    [JsonIgnore]
+    public double EffectiveInterval => Intervals.Contains(ScanInterval) ? ScanInterval : 0.5;
+
+    [JsonIgnore]
+    public string Providers => UseTensorRt ? "tensorrt,cuda,cpu" : "cuda,cpu";
 }
 
 public sealed class DispatchSettings

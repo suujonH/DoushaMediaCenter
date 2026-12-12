@@ -21,7 +21,7 @@
                         <MenuItem x:Name="CancelItem" Header="取消" />
                         <MenuItem x:Name="UploadItem" Header="上传到分发桶" />
                         <MenuItem x:Name="LibraryItem" Header="加入媒体库…" />
-                        <MenuItem x:Name="ProcessItem" Header="处理…" />
+                        <MenuItem x:Name="ProcessItem" Header="编辑…" />
                         <Separator />
                         <MenuItem x:Name="CopyErrorItem" Header="复制错误信息" />
                         <MenuItem x:Name="RemoveItem" Header="从列表移除" />

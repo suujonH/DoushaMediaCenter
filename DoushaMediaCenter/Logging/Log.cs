@@ -29,7 +29,7 @@ public static class Log
     internal static LogWriter Writer { get; } = new(Guid.NewGuid().ToString("N"));
 
     /// <summary>Starts persisting; entries written earlier in this run are written first.</summary>
-    public static void AttachDatabase(Data.ResourceDatabase database) => Writer.Attach(database);
+    public static void AttachDatabase(Data.ISqliteDatabase database) => Writer.Attach(database);
 
     /// <summary>Writes what is still queued; call on exit. Later entries are shown but not persisted.</summary>
     public static void Flush() => Writer.Flush(TimeSpan.FromSeconds(3));

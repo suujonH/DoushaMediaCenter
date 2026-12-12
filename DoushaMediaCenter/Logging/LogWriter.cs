@@ -5,7 +5,7 @@ using Microsoft.Data.Sqlite;
 namespace DoushaMediaCenter.Logging;
 
 /// <summary>
-/// Persists every log entry to the Log table of resource.db, without limit. Enqueue never blocks; a single background
+/// Persists every log entry to the Log table of app.db, without limit. Enqueue never blocks; a single background
 /// task inserts in batches inside transactions. Entries queued before <see cref="Attach"/> wait in the channel.
 /// </summary>
 public sealed class LogWriter
@@ -13,7 +13,7 @@ public sealed class LogWriter
     private const int BatchSize = 500;
 
     private readonly Channel<LogEntry> _queue = Channel.CreateUnbounded<LogEntry>(new UnboundedChannelOptions { SingleReader = true });
-    private readonly TaskCompletionSource<ResourceDatabase?> _database = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<ISqliteDatabase?> _database = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _worker;
 
     public LogWriter(string session)
@@ -28,7 +28,7 @@ public sealed class LogWriter
     public void Enqueue(LogEntry entry) => _queue.Writer.TryWrite(entry);
 
     /// <summary>Starts writing to <paramref name="database"/>; everything queued so far is written first.</summary>
-    public void Attach(ResourceDatabase database) => _database.TrySetResult(database);
+    public void Attach(ISqliteDatabase database) => _database.TrySetResult(database);
 
     /// <summary>Stops accepting entries and waits (up to <paramref name="timeout"/>) until the queue is written.</summary>
     public bool Flush(TimeSpan timeout)

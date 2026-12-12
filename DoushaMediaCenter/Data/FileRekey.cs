@@ -13,22 +13,40 @@ public static class FileRekey
     /// through the foreign keys) and MediaEdit at it, drops the edits that are now in the file, resets the file's unfinished
     /// transcode jobs to "awaiting confirmation", and deletes the old File row.
     /// </summary>
+    /// <param name="archivePath">Archive key of the rewritten file; null keeps the old one.</param>
     /// <param name="localPath">Where the rewritten file is; null if the app has no local copy.</param>
     public static void Run(ResourceDatabase database, string oldSha256, FileRecord newFile, string? localPath, string newFileName,
-        IEnumerable<MediaField> appliedEdits)
+        IEnumerable<MediaField> appliedEdits, string? archivePath = null)
     {
         if (oldSha256 == newFile.Sha256)
             throw new InvalidOperationException("新旧 SHA-256 相同");
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction();
 
-        var created = Run(connection,
-            "INSERT INTO File (Sha256, Size, LastModified, Mime, Imported, LocalPath) " +
-            "SELECT $new, $size, $modified, $mime, Imported, $path FROM File WHERE Sha256 = $old",
-            ("$new", newFile.Sha256), ("$size", newFile.Size), ("$modified", newFile.LastModified.ToUnixTimeMilliseconds()),
-            ("$mime", newFile.Mime), ("$path", localPath), ("$old", oldSha256));
-        if (created == 0)
-            throw new InvalidOperationException("数据库中没有这个文件的记录");
+        string uid, archiveStorageId, archiveKey, outputId;
+        bool imported;
+        using (var select = connection.CreateCommand())
+        {
+            select.CommandText = "SELECT Uid, Imported, ArchiveStorageId, ArchivePath, OutputId FROM File WHERE Sha256 = $old";
+            select.Parameters.AddWithValue("$old", oldSha256);
+            using var reader = select.ExecuteReader();
+            if (!reader.Read())
+                throw new InvalidOperationException("数据库中没有这个文件的记录");
+            uid = reader.GetString(0);
+            imported = reader.GetInt64(1) != 0;
+            archiveStorageId = reader.IsDBNull(2) ? null! : reader.GetString(2);
+            archiveKey = reader.IsDBNull(3) ? null! : reader.GetString(3);
+            outputId = reader.IsDBNull(4) ? null! : reader.GetString(4);
+        }
+
+        // Frees the unique Uid / archive slots for the new row.
+        Run(connection, "UPDATE File SET Uid = Uid || '-old', ArchivePath = NULL WHERE Sha256 = $old", ("$old", oldSha256));
+        Run(connection,
+            "INSERT INTO File (Sha256, Uid, Size, LastModified, Mime, Imported, LocalPath, ArchiveStorageId, ArchivePath, OutputId) " +
+            "VALUES ($new, $uid, $size, $modified, $mime, $imported, $path, $storage, $archive, $output)",
+            ("$new", newFile.Sha256), ("$uid", uid), ("$size", newFile.Size), ("$modified", newFile.LastModified.ToUnixTimeMilliseconds()),
+            ("$mime", newFile.Mime), ("$imported", imported ? 1 : 0), ("$path", localPath), ("$storage", archiveStorageId),
+            ("$archive", archivePath ?? archiveKey), ("$output", outputId));
 
         foreach (var field in appliedEdits)
         {

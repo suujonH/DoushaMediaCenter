@@ -11,6 +11,7 @@ public static class SettingsPages
         new("存储", () => new StorageSettingsView()),
         new("转码预设", () => new PresetSettingsView()),
         new("音频", () => new AudioSettingsView()),
+        new("编辑", () => new EditSettingsView()),
         new("分发 Worker", () => new DispatchSettingsView()),
         new("刮削", () => new ScrapeSettingsView()),
         new("发布", () => new PublishSettingsView()),

@@ -288,9 +288,10 @@ public sealed class McpTools(McpBackend backend)
     [Description("已加入的转码 Worker（在线状态、槽位、正在运行的任务）。Registered workers: online, slots, running jobs.")]
     public string ListWorkers()
     {
+        var store = backend.Workers ?? throw Fail("Worker 列表不可用 / worker list unavailable");
         var running = backend.Jobs.List().Where(j => j.State == JobState.Running).ToList();
         var now = DateTimeOffset.UtcNow;
-        var workers = backend.Jobs.ListWorkers().Select(w => new
+        var workers = store.ListWorkers().Select(w => new
         {
             w.Id,
             w.Name,

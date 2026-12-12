@@ -17,7 +17,7 @@ public enum DispatchResult
 }
 
 /// <summary>Server side of the dispatch protocol, independent of HTTP. Thread-safe; state lives in resource.db.</summary>
-public sealed class DispatchService(TranscodeStore store, Func<DispatchSettings> settings, IDispatchStorage storage)
+public sealed class DispatchService(TranscodeStore store, WorkerStore workers, Func<DispatchSettings> settings, IDispatchStorage storage)
 {
     /// <summary>A job claimed longer ago than this and missing from the worker's heartbeat was lost by a restart.</summary>
     private static readonly TimeSpan LostAfter = TimeSpan.FromMinutes(2);
@@ -36,7 +36,7 @@ public sealed class DispatchService(TranscodeStore store, Func<DispatchSettings>
         var id = Guid.CreateVersion7().ToString();
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var name = string.IsNullOrWhiteSpace(request.Name) ? "Worker" : request.Name.Trim();
-        store.AddWorker(id, name, HashToken(token), Json(request.Host));
+        workers.AddWorker(id, name, HashToken(token), Json(request.Host));
         Log.Info("Dispatch", $"Worker registered: {name} ({id})");
         return new RegisterResponse(id, token);
     }
@@ -46,16 +46,16 @@ public sealed class DispatchService(TranscodeStore store, Func<DispatchSettings>
     {
         if (string.IsNullOrEmpty(token))
             return null;
-        var worker = store.FindWorkerByToken(HashToken(token));
+        var worker = workers.FindWorkerByToken(HashToken(token));
         if (worker != null)
-            store.TouchWorker(worker.Id);
+            workers.TouchWorker(worker.Id);
         return worker;
     }
 
     public HeartbeatResponse Heartbeat(WorkerRecord worker, HeartbeatRequest request)
     {
         var running = request.Running ?? [];
-        store.Heartbeat(worker.Id, request.Slots, Json(request.Host), request.Version);
+        workers.Heartbeat(worker.Id, request.Slots, Json(request.Host), request.Version);
         store.TouchJobs(worker.Id, running);
         var lost = store.FailLost(DateTimeOffset.MinValue, worker.Id, running.ToHashSet(), DateTimeOffset.UtcNow - LostAfter);
         if (lost > 0)

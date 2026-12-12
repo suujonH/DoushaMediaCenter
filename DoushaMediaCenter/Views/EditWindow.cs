@@ -1,0 +1,950 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using DoushaMediaCenter.Controls;
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Edit;
+using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Playback;
+using DoushaMediaCenter.Playback.Mpv;
+using SelectionMode = DoushaMediaCenter.Edit.SelectionMode;
+
+namespace DoushaMediaCenter.Views;
+
+/// <summary>
+/// Editing of one video (from the transcode list's menu). 视频: selections (target / area / mosaic) are detected over the
+/// whole file, fine-tuned and scanned; 试看 shows a short processed clip against the original, 预览去除 writes the whole
+/// file to a temporary place and the result can then replace the file (new hash). 音频: nothing yet.
+/// </summary>
+public sealed class EditWindow : ChromeWindow
+{
+    private enum Mode { Edit, Clip, Trial }
+
+    private static readonly (string Text, double Value)[] Intervals =
+        [("每帧", 0), ("0.25 秒", 0.25), ("0.5 秒", 0.5), ("1 秒", 1), ("2 秒", 2)];
+
+    private readonly TranscodeJobRecord _job;
+    private readonly Action<TranscodeJobRecord> _replaced;
+    private readonly MpvPlayer _player = new();
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Dictionary<SelectionSlot, CancellationTokenSource> _runs = [];
+
+    private readonly SelectionList _list = new();
+    private readonly RangeList _ranges = new();
+    private readonly SelectionTimeline _timeline = new();
+    private readonly DetectionOverlay _overlay = new();
+    private readonly ContentControl _page = new();
+    private readonly TextBlock _message = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7,
+    };
+    private readonly ComboBox _interval = new() { ItemsSource = Intervals.Select(i => i.Text).ToList(), Width = 100 };
+    private readonly NumericUpDown _threshold = new()
+    {
+        Minimum = 0.05m, Maximum = 0.95m, Increment = 0.05m, FormatString = "0.00", Width = 120,
+    };
+    private readonly StackPanel _toolbar = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly Button _play = new() { Content = "▶", Width = 40, Focusable = false };
+    private readonly TextBlock _time = new() { VerticalAlignment = VerticalAlignment.Center, Text = "0:00 / 0:00", MinWidth = 90 };
+    private readonly Slider _slider = new() { Minimum = 0, Maximum = 1, VerticalAlignment = VerticalAlignment.Center, Focusable = false };
+    private readonly Grid _playbar = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+    private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 1, Height = 4, IsVisible = false };
+    private readonly Button _cancel = new() { Content = "取消", Padding = new Thickness(16, 5), IsVisible = false };
+    private readonly Button _trialButton = new() { Content = "试看", Padding = new Thickness(16, 5) };
+    private readonly Button _previewButton = new() { Content = "预览去除", Classes = { "accent" }, Padding = new Thickness(16, 5) };
+    private readonly ToggleButton _original = new() { Content = "原片", Padding = new Thickness(16, 5) };
+    private readonly ToggleButton _processed = new() { Content = "处理后", Padding = new Thickness(16, 5) };
+    private readonly Button _back = new() { Content = "继续调整", Padding = new Thickness(16, 5) };
+    private readonly Button _discard = new() { Content = "放弃", Padding = new Thickness(16, 5) };
+    private readonly Button _replace = new() { Content = "替换", Classes = { "accent" }, Padding = new Thickness(16, 5) };
+
+    private string? _source;
+    private MediaGeometry? _geometry;
+    private EditSessionFile? _session;
+    private bool _loading = true;
+    private bool _syncing;
+    private bool _scrubbing;
+    private bool _closed;
+
+    private Mode _mode = Mode.Edit;
+    private CancellationTokenSource? _runCts;
+    // Compare modes: the processed file, where it starts in the original, and which of the two plays.
+    private string? _compareFile;
+    private double _offset;
+    private bool _showProcessed;
+    private string? _trialFile;
+    private (string Path, double At)? _pendingSeek;
+
+    private EditService Svc => App.Current.Edit;
+    private double Position => _player.State.Position.TotalSeconds;
+    private double Duration => _geometry?.Duration ?? _player.State.Duration.TotalSeconds;
+
+    public EditWindow(TranscodeJobRecord job, Action<TranscodeJobRecord> replaced)
+    {
+        _job = job;
+        _replaced = replaced;
+        Title = $"编辑 · {job.FileName}";
+        Width = 1280;
+        Height = 800;
+        MinWidth = 960;
+        MinHeight = 600;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+
+        _page.Content = new TextBlock { Text = "正在查找文件", Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        Content = new TabControl
+        {
+            Margin = new Thickness(12, 4, 12, 12),
+            ItemsSource = new[]
+            {
+                new TabItem { Header = "视频", Content = _page },
+                new TabItem
+                {
+                    Header = "音频",
+                    Content = new TextBlock { Text = "暂无", Opacity = 0.6, Margin = new Thickness(4, 16) },
+                },
+            },
+        };
+        BuildVideoPage();
+        Wire();
+        Opened += (_, _) => _ = OpenAsync();
+        Closing += (_, _) => CancelAll();
+    }
+
+    // ---- layout ----
+
+    private Control _video = null!;
+
+    private void BuildVideoPage()
+    {
+        var left = Titled("选区", _list);
+        var right = Titled("范围", _ranges);
+        _list.Margin = new Thickness(0);
+
+        _toolbar.Children.Add(new TextBlock { Text = "间隔", VerticalAlignment = VerticalAlignment.Center });
+        _toolbar.Children.Add(_interval);
+        _toolbar.Children.Add(new TextBlock { Text = "阈值", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
+        _toolbar.Children.Add(_threshold);
+        _toolbar.IsEnabled = false;
+
+        _overlay.Width = 1920;
+        _overlay.Height = 1080;
+        var view = new VideoView { Player = _player, IsHitTestVisible = false };
+        var videoArea = new Panel
+        {
+            Background = Brushes.Black,
+            Children = { view, new Viewbox { Stretch = Stretch.Uniform, Child = _overlay } },
+        };
+
+        Grid.SetColumn(_play, 0);
+        Grid.SetColumn(_slider, 1);
+        Grid.SetColumn(_time, 2);
+        _slider.Margin = new Thickness(8, 0);
+        _playbar.Children.Add(_play);
+        _playbar.Children.Add(_slider);
+        _playbar.Children.Add(_time);
+        _playbar.IsEnabled = false;
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center,
+            Children = { _cancel, _trialButton, _previewButton, _original, _processed, _discard, _back, _replace },
+        };
+        var info = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { _status, _bar } };
+        var bottom = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 4, 0, 0) };
+        Grid.SetColumn(buttons, 1);
+        bottom.Children.Add(info);
+        bottom.Children.Add(buttons);
+
+        var center = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,Auto"), RowSpacing = 8, Margin = new Thickness(12, 0) };
+        center.Children.Add(_toolbar);
+        Grid.SetRow(videoArea, 1);
+        center.Children.Add(videoArea);
+        Grid.SetRow(_playbar, 2);
+        center.Children.Add(_playbar);
+        Grid.SetRow(_timeline, 3);
+        center.Children.Add(_timeline);
+        Grid.SetRow(bottom, 4);
+        center.Children.Add(bottom);
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("260,*,260"), Margin = new Thickness(0, 8, 0, 0) };
+        Grid.SetColumn(center, 1);
+        Grid.SetColumn(right, 2);
+        grid.Children.Add(left);
+        grid.Children.Add(center);
+        grid.Children.Add(right);
+        _video = grid;
+        UpdateUi();
+    }
+
+    private static Control Titled(string title, Control body)
+    {
+        var panel = new DockPanel();
+        var header = new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, Margin = new Thickness(2, 0, 0, 6) };
+        DockPanel.SetDock(header, Avalonia.Controls.Dock.Top);
+        panel.Children.Add(header);
+        panel.Children.Add(body);
+        return panel;
+    }
+
+    // ---- wiring ----
+
+    private void Wire()
+    {
+        _player.StateChanged += state => Dispatcher.UIThread.Post(() => Apply(state));
+
+        _play.Click += (_, _) =>
+        {
+            if (_player.State.IsLoaded)
+                _player.TogglePause();
+        };
+        _slider.ValueChanged += (_, e) =>
+        {
+            if (!_syncing && _player.State.IsLoaded)
+                _player.Seek(TimeSpan.FromSeconds(e.NewValue), exact: !_scrubbing);
+        };
+        _slider.AddHandler(PointerPressedEvent, (_, _) => _scrubbing = true, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        _slider.AddHandler(PointerReleasedEvent, (_, _) => EndScrub(), Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        _slider.AddHandler(PointerCaptureLostEvent, (_, _) => EndScrub(), handledEventsToo: true);
+
+        _timeline.SeekRequested += t => SeekTo(t);
+        _timeline.TrackClicked += id =>
+        {
+            if (_list.Slots.FirstOrDefault(s => s.Definition?.Id == id) is { } slot)
+                (_list.Content as ListBox)!.SelectedItem = slot;
+        };
+
+        _overlay.DrawStarted += () => _player.Pause();
+        _overlay.BoxDrawn += rect => _ = OnBoxDrawnAsync(rect);
+
+        _list.SelectionChanged += OnSelectionChanged;
+        _list.DeleteRequested += OnDeleteRequested;
+        _list.Renamed += (slot, text) =>
+        {
+            if (slot.Definition is not { } d)
+                return;
+            d.Name = text;
+            d.Renamed = true;
+            slot.Refresh();
+            Save();
+        };
+        _list.ModeSwitched += OnModeSwitched;
+
+        _ranges.SeekRequested += r =>
+        {
+            _player.Pause();
+            SeekTo(r.Start);
+        };
+        _ranges.DeleteRequested += r =>
+        {
+            if (_list.Selected is not { Definition: { } d } slot)
+                return;
+            d.Excluded.Add([r.Start, r.End]);
+            slot.Ranges = ComputeRanges(slot);
+            Save();
+            RefreshViews();
+        };
+
+        _interval.SelectionChanged += (_, _) =>
+        {
+            if (_syncing || _list.Selected is not { Definition: { } d } slot || _interval.SelectedIndex < 0)
+                return;
+            d.Interval = Intervals[_interval.SelectedIndex].Value;
+            if (slot.State == SlotState.Drawn)
+                _ = ProcessSelectionAsync(slot);
+        };
+        _threshold.ValueChanged += (_, e) =>
+        {
+            if (_syncing || e.NewValue is not { } v || _list.Selected is not { Definition: { } d } slot)
+                return;
+            // Only the ranges are recomputed here: the scan keeps everything above the floor.
+            d.Threshold = (double)v;
+            slot.Ranges = ComputeRanges(slot);
+            Save();
+            RefreshViews();
+        };
+
+        _cancel.Click += (_, _) => _runCts?.Cancel();
+        _trialButton.Click += (_, _) => _ = TrialAsync(clip: true);
+        _previewButton.Click += (_, _) => _ = TrialAsync(clip: false);
+        _original.Click += (_, _) => SwitchTo(processed: false);
+        _processed.Click += (_, _) => SwitchTo(processed: true);
+        _back.Click += (_, _) => BackToEdit();
+        _discard.Click += (_, _) => Discard();
+        _replace.Click += (_, _) => _ = ReplaceAsync();
+    }
+
+    private void EndScrub()
+    {
+        if (!_scrubbing)
+            return;
+        _scrubbing = false;
+        if (_player.State.IsLoaded)
+            _player.Seek(TimeSpan.FromSeconds(_slider.Value));
+    }
+
+    private void SeekTo(double seconds) => _player.Seek(TimeSpan.FromSeconds(Math.Clamp(seconds, 0, Math.Max(0, Duration))));
+
+    private static string Format(double seconds, double reference)
+    {
+        var t = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return reference >= 3600 ? t.ToString(@"h\:mm\:ss") : $"{(int)t.TotalMinutes}:{t.Seconds:00}";
+    }
+
+    private double Absolute(double t) => _mode == Mode.Clip && _showProcessed ? _offset + t : t;
+
+    private void Apply(PlaybackState state)
+    {
+        if (_closed)
+            return;
+        if (_pendingSeek is { } p && state.IsLoaded && SamePath(state.Path, p.Path))
+        {
+            _pendingSeek = null;
+            _player.Seek(TimeSpan.FromSeconds(p.At));
+        }
+        _play.Content = state.IsLoaded && !state.IsPaused ? "⏸" : "▶";
+        var duration = state.Duration.TotalSeconds;
+        var position = state.Position.TotalSeconds;
+        _time.Text = $"{Format(position, duration)} / {Format(duration, duration)}";
+        if (!_scrubbing)
+        {
+            _syncing = true;
+            _slider.Maximum = Math.Max(duration, 1);
+            _slider.Value = position;
+            _syncing = false;
+        }
+        _timeline.Position = Absolute(position);
+        RefreshOverlay();
+    }
+
+    private static bool SamePath(string? a, string? b) =>
+        a != null && b != null && string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Opens a file paused, and goes to <paramref name="at"/> once it has loaded.</summary>
+    private void OpenAt(string path, double at)
+    {
+        _player.Pause();
+        if (_player.State.IsLoaded && SamePath(_player.State.Path, path))
+        {
+            _player.Seek(TimeSpan.FromSeconds(at));
+            return;
+        }
+        _pendingSeek = (path, at);
+        _player.Open(path);
+    }
+
+    // ---- opening ----
+
+    private async Task OpenAsync()
+    {
+        try
+        {
+            // The NAS may be slow: never look for the file on the UI thread.
+            var source = await Task.Run(() => App.Current.Transcode.LocateSource(_job));
+            if (_closed)
+                return;
+            if (source == null)
+            {
+                _page.Content = new TextBlock { Text = "找不到本地文件或 NAS 归档", Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                return;
+            }
+            var geometry = await Svc.InfoAsync(source, _lifetime.Token);
+            _source = source;
+            _geometry = geometry;
+            _overlay.Width = geometry.Width;
+            _overlay.Height = geometry.Height;
+            _player.Pause();
+            _player.Open(source);
+
+            var session = await Task.Run(() => Svc.Sessions.Load(_job.Sha256));
+            _session = session;
+            var slots = await Task.Run(() => session.Selections.Select(LoadSlot).ToList());
+            _list.Slots.Clear();
+            foreach (var slot in slots)
+                _list.Slots.Add(slot);
+            _list.EnsureEmptySlot();
+            _loading = false;
+            _page.Content = _video;
+            UpdateUi();
+            RefreshViews();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception e)
+        {
+            Log.Error("Edit", $"打开 {_job.FileName} 的编辑窗口失败：{e.Message}");
+            if (!_closed)
+                _page.Content = new TextBlock { Text = $"打开失败：{e.Message}", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 16) };
+        }
+    }
+
+    /// <summary>A saved selection as a card (runs off the UI thread: it reads the scan file; the bitmap is made by the caller's thread-safe constructor).</summary>
+    private SelectionSlot LoadSlot(SelectionDefinition d)
+    {
+        var geometry = _geometry!;
+        var slot = new SelectionSlot
+        {
+            Color = SelectionSlot.NextColor(),
+            SourceSize = new Size(geometry.Width, geometry.Height),
+            State = d.Box == null && d.Mode != SelectionMode.Mosaic ? SlotState.Fresh : SlotState.Drawn,
+        };
+        slot.Definition = d;
+        try
+        {
+            if (d.ScanFile != null && File.Exists(d.ScanFile))
+                slot.Samples = Svc.LoadSamples(d.ScanFile);
+            var thumb = Path.Combine(Svc.Sessions.DirectoryOf(_job.Sha256), "thumbs", d.Id + ".png");
+            if (File.Exists(thumb))
+                slot.Thumbnail = LoadBitmap(thumb);
+        }
+        catch (Exception e)
+        {
+            Log.Warning("Edit", $"读取选区 {d.Name} 的缓存失败：{e.Message}");
+        }
+        slot.Ranges = ComputeRanges(slot);
+        return slot;
+    }
+
+    private static Bitmap LoadBitmap(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return new Bitmap(stream);
+    }
+
+    // ---- selections ----
+
+    private IReadOnlyList<DetectedRange> ComputeRanges(SelectionSlot slot)
+    {
+        if (slot.Definition is not { } d || _geometry is not { } g)
+            return [];
+        var ranges = EditRanges.FromSamples(slot.Samples, d.Threshold, d.Interval, g.Fps, g.Duration);
+        return EditRanges.Subtract(ranges, d.Excluded.Select(e => (e[0], e[1])).ToList(), g.Fps);
+    }
+
+    private void Save()
+    {
+        if (_session == null || _loading)
+            return;
+        _session.Selections = _list.Slots.Where(s => s.Definition != null && s.IsKept).Select(s => s.Definition!).ToList();
+        try
+        {
+            Svc.Sessions.Save(_job.Sha256, _session);
+        }
+        catch (Exception e)
+        {
+            Log.Warning("Edit", $"保存编辑会话失败：{e.Message}");
+        }
+    }
+
+    private void OnSelectionChanged(SelectionSlot? previous, SelectionSlot? current)
+    {
+        if (_loading || _session == null)
+            return;
+        if (previous != null)
+        {
+            // Deselected without a box or a name of its own: back to an empty slot.
+            if (!previous.IsKept)
+            {
+                CancelRun(previous);
+                previous.Definition = null;
+                previous.State = SlotState.Empty;
+                previous.Thumbnail = null;
+                previous.Samples = [];
+                previous.Ranges = [];
+                previous.Busy = null;
+                previous.BusyText = null;
+            }
+        }
+        if (current is { State: SlotState.Empty } && _geometry is { } g)
+        {
+            var edit = App.Current.Pipeline.Value.Edit;
+            var number = _session.NextNumber++;
+            current.Definition = new SelectionDefinition
+            {
+                Name = number == 1 ? "新选区" : $"新选区{number}",
+                Mode = SelectionMode.Detector,
+                Interval = edit.EffectiveInterval,
+                Threshold = edit.Threshold,
+            };
+            current.Color = SelectionSlot.NextColor();
+            current.SourceSize = new Size(g.Width, g.Height);
+            current.State = SlotState.Fresh;
+            _ = LoadThumbnailAsync(current, Position);
+        }
+        Save();
+        _list.EnsureEmptySlot();
+        _ranges.Show(current);
+        SyncToolbar();
+        UpdateUi();
+        RefreshViews();
+    }
+
+    private void OnDeleteRequested(SelectionSlot slot)
+    {
+        CancelRun(slot);
+        var wasSelected = _list.Selected == slot;
+        _list.Slots.Remove(slot);
+        if (wasSelected)
+            _ranges.Show(null);
+        Save();
+        _list.EnsureEmptySlot();
+        SyncToolbar();
+        UpdateUi();
+        RefreshViews();
+    }
+
+    private void OnModeSwitched(SelectionSlot slot, SelectionMode mode)
+    {
+        if (slot.Definition is not { } d || _mode != Mode.Edit)
+            return;
+        d.ModeChosen = true;
+        d.Mode = mode;
+        slot.Samples = [];
+        slot.Ranges = [];
+        if (mode == SelectionMode.Mosaic)
+        {
+            if (!d.Renamed)
+                d.Name = "马赛克";
+            slot.State = SlotState.Drawn;
+            if (slot.Thumbnail == null)
+                _ = LoadThumbnailAsync(slot, Position);
+            slot.Refresh();
+            _ = ProcessSelectionAsync(slot);
+        }
+        else if (d.Box != null)
+        {
+            slot.State = SlotState.Drawn;
+            slot.Refresh();
+            _ = ProcessSelectionAsync(slot);
+        }
+        else
+        {
+            // Waiting for the user to draw the box.
+            CancelRun(slot);
+            slot.State = SlotState.Fresh;
+            slot.Refresh();
+        }
+        Save();
+        SyncToolbar();
+        UpdateUi();
+        RefreshViews();
+    }
+
+    private async Task OnBoxDrawnAsync(Rect rect)
+    {
+        if (_mode != Mode.Edit || _list.Selected is not { Definition: { } d } slot || d.Mode == SelectionMode.Mosaic)
+            return;
+        var at = Position;
+        d.Box = new BoxAt(at, (int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height);
+        slot.State = SlotState.Drawn;
+        slot.Refresh();
+        _ = LoadThumbnailAsync(slot, at);
+        Save();
+        SyncToolbar();
+        UpdateUi();
+        await ProcessSelectionAsync(slot, suggest: !d.ModeChosen);
+    }
+
+    private async Task LoadThumbnailAsync(SelectionSlot slot, double at)
+    {
+        if (_source == null || slot.Definition is not { } d)
+            return;
+        try
+        {
+            var path = await Svc.ThumbnailAsync(_job.Sha256, _source, d.Id, at, _lifetime.Token);
+            if (slot.Definition != d)
+                return;
+            var bitmap = await Task.Run(() => LoadBitmap(path));
+            slot.Thumbnail = bitmap;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception e)
+        {
+            Log.Warning("Edit", $"取预览帧失败：{e.Message}");
+        }
+    }
+
+    private void CancelRun(SelectionSlot slot)
+    {
+        if (_runs.Remove(slot, out var cts))
+            cts.Cancel();
+    }
+
+    /// <summary>Suggests the type when asked, trains (targets), scans, and fills in the ranges as samples come in.</summary>
+    private async Task ProcessSelectionAsync(SelectionSlot slot, bool suggest = false)
+    {
+        if (_source == null || slot.Definition is not { } d)
+            return;
+        CancelRun(slot);
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _runs[slot] = cts;
+        var ct = cts.Token;
+        var source = _source;
+        var sha = _job.Sha256;
+        slot.Busy = double.NaN;
+        slot.BusyText = "";
+        var progress = new Progress<EngineProgress>(p =>
+        {
+            if (ct.IsCancellationRequested)
+                return;
+            slot.Busy = p.Done ?? double.NaN;
+            slot.BusyText = p.Text;
+        });
+        var live = true;
+        try
+        {
+            if (suggest && d.Box != null)
+            {
+                slot.BusyText = "正在分析";
+                var suggested = await Svc.SuggestModeAsync(source, d.Box, d.Interval, ct);
+                if (!d.ModeChosen)
+                {
+                    d.Mode = suggested;
+                    slot.Refresh();
+                }
+            }
+            if (d.Mode != SelectionMode.Mosaic && d.Box == null)
+                return;
+            if (d.Mode == SelectionMode.Detector)
+                d.Weights = await Svc.TrainAsync(sha, source, d.Box!, d.Interval, progress, ct);
+
+            slot.Samples = [];
+            slot.Ranges = [];
+            var seen = new List<ScanSample>();
+            void OnSample(ScanSample s) => Dispatcher.UIThread.Post(() =>
+            {
+                if (!live || ct.IsCancellationRequested)
+                    return;
+                seen.Add(s);
+                if (seen.Count % 8 != 0)
+                    return;
+                slot.Samples = seen.ToList();
+                slot.Ranges = ComputeRanges(slot);
+                RefreshViews();
+            });
+            var (file, samples) = await Task.Run(() => Svc.ScanAsync(sha, source, d, progress, OnSample, ct));
+            live = false;
+            d.ScanFile = file;
+            slot.Samples = samples;
+            slot.Ranges = ComputeRanges(slot);
+            Save();
+            RefreshViews();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception e)
+        {
+            Log.Error("Edit", $"处理选区 {d.Name} 失败：{e.Message}");
+            if (_runs.GetValueOrDefault(slot) == cts)
+            {
+                slot.Busy = null;
+                slot.BusyText = $"失败：{e.Message}";
+            }
+            return;
+        }
+        finally
+        {
+            live = false;
+            if (_runs.GetValueOrDefault(slot) == cts)
+            {
+                _runs.Remove(slot);
+                slot.Busy = null;
+                if (slot.BusyText?.StartsWith("失败") != true)
+                    slot.BusyText = null;
+            }
+            cts.Dispose();
+        }
+    }
+
+    // ---- toolbar, overlay, timeline ----
+
+    private void SyncToolbar()
+    {
+        _syncing = true;
+        // Without a selection show the Settings defaults (the controls are disabled then).
+        var defaults = App.Current.Pipeline.Value.Edit;
+        var (interval, threshold) = _list.Selected is { Definition: { } d }
+            ? (d.Interval, d.Threshold)
+            : (defaults.EffectiveInterval, defaults.Threshold);
+        var index = Array.FindIndex(Intervals, i => Math.Abs(i.Value - interval) < 1e-6);
+        _interval.SelectedIndex = index < 0 ? 2 : index;
+        _threshold.Value = (decimal)threshold;
+        _syncing = false;
+    }
+
+    private void RefreshViews()
+    {
+        RefreshOverlay();
+        RefreshTimeline();
+        UpdateUi();   // 试看/预览去除 depend on whether any range exists
+    }
+
+    private void RefreshTimeline()
+    {
+        var tracks = _list.Slots.Where(s => s is { State: SlotState.Drawn, Definition: not null })
+            .Select(s => new TimelineTrack(s.Definition!.Id, s.Color, s.Ranges.Select(r => (r.Start, r.End)).ToList(), s.IsSelected))
+            .ToList();
+        _timeline.Set(tracks, Duration);
+    }
+
+    private void RefreshOverlay()
+    {
+        var shapes = new List<OverlayShape>();
+        if (_mode == Mode.Edit && _geometry is { } g)
+        {
+            var t = Position;
+            foreach (var slot in _list.Slots.Where(s => s is { State: SlotState.Drawn, Definition: not null }))
+            {
+                var d = slot.Definition!;
+                foreach (var det in EditRanges.At(slot.Samples, t, d.Threshold, d.Interval, g.Fps))
+                    shapes.Add(new OverlayShape(slot.Color, new Rect(det.X, det.Y, det.W, det.H),
+                        det.Polygon?.Select(p => new Point(p.X, p.Y)).ToList(), false, slot.IsSelected));
+            }
+            // The user's box: always for an area, only near the moment it was drawn for a target.
+            if (_list.Selected is { Definition: { Box: { } box, Mode: not SelectionMode.Mosaic } sd } sel
+                && (sd.Mode == SelectionMode.Area || Math.Abs(t - box.At) <= 0.5))
+                shapes.Add(new OverlayShape(sel.Color, new Rect(box.X, box.Y, box.W, box.H), null, true, true));
+        }
+        _overlay.Set(shapes);
+    }
+
+    private void UpdateUi()
+    {
+        var ready = _source != null && _geometry != null;
+        var edit = _mode == Mode.Edit;
+        var running = _runCts != null;
+        var free = ready && edit && !running;
+        _list.IsEnabled = _ranges.IsEnabled = _timeline.IsEnabled = free;
+        _toolbar.IsEnabled = free && _list.Selected is { State: SlotState.Drawn };
+        _overlay.CanDraw = free && _list.Selected is { Definition: { } d } && d.Mode != SelectionMode.Mosaic;
+        _playbar.IsEnabled = ready && !running;
+        _trialButton.IsVisible = _previewButton.IsVisible = edit;
+        _trialButton.IsEnabled = _previewButton.IsEnabled = free && _list.Slots.Any(s => s.Ranges.Count > 0);
+        _cancel.IsVisible = running;
+        _original.IsVisible = _processed.IsVisible = _back.IsVisible = !edit;
+        _discard.IsVisible = _replace.IsVisible = _mode == Mode.Trial;
+        _original.IsEnabled = _processed.IsEnabled = _back.IsEnabled = _discard.IsEnabled = _replace.IsEnabled = !running;
+        _original.IsChecked = !_showProcessed;
+        _processed.IsChecked = _showProcessed;
+    }
+
+    // ---- trial and replacing ----
+
+    private void BeginRun()
+    {
+        _runCts = new CancellationTokenSource();
+        _bar.IsVisible = true;
+        _bar.IsIndeterminate = true;
+        UpdateUi();
+    }
+
+    private void EndRun()
+    {
+        _runCts?.Dispose();
+        _runCts = null;
+        _bar.IsVisible = false;
+        UpdateUi();
+    }
+
+    private Progress<EngineProgress> RunProgress() => new(p =>
+    {
+        _bar.IsIndeterminate = p.Done == null;
+        _bar.Value = p.Done ?? 0;
+        _status.Text = p.Done is { } done ? $"{p.Text}  {done:P0}" : p.Text;
+    });
+
+    private async Task TrialAsync(bool clip)
+    {
+        if (_source == null || _geometry is not { } g || _mode != Mode.Edit || _runCts != null)
+            return;
+        var used = _list.Slots.Where(s => s is { State: SlotState.Drawn, Definition: not null } && s.Ranges.Count > 0)
+            .Select(s => (s.Definition!, s.Ranges)).ToList();
+        if (used.Count == 0)
+        {
+            _status.Text = "没有可去除的范围";
+            return;
+        }
+        var at = Position;
+        (double Start, double End)? span = clip ? EditRanges.TrialSpan(_ranges.Chosen, at, g.Duration) : null;
+        _player.Pause();
+        BeginRun();
+        _status.Text = "";
+        try
+        {
+            var file = await Svc.RemoveAsync(_job.Sha256, _source, used, span, RunProgress(), _runCts!.Token);
+            if (_closed)
+                return;
+            if (clip)
+            {
+                _compareFile = file;
+                _offset = span!.Value.Start;
+            }
+            else
+            {
+                // A new preview replaces the previous one.
+                if (_trialFile != null)
+                    TryDelete(_trialFile);
+                _trialFile = _compareFile = file;
+                _offset = 0;
+            }
+            _mode = clip ? Mode.Clip : Mode.Trial;
+            _showProcessed = true;
+            _status.Text = clip ? "" : "预览已生成";
+            RefreshOverlay();
+            // Same picture position as in the editor (clip files start at the span).
+            OpenAt(file, Math.Max(0, at - _offset));
+        }
+        catch (OperationCanceledException)
+        {
+            _status.Text = "已取消";
+        }
+        catch (Exception e)
+        {
+            Log.Error("Edit", $"去除 {_job.FileName} 失败：{e.Message}");
+            _status.Text = $"失败：{e.Message}";
+        }
+        finally
+        {
+            EndRun();
+        }
+    }
+
+    private void SwitchTo(bool processed)
+    {
+        if (_mode == Mode.Edit || _runCts != null || _compareFile == null || _source == null)
+            return;
+        if (processed != _showProcessed)
+        {
+            // Position in the original, whichever file shows now; the clip file starts at _offset in it.
+            var original = _showProcessed ? _offset + Position : Position;
+            _showProcessed = processed;
+            OpenAt(processed ? _compareFile : _source, processed ? Math.Max(0, original - _offset) : original);
+        }
+        UpdateUi();
+    }
+
+    /// <summary>Back to editing: the original at the moment being looked at; a clip is deleted, a preview kept.</summary>
+    private void BackToEdit()
+    {
+        if (_source == null || _runCts != null)
+            return;
+        var original = _showProcessed ? _offset + Position : Position;
+        var clip = _mode == Mode.Clip ? _compareFile : null;
+        _mode = Mode.Edit;
+        _showProcessed = false;
+        _compareFile = null;
+        _status.Text = "";
+        OpenAt(_source, original);
+        if (clip != null)
+            DeleteLater(clip);
+        UpdateUi();
+        SyncToolbar();
+        RefreshViews();
+    }
+
+    private void Discard()
+    {
+        if (_trialFile != null)
+        {
+            _player.Stop();
+            DeleteLater(_trialFile);
+            _trialFile = null;
+        }
+        Close();
+    }
+
+    private async Task ReplaceAsync()
+    {
+        if (_mode != Mode.Trial || _trialFile == null || _runCts != null)
+            return;
+        var transcode = App.Current.Transcode;
+        if (transcode.ReplaceBlockedReason(_job.Sha256) is { } blocked)
+        {
+            _status.Text = $"{blocked}。试看文件已保留，可稍后再替换";
+            return;
+        }
+        var trial = _trialFile;
+        var sha = _job.Sha256;
+        var at = Position;
+        // The player holds the original (and the trial) open; the replacement has to be able to delete the old file.
+        _player.Stop();
+        BeginRun();
+        var progress = new Progress<(double Done, string Text)>(p =>
+        {
+            _bar.IsIndeterminate = false;
+            _bar.Value = p.Done;
+            _status.Text = $"{p.Text}  {p.Done:P0}";
+        });
+        try
+        {
+            var token = _runCts!.Token;
+            await Task.Run(() => transcode.ReplaceWithFileAsync(sha, trial, remeasure: true, token, progress));
+            Svc.Sessions.Delete(sha);
+            _closed = true;
+            if (transcode.Store.Get(_job.Id) is { } updated)
+                _replaced(updated);
+            Close();
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            _status.Text = "已取消";
+        }
+        catch (Exception e)
+        {
+            Log.Error("Edit", $"替换 {_job.FileName} 失败：{e.Message}");
+            _status.Text = $"替换失败：{e.Message}";
+        }
+        // Still in the review: show the trial again.
+        EndRun();
+        OpenAt(_showProcessed ? trial : _source!, at);
+    }
+
+    // ---- closing ----
+
+    private void CancelAll()
+    {
+        _lifetime.Cancel();
+        _runCts?.Cancel();
+        foreach (var cts in _runs.Values)
+            cts.Cancel();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        _closed = true;
+        CancelAll();
+        _player.Dispose();
+        // A clip is only a comparison; the preview of the whole file stays with the session.
+        if (_mode == Mode.Clip && _compareFile != null)
+            TryDelete(_compareFile);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception e)
+        {
+            Log.Warning("Edit", $"删除 {path} 失败：{e.Message}");
+        }
+    }
+
+    /// <summary>The player may still hold the file for a moment after it was switched away.</summary>
+    private static void DeleteLater(string path) => _ = Task.Run(async () =>
+    {
+        await Task.Delay(1500);
+        TryDelete(path);
+    });
+}

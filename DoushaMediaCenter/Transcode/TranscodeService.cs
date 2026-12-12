@@ -11,7 +11,7 @@ namespace DoushaMediaCenter.Transcode;
 /// The transcode list: adds files with a preset (plan inferred from their recorded media info), and drives the
 /// local steps of a job (确认编码 = archive + upload). Workers take it from there through the dispatch server.
 /// </summary>
-public sealed class TranscodeService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, TaskCenter tasks, FileRegistry files)
+public sealed partial class TranscodeService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, TaskCenter tasks, FileRegistry files)
 {
     private readonly MediaInfoStore _media = new(database);
 
@@ -163,26 +163,6 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
         }, cancellationToken, progress);
 
     /// <summary>
-    /// 去除 LOGO: repaints the given boxes (or, with <paramref name="track"/>, logos that move, followed from where they are in
-    /// the frame at <paramref name="at"/> seconds) with LTX-Video, then replaces the file like <see cref="SaveMetadataAsync"/> (new hash, archive
-    /// and local copy). The picture is re-encoded (deinterlaced); every other stream is copied.
-    /// </summary>
-    public Task<string> RemoveLogosAsync(string sha256, IReadOnlyList<LogoBox> boxes, bool track, double at,
-        CancellationToken cancellationToken = default, IProgress<(double Done, string Text)>? progress = null) =>
-        ReplaceFileAsync(sha256, (source, _) => Task.FromResult<Replacement?>(new Replacement(
-            "去除 LOGO", "正在去除 LOGO", ".mkv", [], Remeasure: true, WorkShare: 0.95,
-            (temp, report, ct) => Delogo.RemoveAsync(source, temp, boxes, track, at, report, ct))), cancellationToken, progress);
-
-    /// <summary>Logos burned into the picture (static overlays), found in frames sampled over the whole file.</summary>
-    public async Task<LogoDetection> DetectLogosAsync(string sha256, CancellationToken cancellationToken = default)
-    {
-        var (_, _, local, archived, _) = FindFile(sha256);
-        var source = local ?? archived ?? throw new InvalidOperationException("本地文件和 NAS 归档副本都不存在");
-        var frame = Path.Combine(settings.Value.Storage.EffectiveWorkingDirectory, "delogo", $"{sha256}.png");
-        return await Delogo.DetectAsync(source, frame, cancellationToken);
-    }
-
-    /// <summary>
     /// How a file is replaced: <see cref="Action"/> names it in the log, <see cref="Status"/> in the progress bar while
     /// <see cref="WriteAsync"/> (temp path, progress 0..1) writes the new file, which takes <see cref="WorkShare"/> of the
     /// bar. <see cref="Remeasure"/>: the streams were re-encoded, so bit rates are measured again.
@@ -216,9 +196,8 @@ public sealed class TranscodeService(ResourceDatabase database, JsonSettings<Pip
     {
         var fileStore = new FileStore(database);
         var (old, jobs, local, archived, root) = FindFile(sha256);
-        if (jobs.Any(j => j.State is JobState.Archiving or JobState.Running ||
-                          j.Stages.Any(st => st.State == StageState.Running && st.Stage is JobStage.Archive or JobStage.Bucket)))
-            throw new InvalidOperationException("文件正在归档、上传或转码，请先取消或等待结束");
+        if (ReplaceBlockedReason(sha256) is { } blocked)
+            throw new InvalidOperationException(blocked);
         var source = local ?? archived
             ?? throw new InvalidOperationException("本地文件和 NAS 归档副本都不存在，无法修改");
 
