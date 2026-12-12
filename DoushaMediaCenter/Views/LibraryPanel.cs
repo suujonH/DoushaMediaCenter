@@ -172,7 +172,8 @@ public sealed class LibraryPanel : UserControl
 
         var byParent = items.ToLookup(i => (i.LibraryId, i.ParentId));
         _roots.Clear();
-        foreach (var library in libraries)
+        // 未分类 always comes first.
+        foreach (var library in libraries.OrderBy(l => l.Id == LibraryStore.UnsortedId ? 0 : 1))
         {
             var isNew = _knownLibraries.Add(library.Id);
             var node = new LibraryNode(library, null, null) { IsExpanded = _expanded.Contains(library.Id) || isNew };
@@ -222,8 +223,10 @@ public sealed class LibraryPanel : UserControl
             return item;
         }
         var add = Item("添加媒体到此处…", n => AddMedia(n, null));
-        var newCollection = Item("新建合集…", n => _ = NewContainerAsync(n, ItemKind.Collection));
+        var newCollection = Item("新建媒体…", n => _ = NewContainerAsync(n, ItemKind.Collection));
         var newSession = Item("新建分组…", n => _ = NewContainerAsync(n, ItemKind.Session));
+        var streaming = new MenuItem { Header = "流媒体存储" };
+        menu.Items.Add(streaming);
         menu.Items.Add(new Separator());
         var edit = Item("编辑…", n =>
         {
@@ -239,12 +242,36 @@ public sealed class LibraryPanel : UserControl
         {
             var n = Selected;
             var container = n?.Library != null || n?.Item?.IsContainer == true;
-            add.IsEnabled = container || n == null;
-            newCollection.IsEnabled = newSession.IsEnabled = container;
-            edit.IsEnabled = up.IsEnabled = down.IsEnabled = rename.IsEnabled = delete.IsEnabled = n != null;
+            var unsorted = n != null && IsUnsorted(n);
+            add.IsEnabled = (container || n == null) && !unsorted;
+            newCollection.IsEnabled = n?.Library != null && !unsorted;
+            newSession.IsEnabled = n?.Item?.Kind == ItemKind.Collection;
+            edit.IsEnabled = n != null && !(unsorted && n.Library != null);
+            up.IsEnabled = down.IsEnabled = rename.IsEnabled = delete.IsEnabled = n != null && !(unsorted && n.Library != null);
+            // Streaming storage applies to a media (Collection) or a top-level Video.
+            streaming.IsEnabled = n?.Item is { } it && (it.Kind == ItemKind.Collection || it is { Kind: ItemKind.Video, ParentId: null });
+            if (streaming.IsEnabled)
+                FillStreamingMenu(streaming, n!.Item!);
         };
         return menu;
     }
+
+    private void FillStreamingMenu(MenuItem parent, ItemRecord item)
+    {
+        parent.Items.Clear();
+        MenuItem Choice(string header, string? storageId)
+        {
+            var choice = new MenuItem { Header = header, ToggleType = MenuItemToggleType.CheckBox, IsChecked = item.StreamingStorageId == storageId };
+            choice.Click += (_, _) => Run(() => _service.Store.SetStreamingStorage(item.Id, storageId));
+            return choice;
+        }
+        parent.Items.Add(Choice("默认", null));
+        foreach (var storage in App.Current.Storages.List().Where(s => s.CanStream))
+            parent.Items.Add(Choice(storage.Name, storage.Id));
+    }
+
+    private static bool IsUnsorted(LibraryNode node) =>
+        (node.Library?.Id ?? node.Item!.LibraryId) == LibraryStore.UnsortedId;
 
     private async Task NewLibraryAsync()
     {
@@ -274,7 +301,7 @@ public sealed class LibraryPanel : UserControl
 
     private async Task RenameAsync(LibraryNode? node)
     {
-        if (node == null || TopLevel.GetTopLevel(this) is not Window owner)
+        if (node == null || (node.Library != null && IsUnsorted(node)) || TopLevel.GetTopLevel(this) is not Window owner)
             return;
         var dialog = new NamePromptDialog("重命名", node.Title, node.Library?.Category);
         if (!await dialog.ShowDialog<bool>(owner))
@@ -287,7 +314,7 @@ public sealed class LibraryPanel : UserControl
 
     private async Task DeleteAsync(LibraryNode? node)
     {
-        if (node == null || TopLevel.GetTopLevel(this) is not Window owner)
+        if (node == null || (node.Library != null && IsUnsorted(node)) || TopLevel.GetTopLevel(this) is not Window owner)
             return;
         var what = node.Library != null ? $"媒体库“{node.Title}”及其中所有项目" : $"“{node.Title}”" + (node.Children.Count > 0 ? "及其子项目" : "");
         if (!await new ConfirmDialog("删除", $"删除{what}？文件本身和转码结果不会被删除。").ShowDialog<bool>(owner))
@@ -303,12 +330,12 @@ public sealed class LibraryPanel : UserControl
 
     private void Shift(LibraryNode? node, int delta)
     {
-        if (node == null)
+        if (node == null || (node.Library != null && IsUnsorted(node)))
             return;
         var siblings = SiblingsOf(node);
         var index = siblings.IndexOf(node);
         var target = index + delta;
-        if (index < 0 || target < 0 || target >= siblings.Count)
+        if (index < 0 || target < 0 || target >= siblings.Count || (node.Library != null && IsUnsorted(siblings[target])))
             return;
         var ids = siblings.Select(s => s.Key).ToList();
         ids.RemoveAt(index);
@@ -338,6 +365,8 @@ public sealed class LibraryPanel : UserControl
             return;
         // Media goes into the selected container, or next to the selected item.
         string? libraryId = null, parentId = null;
+        if (at != null && IsUnsorted(at))
+            at = null; // nothing is added into 未分类 directly
         if (at != null)
         {
             if (at.Library != null || at.Item!.IsContainer)
@@ -355,7 +384,8 @@ public sealed class LibraryPanel : UserControl
             return;
         if (node.Library != null)
         {
-            _ = RenameAsync(node);
+            if (!IsUnsorted(node))
+                _ = RenameAsync(node);
             return;
         }
         ItemEditorWindow.Open(_service, node.Item!.Id, owner);
@@ -416,7 +446,10 @@ public sealed class LibraryPanel : UserControl
         var header = container?.GetVisualDescendants().OfType<Control>().FirstOrDefault(c => c.Name == "PART_Header") ?? (Control?)container;
         var y = header != null ? e.GetPosition(header).Y / Math.Max(1, header.Bounds.Height) : 0.5;
         if (dragged.Library != null)
-            return target.Library != null ? (target, y < 0.5 ? DropPlace.Before : DropPlace.After) : null;
+            return target.Library != null && !IsUnsorted(dragged) && !IsUnsorted(target) ? (target, y < 0.5 ? DropPlace.Before : DropPlace.After) : null;
+        // Anything dropped in 未分类 lands at its top level, and only videos may go there.
+        if (IsUnsorted(target))
+            return dragged.Item!.Kind == ItemKind.Video ? (_roots.First(IsUnsorted), DropPlace.Into) : null;
         // Never into its own subtree.
         if (Flatten([dragged]).Contains(target))
             return null;
@@ -484,7 +517,7 @@ public sealed class LibraryNode(LibraryRecord? library, ItemRecord? item, string
     public string Key => Library?.Id ?? Item!.Id;
     public string Title => Library?.Name ?? Item!.Name;
     public string? Detail { get; } = detail;
-    public string Tag => Library != null ? CategoryChoice.All.First(c => c.Value == Library.Category).Name + "库" : ItemKindNames.Of(Item!.Kind);
+    public string Tag => Library?.Id == LibraryStore.UnsortedId ? "未分类" : Library != null ? CategoryChoice.All.First(c => c.Value == Library.Category).Name + "库" : ItemKindNames.Of(Item!.Kind);
     public ObservableCollection<LibraryNode> Children { get; } = [];
 
     public bool IsExpanded

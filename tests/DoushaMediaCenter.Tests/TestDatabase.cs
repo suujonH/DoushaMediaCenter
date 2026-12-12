@@ -71,3 +71,10 @@ public sealed class TestDatabase : IDisposable
         throw new FileNotFoundException($"{fileName} not found");
     }
 }
+
+/// <summary>Tests that swap <c>TranscodeService.RecycleFile</c> (a static) must not run in parallel.</summary>
+[CollectionDefinition(Name)]
+public sealed class TranscodeStatics
+{
+    public const string Name = "TranscodeService statics";
+}

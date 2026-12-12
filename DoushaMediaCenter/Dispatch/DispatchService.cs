@@ -4,6 +4,7 @@ using System.Text.Json;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Transcode;
 
 namespace DoushaMediaCenter.Dispatch;
@@ -17,7 +18,8 @@ public enum DispatchResult
 }
 
 /// <summary>Server side of the dispatch protocol, independent of HTTP. Thread-safe; state lives in resource.db.</summary>
-public sealed class DispatchService(TranscodeStore store, WorkerStore workers, Func<DispatchSettings> settings, IDispatchStorage storage)
+public sealed class DispatchService(TranscodeStore store, WorkerStore workers, Func<DispatchSettings> settings, IDispatchStorage storage,
+    PurgeStore? purge = null)
 {
     /// <summary>A job claimed longer ago than this and missing from the worker's heartbeat was lost by a restart.</summary>
     private static readonly TimeSpan LostAfter = TimeSpan.FromMinutes(2);
@@ -57,9 +59,10 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
         var running = request.Running ?? [];
         workers.Heartbeat(worker.Id, request.Slots, Json(request.Host), request.Version);
         store.TouchJobs(worker.Id, running);
-        var lost = store.FailLost(DateTimeOffset.MinValue, worker.Id, running.ToHashSet(), DateTimeOffset.UtcNow - LostAfter);
-        if (lost > 0)
-            Log.Warning("Dispatch", $"{worker.Name} no longer runs {lost} claimed job(s); marked failed (not retried)");
+        var lostJobs = store.FailLost(DateTimeOffset.MinValue, worker.Id, running.ToHashSet(), DateTimeOffset.UtcNow - LostAfter);
+        PurgePartial(lostJobs);
+        if (lostJobs.Count > 0)
+            Log.Warning("Dispatch", $"{worker.Name} no longer runs {lostJobs.Count} claimed job(s); marked failed (not retried)");
         var s = settings();
         return new HeartbeatResponse(new WorkerSettings(s.MaxSlots, s.CpuLimit));
     }
@@ -134,6 +137,7 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
         if (job == null || !store.Fail(jobId, worker.Id, error, request.Log))
             return DispatchResult.Conflict;
         Log.Warning("Dispatch", $"{worker.Name} failed {job.FileName}: {error}");
+        PurgePartial([job]);
         _ = storage.DeleteSourceAsync(job);
         return DispatchResult.Ok;
     }
@@ -141,10 +145,21 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
     /// <summary>Fails (does not requeue) the running jobs nobody reported on within the reclaim time.</summary>
     public int ReclaimStale()
     {
-        var count = store.FailLost(DateTimeOffset.UtcNow - TimeSpan.FromMinutes(Math.Max(1, settings().ReclaimMinutes)));
+        var lostJobs = store.FailLost(DateTimeOffset.UtcNow - TimeSpan.FromMinutes(Math.Max(1, settings().ReclaimMinutes)));
+        PurgePartial(lostJobs);
+        var count = lostJobs.Count;
         if (count > 0)
             Log.Warning("Dispatch", $"{count} job(s) without reports marked failed (Worker 失联)");
         return count;
+    }
+
+    /// <summary>Schedules deletion of the half-written output of failed attempts (delayed so a still-running worker stops first).</summary>
+    private void PurgePartial(IReadOnlyList<TranscodeJobRecord> jobs)
+    {
+        foreach (var job in jobs)
+            if (job.OutputStorageId != null)
+                purge?.Add(job.OutputStorageId, StorageKeys.OutputPrefix(job.Id, job.Attempts), true, "partial",
+                    DateTimeOffset.UtcNow.AddMinutes(10));
     }
 
     public static string HashToken(string token) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)));

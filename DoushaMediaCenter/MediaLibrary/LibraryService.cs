@@ -172,7 +172,7 @@ public sealed class LibraryService
             {
                 var meta = seasonData?.Metadata ?? new ScrapedMetadata("", SeasonName(group.Key));
                 session = Store.CreateItem(Apply(ItemRecord.New(libraryId, collection.Id, ItemKind.Session, string.IsNullOrWhiteSpace(meta.Title) ? SeasonName(group.Key) : meta.Title), meta)
-                    with { SortOrder = group.Key });
+                    with { SortOrder = group.Key, Number = group.Key });
                 created.Add(session);
                 warnings.AddRange(await DownloadImagesAsync(session.Id, meta.ImageList, progress, cancellationToken));
             }

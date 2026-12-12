@@ -41,6 +41,29 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
 
     public TranscodeStore Store { get; } = new(database);
 
+    private readonly PurgeStore _purge = new(database);
+
+    /// <summary>Raised with the file's hash when a job's Archive stage has finished (the archive layout may need tidying).</summary>
+    public event Action<string>? ArchiveCompleted;
+
+    // Hashes being replaced right now (SaveMetadataAsync / ReplaceWithFileAsync).
+    private readonly Lock _replacingGate = new();
+    private readonly HashSet<string> _replacing = [];
+
+    /// <summary>True while a replacement of this file is in progress.</summary>
+    private bool IsReplacing(string sha256)
+    {
+        lock (_replacingGate)
+            return _replacing.Contains(sha256);
+    }
+
+    /// <summary>Queues the partial output a worker left in the job's output storage for deletion (Attempts is the attempt that wrote it).</summary>
+    private void QueuePartialPurge(TranscodeJobRecord job)
+    {
+        if (job.Attempts > 0 && job.OutputStorageId is { } storageId)
+            _purge.Add(storageId, StorageKeys.OutputPrefix(job.Id, job.Attempts), true, "partial", DateTimeOffset.UtcNow.AddMinutes(10));
+    }
+
     public JsonSettings<PipelineSettings> Settings => settings;
 
     /// <summary>Makes the client of a storage; replaceable in tests.</summary>
@@ -203,10 +226,51 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     private async Task<string> ReplaceFileAsync(string sha256, Func<string, CancellationToken, Task<Replacement?>> prepare,
         CancellationToken cancellationToken, IProgress<(double Done, string Text)>? progress)
     {
+        lock (_replacingGate)
+        {
+            if (!_replacing.Add(sha256))
+                throw new InvalidOperationException("正在替换这个文件");
+        }
+        try
+        {
+            return await ReplaceFileCoreAsync(sha256, prepare, cancellationToken, progress);
+        }
+        finally
+        {
+            lock (_replacingGate)
+                _replacing.Remove(sha256);
+        }
+    }
+
+    /// <summary>Stops whatever is working on the file (archive, bucket upload, a worker) so nothing writes to the old copies while they are swapped.</summary>
+    private async Task StopWorkAsync(string sha256)
+    {
+        var stopped = new List<Task>();
+        foreach (var job in Store.List().Where(j => j.Sha256 == sha256 && !j.IsFinished))
+        {
+            foreach (var stage in new[] { JobStage.Archive, JobStage.Bucket })
+            {
+                if (job.Stage(stage).State == StageState.Running)
+                    Store.EndStage(job.Id, stage, StageState.Running, StageState.Paused);
+                StageRun? run;
+                lock (_runsGate)
+                    _runs.TryGetValue((job.Id, stage), out run);
+                StopRun(job.Id, stage);
+                if (run != null)
+                    stopped.Add(run.Stopped.Task);
+            }
+            if (job.State == JobState.Running && Store.PauseWorkerJob(job.Id) != null)
+                QueuePartialPurge(job);
+        }
+        await Task.WhenAny(Task.WhenAll(stopped), Task.Delay(TimeSpan.FromSeconds(10)));
+    }
+
+    private async Task<string> ReplaceFileCoreAsync(string sha256, Func<string, CancellationToken, Task<Replacement?>> prepare,
+        CancellationToken cancellationToken, IProgress<(double Done, string Text)>? progress)
+    {
         var fileStore = new FileStore(database);
         var (old, jobs, local, archived) = FindFile(sha256);
-        if (ReplaceBlockedReason(sha256) is { } blocked)
-            throw new InvalidOperationException(blocked);
+        var hadOutput = HasOutput(sha256);
         var archiveRecord = archived == null ? null
             : storages.Get(archived.StorageId) ?? throw new InvalidOperationException("归档存储已删除");
         var fetched = false;
@@ -227,6 +291,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
 
         if (await prepare(source, cancellationToken) is not { } plan)
             return sha256;
+        await StopWorkAsync(sha256);
 
         var displayName = local != null ? Path.GetFileName(local)
             : jobs.Select(j => j.FileName).FirstOrDefault(n => Path.GetExtension(n).Length > 0) ?? Path.GetFileName(archived!.Key);
@@ -251,7 +316,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             temp = Path.Combine(work, $"{Guid.NewGuid():N}.part");
         }
 
-        string? newKey = null, movedLocal = null, reprobePath = null;
+        string? newKey = null, movedLocal = null, reprobePath = null, trash = null;
         var committed = false;
         try
         {
@@ -286,6 +351,10 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             {
                 newKey = Path.ChangeExtension(archived.Key, plan.Extension);
                 using var client = StorageFactory(archiveRecord);
+                // The old archive is kept in the trash folder until the new output exists; a failure below moves it back.
+                var trashKey = ArchiveAccess.FullKey(archiveRecord, $".replaced/{sha256}{Path.GetExtension(archived.Key)}");
+                await client.MoveAsync(archived.Key, trashKey, cancellationToken);
+                trash = trashKey;
                 await client.PutFileAsync(temp, newKey, newSha, (done, total, _) =>
                     progress?.Report((remuxShare + hashShare + (1 - remuxShare - hashShare) * done / Math.Max(1, total), "正在保存到归档")),
                     cancellationToken);
@@ -298,6 +367,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             }
             FileRekey.Run(database, sha256, record, localTarget, newFileName, plan.Applied, newKey);
             committed = true;
+            if (trash != null)
+                _purge.Add(archived!.StorageId, trash, false, "trash", DateTimeOffset.UtcNow.AddDays(30), afterOutputOf: newSha);
 
             // Committed: now the old copies go. The user's local file is only ever recycled.
             if (local != null)
@@ -316,19 +387,6 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             }
             else
                 Archive.TryDelete(temp);
-            // This stage still replaces the old archived copy at once.
-            if (archived != null && archiveRecord != null && newKey != null && newKey != archived.Key)
-            {
-                try
-                {
-                    using var client = StorageFactory(archiveRecord);
-                    await client.DeleteAsync(archived.Key, CancellationToken.None);
-                }
-                catch (Exception e)
-                {
-                    Log.Warning("Metadata", $"旧归档未能删除（{archived.Key}）：{e.Message}");
-                }
-            }
             if (fetched)
                 Archive.TryDelete(source);
             Log.Info("Metadata", $"已{plan.Action}：{newFileName}（SHA-256 {sha256[..12]}… → {newSha[..12]}…）");
@@ -350,6 +408,22 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
                 foreach (var job in jobs)
                     Store.SetSource(job.Id, localTarget, newFileName);
             }
+            // The old source copies in the distribution storage are obsolete.
+            foreach (var storageId in jobs.Select(j => j.SourceStorageId).OfType<string>().Distinct())
+                await DeleteSourceAsync(sha256, storageId);
+            // A file that had an output gets a new one from the new content.
+            if (hadOutput && Store.FindActive(newSha) == null)
+            {
+                try
+                {
+                    var preset = settings.Value.FindPreset(jobs.OrderBy(j => j.CreatedAt).LastOrDefault()?.Preset);
+                    AddRecorded(newSha, localTarget, preset, confirm: false);
+                }
+                catch (InvalidOperationException e)
+                {
+                    Log.Warning("Metadata", $"未能为新文件重新排入转码：{e.Message}");
+                }
+            }
             return newSha;
         }
         catch
@@ -359,16 +433,18 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             {
                 if (movedLocal != null)
                     Archive.TryDelete(movedLocal);
-                if (newKey != null && archived != null && archiveRecord != null && newKey != archived.Key)
+                if (trash != null && newKey != null && archived != null && archiveRecord != null)
                 {
+                    // Delete the new copy, then put the old archive back where it was.
                     try
                     {
                         using var client = StorageFactory(archiveRecord);
                         await client.DeleteAsync(newKey, CancellationToken.None);
+                        await client.MoveAsync(trash, archived.Key, CancellationToken.None);
                     }
                     catch (Exception e)
                     {
-                        Log.Warning("Metadata", $"未能删除未提交的归档 {newKey}：{e.Message}");
+                        Log.Warning("Metadata", $"未能恢复旧归档（{trash} → {archived.Key}）：{e.Message}");
                     }
                 }
                 Archive.TryDelete(temp);
@@ -691,6 +767,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         try
         {
             Advance(id);
+            if (Store.Get(id) is { } job && job.Stage(JobStage.Archive).State == StageState.Done)
+                ArchiveCompleted?.Invoke(job.Sha256);
         }
         catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException)
         {
@@ -780,7 +858,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
                 break;
             case JobStage.Transcode or JobStage.Process:
                 // The job leaves the worker: its next progress or completion gets a 409 and it drops the job.
-                Store.PauseWorkerJob(job.Id);
+                if (Store.PauseWorkerJob(job.Id) != null)
+                    QueuePartialPurge(job);
                 break;
         }
         Advance(job.Id);
@@ -886,6 +965,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             return;
         var bucketUsed = job.Stage(JobStage.Bucket).State is StageState.Running or StageState.Paused or StageState.Done;
         Store.SetState(id, JobState.Canceled);
+        QueuePartialPurge(job);
         StopRun(id, JobStage.Archive);
         StopRun(id, JobStage.Bucket);
         if (bucketUsed)
@@ -893,6 +973,15 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             Store.ResetStages(id, JobStage.Bucket);
             _ = DeleteSourceAsync(job.Sha256, job.SourceStorageId);
         }
+    }
+
+    private bool HasOutput(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT 1 FROM File WHERE Sha256 = $sha AND OutputId IS NOT NULL";
+        command.Parameters.AddWithValue("$sha", sha256);
+        return command.ExecuteScalar() != null;
     }
 
     /// <summary>Removes finished jobs from the list (outputs stay).</summary>

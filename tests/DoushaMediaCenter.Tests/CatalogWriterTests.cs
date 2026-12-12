@@ -24,7 +24,7 @@ public sealed class CatalogWriterTests : IDisposable
         }
     }
 
-    private static TranscodeOutputRecord Output(string sha, string fileName) => new(sha, Guid.NewGuid().ToString(),
+    private static TranscodeOutputRecord Output(string sha, string fileName, string prefix = "") => new(sha, Guid.NewGuid().ToString(),
         JsonSerializer.Serialize(new
         {
             jobId = "j", sourceSha256 = sha, durationMs = 1_234_567,
@@ -46,7 +46,7 @@ public sealed class CatalogWriterTests : IDisposable
             },
             bitrateKey = $"media/{sha}/bitrate.json",
             files = Array.Empty<object>(),
-        }, ProtocolJson.Options), DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000), fileName);
+        }, ProtocolJson.Options), DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000), fileName, prefix);
 
     private static SqliteConnection Open(string path)
     {
@@ -127,7 +127,8 @@ public sealed class CatalogWriterTests : IDisposable
         Assert.Equal("未分类|Video", Scalar(c, "SELECT Name || '|' || Category FROM Library"));
         Assert.Equal("Video|Movie One", Scalar(c, "SELECT Kind || '|' || Name FROM Item"));
         Assert.Equal(1234567L, Scalar(c, "SELECT Duration FROM Media"));
-        Assert.Equal($"media/{sha}/", Scalar(c, "SELECT StoragePrefix FROM Media"));
+        Assert.Equal($"media/{sha}/", Scalar(c, "SELECT StoragePrefix FROM Media"));  // no recorded prefix: the legacy one
+        Assert.Equal(LibraryStore.UnsortedId, Scalar(c, "SELECT Id FROM Library"));
         Assert.Equal("hvc1.2.4.L120.90", Scalar(c, "SELECT Codecs FROM VideoRendition WHERE RenditionId = '1080-h265'"));
         Assert.Equal("jpn", Scalar(c, "SELECT Language FROM AudioTrack"));
         Assert.Equal("webvtt", Scalar(c, "SELECT Format FROM SubtitleTrack"));
@@ -139,5 +140,76 @@ public sealed class CatalogWriterTests : IDisposable
         using var c2 = Open(second);
         Assert.Equal(itemId, Scalar(c2, "SELECT Id FROM Item"));
         Assert.Equal(Scalar(c, "SELECT Id FROM Library"), Scalar(c2, "SELECT Id FROM Library"));
+    }
+
+    private static (CatalogLibraries Libraries, string ItemId) UnsortedWith(string? sha)
+    {
+        var library = new LibraryRecord(LibraryStore.UnsortedId, "未分类", LibraryCategory.Video, -1);
+        if (sha == null)
+            return (new CatalogLibraries([library], [], [], [], _ => null), "");
+        var item = ItemRecord.New(LibraryStore.UnsortedId, null, ItemKind.Video, "散片") with { SortOrder = 0 };
+        return (new CatalogLibraries([library], [item], [new ItemFileRecord(item.Id, LibraryStore.SourceRole, sha)], [], _ => null), item.Id);
+    }
+
+    [Fact]
+    public void Storage_prefix_is_the_prefix_of_the_output_of_that_attempt()
+    {
+        var sha = new string('a', 64);
+        var entries = CatalogWriter.EntriesFrom([Output(sha, "a.mkv", "media/job-3/")], _ => []);
+        var path = Path.Combine(_dir, "prefix.db");
+        CatalogWriter.Write(path, entries, 1, DateTimeOffset.UtcNow, null);
+        using var c = Open(path);
+        Assert.Equal("media/job-3/", Scalar(c, "SELECT StoragePrefix FROM Media"));
+        // Each rendition key still sits under that prefix as written by the worker.
+        Assert.Equal(sha, Scalar(c, "SELECT SourceSha256 FROM Media"));
+    }
+
+    [Fact]
+    public void There_is_exactly_one_unsorted_library_and_its_item_keeps_its_real_id()
+    {
+        var sha = new string('b', 64);
+        var other = new string('c', 64);
+        var (libraries, itemId) = UnsortedWith(sha);
+        var entries = CatalogWriter.EntriesFrom([Output(sha, "散片.mkv", "media/j-1/"), Output(other, "没有条目.mkv", "media/k-1/")], _ => []);
+        var path = Path.Combine(_dir, "unsorted.db");
+        CatalogWriter.Write(path, entries, 1, DateTimeOffset.UtcNow, null, libraries);
+
+        using var c = Open(path);
+        Assert.Equal(1L, Scalar(c, "SELECT count(*) FROM Library WHERE Name = '未分类'"));
+        Assert.Equal(1L, Scalar(c, "SELECT count(*) FROM Library"));
+        Assert.Equal(LibraryStore.UnsortedId, Scalar(c, "SELECT Id FROM Library"));
+        // The filed video keeps the id of its item (so play state survives replacing the file); the one without an item gets a stable id.
+        Assert.Equal(itemId, Scalar(c, $"SELECT i.Id FROM Item i JOIN Media m ON m.ItemId = i.Id WHERE m.SourceSha256 = '{sha}'"));
+        Assert.Equal(CatalogWriter.StableId("item", other), Scalar(c, $"SELECT i.Id FROM Item i JOIN Media m ON m.ItemId = i.Id WHERE m.SourceSha256 = '{other}'"));
+        Assert.Equal(2L, Scalar(c, "SELECT count(*) FROM Item"));
+        Assert.Equal("media/j-1/", Scalar(c, $"SELECT StoragePrefix FROM Media WHERE SourceSha256 = '{sha}'"));
+        Assert.Null(Scalar(c, "PRAGMA foreign_key_check"));
+    }
+
+    [Fact]
+    public void The_item_id_stays_the_same_when_the_file_is_replaced()
+    {
+        // Replacing a file changes its hash; the catalog item (by the library's item id) must not change.
+        var item = ItemRecord.New(LibraryStore.UnsortedId, null, ItemKind.Video, "片") with { SortOrder = 0 };
+        var library = new LibraryRecord(LibraryStore.UnsortedId, "未分类", LibraryCategory.Video, -1);
+        string IdFor(string sha)
+        {
+            var libraries = new CatalogLibraries([library], [item], [new ItemFileRecord(item.Id, LibraryStore.SourceRole, sha)], [], _ => null);
+            var path = Path.Combine(_dir, $"{sha[..4]}.db");
+            CatalogWriter.Write(path, CatalogWriter.EntriesFrom([Output(sha, "片.mkv")], _ => []), 1, DateTimeOffset.UtcNow, null, libraries);
+            using var c = Open(path);
+            return (string)Scalar(c, "SELECT Id FROM Item")!;
+        }
+        Assert.Equal(IdFor(new string('1', 64)), IdFor(new string('2', 64)));
+    }
+
+    [Fact]
+    public void An_empty_unsorted_library_is_not_published()
+    {
+        var (libraries, _) = UnsortedWith(null);
+        var path = Path.Combine(_dir, "empty.db");
+        CatalogWriter.Write(path, [], 1, DateTimeOffset.UtcNow, null, libraries);
+        using var c = Open(path);
+        Assert.Equal(0L, Scalar(c, "SELECT count(*) FROM Library WHERE Name = '未分类'"));
     }
 }

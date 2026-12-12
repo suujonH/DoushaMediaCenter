@@ -41,7 +41,8 @@ public sealed record ItemRecord(
     string Id, string LibraryId, string? ParentId, ItemKind Kind, string Name, string? SortName, int SortOrder,
     string? Overview, int? Year, DateTimeOffset? PremiereDate, string? OfficialRating, double? CommunityRating,
     IReadOnlyList<string> Genres, IReadOnlyList<string> Studios, IReadOnlyList<PersonInfo> People,
-    IReadOnlyDictionary<string, string> ProviderIds, DateTimeOffset DateCreated, DateTimeOffset DateModified)
+    IReadOnlyDictionary<string, string> ProviderIds, DateTimeOffset DateCreated, DateTimeOffset DateModified,
+    int? Number = null, string? StreamingStorageId = null)
 {
     public bool IsContainer => Kind is ItemKind.Collection or ItemKind.Session;
 
@@ -64,9 +65,12 @@ public sealed class LibraryStore(ResourceDatabase database)
 {
     public const string SourceRole = "Source";
 
+    /// <summary>The built-in 未分类 library; it is part of the resource.db template.</summary>
+    public const string UnsortedId = "00000000-0000-4000-8000-000000000001";
+
     private const string ItemColumns =
         "Id, LibraryId, ParentId, Kind, Name, SortName, SortOrder, Overview, Year, PremiereDate, OfficialRating, " +
-        "CommunityRating, Genres, Studios, People, ProviderIds, DateCreated, DateModified";
+        "CommunityRating, Genres, Studios, People, ProviderIds, DateCreated, DateModified, Number, StreamingStorageId";
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -109,12 +113,19 @@ public sealed class LibraryStore(ResourceDatabase database)
         return library;
     }
 
-    public void UpdateLibrary(string id, string name, LibraryCategory category) =>
+    public void UpdateLibrary(string id, string name, LibraryCategory category)
+    {
+        RequireNotUnsorted(id);
         Execute("UPDATE Library SET Name = $name, Category = $category WHERE Id = $id",
             ("$id", id), ("$name", name.Trim()), ("$category", category.ToString()));
+    }
 
     /// <summary>Deletes the library and all its items; the files themselves stay recorded.</summary>
-    public void DeleteLibrary(string id) => Execute("DELETE FROM Library WHERE Id = $id", ("$id", id));
+    public void DeleteLibrary(string id)
+    {
+        RequireNotUnsorted(id);
+        DeleteTree("SELECT Id FROM Item WHERE LibraryId = $id", id, "DELETE FROM Library WHERE Id = $id");
+    }
 
     /// <summary>Gives the libraries the order of <paramref name="ids"/>.</summary>
     public void ReorderLibraries(IReadOnlyList<string> ids)
@@ -187,7 +198,12 @@ public sealed class LibraryStore(ResourceDatabase database)
             ("$now", Now()));
 
     /// <summary>Deletes the item, its descendants and their file and image links.</summary>
-    public void DeleteItem(string id) => Execute("DELETE FROM Item WHERE Id = $id", ("$id", id));
+    public void DeleteItem(string id)
+    {
+        // Videos below the item that have a transcoded stream must not vanish: they go back to 未分类.
+        DeleteTree("WITH RECURSIVE Tree (Id) AS (SELECT $id UNION ALL SELECT i.Id FROM Item i JOIN Tree t ON i.ParentId = t.Id) SELECT Id FROM Tree",
+            id, "DELETE FROM Item WHERE Id = $id");
+    }
 
     /// <summary>
     /// Moves an item under another parent (null = library top level, possibly of another library) at position
@@ -197,6 +213,9 @@ public sealed class LibraryStore(ResourceDatabase database)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction();
+        if (libraryId == UnsortedId &&
+            (parentId != null || Scalar(connection, "SELECT Kind FROM Item WHERE Id = $id", ("$id", id)) as string != nameof(ItemKind.Video)))
+            throw new InvalidOperationException("「未分类」里只能放视频");
         // Refuse to move an item into itself or one of its descendants.
         for (var p = parentId; p != null; p = Scalar(connection, "SELECT ParentId FROM Item WHERE Id = $id", ("$id", p)) as string)
         {
@@ -272,6 +291,51 @@ public sealed class LibraryStore(ResourceDatabase database)
     public IReadOnlyList<ItemRecord> FindByFile(string sha256) =>
         QueryItems($"SELECT {ItemColumns} FROM Item WHERE Id IN (SELECT ItemId FROM ItemFile WHERE Sha256 = $sha)", ("$sha", sha256));
 
+    /// <summary>The item that owns a file: libraries other than 未分类 first, then library order, then item id.</summary>
+    public ItemRecord? PrimaryItemOf(string sha256) =>
+        QueryItems($"SELECT {Prefixed("i")} FROM Item i JOIN ItemFile f ON f.ItemId = i.Id JOIN Library l ON l.Id = i.LibraryId " +
+                   "WHERE f.Sha256 = $sha ORDER BY (i.LibraryId = $unsorted), l.SortOrder, i.Id LIMIT 1",
+            ("$sha", sha256), ("$unsorted", UnsortedId)).FirstOrDefault();
+
+    /// <summary>The item and its ancestors, nearest first (the item itself, then up to the top level).</summary>
+    public IReadOnlyList<ItemRecord> Chain(string itemId)
+    {
+        var chain = new List<ItemRecord>();
+        var seen = new HashSet<string>();
+        for (var id = itemId; id != null && seen.Add(id);)
+        {
+            var item = GetItem(id);
+            if (item == null)
+                break;
+            chain.Add(item);
+            id = item.ParentId;
+        }
+        return chain;
+    }
+
+    /// <summary>1-based position of a video among the video siblings (same library and parent).</summary>
+    public int PositionOf(ItemRecord item)
+    {
+        var siblings = QueryItems($"SELECT {ItemColumns} FROM Item WHERE LibraryId = $library AND ParentId IS $parent AND Kind = $kind " +
+                                  "ORDER BY SortOrder, SortName, Name", ("$library", item.LibraryId), ("$parent", item.ParentId),
+            ("$kind", nameof(ItemKind.Video)));
+        var index = siblings.FindIndex(s => s.Id == item.Id);
+        return index < 0 ? 1 : index + 1;
+    }
+
+    /// <summary>The streaming storage for a file: the first one set on its owning item or an ancestor, else null (use the default).</summary>
+    public string? StreamingStorageFor(string sha256)
+    {
+        var item = PrimaryItemOf(sha256);
+        return item == null ? null : Chain(item.Id).Select(i => i.StreamingStorageId).FirstOrDefault(s => s != null);
+    }
+
+    public void SetNumber(string id, int? number) =>
+        Execute("UPDATE Item SET Number = $number WHERE Id = $id", ("$number", number), ("$id", id));
+
+    public void SetStreamingStorage(string id, string? storageId) =>
+        Execute("UPDATE Item SET StreamingStorageId = $storage WHERE Id = $id", ("$storage", Blank(storageId)), ("$id", id));
+
     // Images
 
     public IReadOnlyList<ItemImageRecord> ListImages(string? itemId = null)
@@ -334,13 +398,54 @@ public sealed class LibraryStore(ResourceDatabase database)
         var stored = item with { SortOrder = order, DateCreated = now, DateModified = now };
         Run(connection,
             $"INSERT INTO Item ({ItemColumns}) VALUES ($id, $library, $parent, $kind, $name, $sortName, $order, $overview, $year, " +
-            "$premiere, $rating, $community, $genres, $studios, $people, $providers, $now, $now)",
+            "$premiere, $rating, $community, $genres, $studios, $people, $providers, $now, $now, $number, $streaming)",
             ("$id", stored.Id), ("$library", stored.LibraryId), ("$parent", stored.ParentId), ("$kind", stored.Kind.ToString()),
             ("$name", stored.Name), ("$sortName", Blank(stored.SortName)), ("$order", order), ("$overview", Blank(stored.Overview)),
             ("$year", stored.Year), ("$premiere", stored.PremiereDate?.ToUnixTimeMilliseconds()), ("$rating", Blank(stored.OfficialRating)),
             ("$community", stored.CommunityRating), ("$genres", Json(stored.Genres)), ("$studios", Json(stored.Studios)),
-            ("$people", Json(stored.People)), ("$providers", Json(stored.ProviderIds)), ("$now", now.ToUnixTimeMilliseconds()));
+            ("$people", Json(stored.People)), ("$providers", Json(stored.ProviderIds)), ("$now", now.ToUnixTimeMilliseconds()),
+            ("$number", stored.Number), ("$streaming", stored.StreamingStorageId));
         return stored;
+    }
+
+    private static void RequireNotUnsorted(string libraryId)
+    {
+        if (libraryId == UnsortedId)
+            throw new InvalidOperationException("「未分类」不能修改或删除");
+    }
+
+    private static string Prefixed(string alias) => string.Join(", ", ItemColumns.Split(", ").Select(c => $"{alias}.{c}"));
+
+    /// <summary>
+    /// Runs <paramref name="deleteSql"/> (parameter $id). First collects the transcoded source files of the doomed videos
+    /// (<paramref name="itemIdsSql"/> lists the doomed item ids); afterwards those no longer used anywhere get a new video in 未分类.
+    /// </summary>
+    private void DeleteTree(string itemIdsSql, string id, string deleteSql)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction();
+        var orphans = new List<(string Sha, string Name)>();
+        using (var command = Command(connection,
+                   $"SELECT f.Sha256, i.Name FROM Item i JOIN ItemFile f ON f.ItemId = i.Id AND f.Role = $role JOIN File x ON x.Sha256 = f.Sha256 " +
+                   $"WHERE i.Kind = $kind AND x.OutputId IS NOT NULL AND i.Id IN ({itemIdsSql}) ORDER BY i.Id",
+                   ("$role", SourceRole), ("$kind", nameof(ItemKind.Video)), ("$id", id)))
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read())
+                orphans.Add((reader.GetString(0), reader.GetString(1)));
+        }
+        var changed = Run(connection, deleteSql, ("$id", id)) > 0;
+        var rehomed = new HashSet<string>();
+        foreach (var (sha, name) in orphans)
+        {
+            if (!rehomed.Add(sha) || Scalar(connection, "SELECT 1 FROM ItemFile WHERE Sha256 = $sha", ("$sha", sha)) != null)
+                continue;
+            var item = Insert(connection, ItemRecord.New(UnsortedId, null, ItemKind.Video, name) with { SortOrder = -1 });
+            SetFile(connection, item.Id, SourceRole, sha);
+        }
+        transaction.Commit();
+        if (changed)
+            Changed?.Invoke();
     }
 
     private static void SetFile(SqliteConnection connection, string itemId, string role, string sha256) =>
@@ -367,7 +472,8 @@ public sealed class LibraryStore(ResourceDatabase database)
                 reader.IsDBNull(11) ? null : reader.GetDouble(11),
                 FromJson<List<string>>(Text(reader, 12)) ?? [], FromJson<List<string>>(Text(reader, 13)) ?? [],
                 FromJson<List<PersonInfo>>(Text(reader, 14)) ?? [], FromJson<Dictionary<string, string>>(Text(reader, 15)) ?? [],
-                DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(16)), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(17))));
+                DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(16)), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(17)),
+                reader.IsDBNull(18) ? null : reader.GetInt32(18), Text(reader, 19)));
         }
         return list;
     }

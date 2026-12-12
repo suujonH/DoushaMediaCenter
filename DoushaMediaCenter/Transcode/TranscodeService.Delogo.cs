@@ -9,11 +9,8 @@ namespace DoushaMediaCenter.Transcode;
 
 public sealed partial class TranscodeService
 {
-    /// <summary>Why the file cannot be replaced right now (a job is archiving, uploading or transcoding it), or null.</summary>
-    public string? ReplaceBlockedReason(string sha256) =>
-        Store.List().Any(j => j.Sha256 == sha256 && (j.State is JobState.Archiving or JobState.Running ||
-            j.Stages.Any(st => st.State == StageState.Running && st.Stage is JobStage.Archive or JobStage.Bucket)))
-            ? "文件正在归档、上传或转码，请先取消或等待结束" : null;
+    /// <summary>Why the file cannot be replaced right now, or null. Running work is stopped by the replace itself.</summary>
+    public string? ReplaceBlockedReason(string sha256) => IsReplacing(sha256) ? "正在替换这个文件" : null;
 
     /// <summary>
     /// Replaces the file with an edited version made elsewhere (the edit window's output), like SaveMetadataAsync:

@@ -61,6 +61,7 @@ def run(args) -> None:
     frames = read_frames(args.input, info, args.start, args.end) if clip else read_frames(args.input, info)
     window, window_regions, done = [], [], 0
     carried = 0                     # frames at the start of the window already repainted (from the last window)
+    carried_clean = True            # the last window passed the text check (its carried frames may be pinned)
     finished = False
     while not finished:
         while len(window) < WINDOW:
@@ -81,6 +82,7 @@ def run(args) -> None:
             window_regions.append(window_regions[-1])
 
         out = [f.copy() for f in window]
+        window_clean = True
         if any(window_regions[carried:]):
             for all_regions in _split_groups(window_regions):
                 if not any(all_regions[carried:]):
@@ -90,12 +92,18 @@ def run(args) -> None:
                 # Invented lettering: try other seeds, keep the cleanest.
                 best = None
                 for seed in range(ATTEMPTS):
-                    painted = engine.repaint(crops, all_regions, (cx, cy), carried, seed=seed)
+                    # Carried frames are pinned for a seamless join, but pinned lettering is continued (and grows
+                    # stronger) in every later window. Pin them only if the last window was clean, and never on the
+                    # last attempt: unpinned, they are prefilled and repainted like the rest (only frames from
+                    # `carried` on are used).
+                    pinned = carried if carried_clean and seed < ATTEMPTS - 1 else 0
+                    painted = engine.repaint(crops, all_regions, (cx, cy), pinned, seed=seed)
                     score = text_score(painted, all_regions, (cx, cy), carried)
                     if best is None or score < best[0]:
                         best = (score, painted)
                     if score <= TEXT_LIMIT:
                         break
+                window_clean = window_clean and best[0] <= TEXT_LIMIT
                 painted = best[1]
                 for i in range(carried, len(window)):
                     if not all_regions[i]:
@@ -115,6 +123,7 @@ def run(args) -> None:
         window = out[real - OVERLAP:real]
         window_regions = window_regions[real - OVERLAP:real]
         carried = OVERLAP
+        carried_clean = window_clean
 
     writer.stdin.close()
     progress("remove", 1, f"已处理 {done}/{done} 帧")

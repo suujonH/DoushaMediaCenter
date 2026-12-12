@@ -1,3 +1,4 @@
+using DoushaMediaCenter.Storages;
 using Microsoft.Data.Sqlite;
 
 namespace DoushaMediaCenter.Data;
@@ -43,7 +44,8 @@ public sealed record TranscodeJobRecord(
     public StageRecord Stage(JobStage stage) => Stages.First(s => s.Stage == stage);
 }
 
-public sealed record TranscodeOutputRecord(string Sha256, string JobId, string Manifest, DateTimeOffset CompletedAt, string FileName);
+public sealed record TranscodeOutputRecord(string Sha256, string JobId, string Manifest, DateTimeOffset CompletedAt, string FileName,
+    string Prefix = "", string? StorageId = null);
 
 /// <summary>
 /// Rows of TranscodeJob and TranscodeOutput. Called from the UI, tasks and the dispatch server's request
@@ -205,21 +207,77 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             ("$now", now), ("$id", id), ("$worker", workerId));
         if (updated == 0)
             return false;
-        // New output replaces the file's current one (retired, not deleted); File.OutputId points at the new row.
-        Run(connection, "DELETE FROM TranscodeOutput WHERE Id = $id", ("$id", id));
+        string sha, fileName, outputId, prefix;
+        string? outputStorage;
+        using (var command = Command(connection, "SELECT Sha256, Attempts, OutputStorageId, FileName FROM TranscodeJob WHERE Id = $id", ("$id", id)))
+        using (var reader = command.ExecuteReader())
+        {
+            reader.Read();
+            sha = reader.GetString(0);
+            outputId = $"{id}-{reader.GetInt32(1)}";
+            outputStorage = Text(reader, 2);
+            fileName = reader.GetString(3);
+            prefix = StorageKeys.OutputPrefix(id, reader.GetInt32(1));
+        }
+        // Every attempt writes its own prefix, so the new output never overwrites the one being watched. The old one is
+        // retired (still served until File.OutputId moves) and its objects are purged after a grace period.
+        string? oldId = null, oldStorage = null, oldPrefix = null;
+        using (var command = Command(connection,
+                   "SELECT o.Id, o.StorageId, o.Prefix FROM File f JOIN TranscodeOutput o ON o.Id = f.OutputId WHERE f.Sha256 = $sha", ("$sha", sha)))
+        using (var reader = command.ExecuteReader())
+        {
+            if (reader.Read())
+            {
+                oldId = reader.GetString(0);
+                oldStorage = Text(reader, 1);
+                oldPrefix = reader.GetString(2);
+            }
+        }
+        Run(connection, "DELETE FROM TranscodeOutput WHERE Id = $out", ("$out", outputId));
         Run(connection,
             "INSERT INTO TranscodeOutput (Id, Sha256, JobId, StorageId, Prefix, Manifest, CompletedAt) " +
-            "SELECT Id, Sha256, Id, OutputStorageId, 'media/' || Sha256 || '/', $manifest, $now FROM TranscodeJob WHERE Id = $id",
-            ("$manifest", manifest), ("$now", now), ("$id", id));
-        Run(connection,
-            "UPDATE TranscodeOutput SET Retired = 1 WHERE Id = (SELECT OutputId FROM File WHERE Sha256 = (SELECT Sha256 FROM TranscodeJob WHERE Id = $id))",
-            ("$id", id));
-        Run(connection, "UPDATE File SET OutputId = $id WHERE Sha256 = (SELECT Sha256 FROM TranscodeJob WHERE Id = $id)", ("$id", id));
+            "VALUES ($out, $sha, $job, $storage, $prefix, $manifest, $now)",
+            ("$out", outputId), ("$sha", sha), ("$job", id), ("$storage", outputStorage), ("$prefix", prefix),
+            ("$manifest", manifest), ("$now", now));
+        if (oldId != null && oldId != outputId)
+        {
+            Run(connection, "UPDATE TranscodeOutput SET Retired = 1 WHERE Id = $old", ("$old", oldId));
+            if (oldStorage != null && !string.IsNullOrEmpty(oldPrefix))
+                PurgeStore.Insert(connection, oldStorage, oldPrefix, true, "retired", now + (long)TimeSpan.FromHours(1).TotalMilliseconds);
+        }
+        Run(connection, "UPDATE File SET OutputId = $out WHERE Sha256 = $sha", ("$out", outputId), ("$sha", sha));
+        PurgeStore.ReleaseAfterOutput(connection, sha, now);
+        AdoptUnsorted(connection, sha, fileName, now);
         Upsert(connection, id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
         Upsert(connection, id, new StageRecord(JobStage.Process, StageState.Done, 100));
         transaction.Commit();
         Changed?.Invoke();
         return true;
+    }
+
+    /// <summary>A file with no library item (replaced or orphaned) gets a video in 未分类 so it stays reachable.</summary>
+    private static void AdoptUnsorted(SqliteConnection connection, string sha, string fileName, long now)
+    {
+        using (var exists = Command(connection, "SELECT 1 FROM ItemFile WHERE Sha256 = $sha", ("$sha", sha)))
+        {
+            if (exists.ExecuteScalar() != null)
+                return;
+        }
+        string? title;
+        using (var command = Command(connection,
+                   "SELECT Value FROM MediaEdit WHERE Sha256 = $sha AND Stream = 'file' AND TrackIndex = 0 AND Field = 'title'", ("$sha", sha)))
+            title = command.ExecuteScalar() as string;
+        var name = string.IsNullOrWhiteSpace(title) ? Path.GetFileNameWithoutExtension(fileName) : title;
+        if (string.IsNullOrWhiteSpace(name))
+            name = fileName;
+        var itemId = Guid.NewGuid().ToString();
+        Run(connection,
+            "INSERT INTO Item (Id, LibraryId, ParentId, Kind, Name, SortOrder, DateCreated, DateModified) " +
+            "VALUES ($id, $library, NULL, 'Video', $name, " +
+            "(SELECT coalesce(max(SortOrder) + 1, 0) FROM Item WHERE LibraryId = $library AND ParentId IS NULL), $now, $now)",
+            ("$id", itemId), ("$library", LibraryStore.UnsortedId), ("$name", name), ("$now", now));
+        Run(connection, "INSERT INTO ItemFile (ItemId, Role, Sha256) VALUES ($id, $role, $sha)",
+            ("$id", itemId), ("$role", LibraryStore.SourceRole), ("$sha", sha));
     }
 
     /// <summary>
@@ -240,38 +298,42 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
     /// <summary>
     /// Fails (never requeues) the running jobs with no report since <paramref name="cutoff"/>, and those this worker
     /// (if given) no longer lists although it claimed them before <paramref name="claimedBefore"/> (it restarted).
-    /// The active stage is marked Failed with "Worker 失联". Returns how many jobs failed.
+    /// The active stage is marked Failed with "Worker 失联". Returns the jobs that failed, as they were before.
     /// </summary>
-    public int FailLost(DateTimeOffset cutoff, string? workerId = null, IReadOnlyCollection<string>? running = null,
+    public IReadOnlyList<TranscodeJobRecord> FailLost(DateTimeOffset cutoff, string? workerId = null, IReadOnlyCollection<string>? running = null,
         DateTimeOffset? claimedBefore = null)
     {
-        var count = 0;
+        var failed = new List<TranscodeJobRecord>();
         foreach (var job in QueryJobs("WHERE j.State = 'Running' AND coalesce(j.LastReportAt, j.ClaimedAt, 0) < $cutoff",
                      ("$cutoff", cutoff.ToUnixTimeMilliseconds())))
-            count += Transact(c => FailRunning(c, job.Id, null, "Worker 失联：长时间没有进度上报", null, sourceDeleted: false));
+        {
+            if (Transact(c => FailRunning(c, job.Id, null, "Worker 失联：长时间没有进度上报", null, sourceDeleted: false)) > 0)
+                failed.Add(job);
+        }
         if (workerId != null && running != null && claimedBefore is { } before)
         {
             foreach (var job in QueryJobs("WHERE j.State = 'Running' AND j.WorkerId = $worker AND j.ClaimedAt < $before",
                          ("$worker", workerId), ("$before", before.ToUnixTimeMilliseconds())))
             {
-                if (!running.Contains(job.Id))
-                    count += Transact(c => FailRunning(c, job.Id, null, "Worker 失联：重启后不再运行此任务", null, sourceDeleted: false));
+                if (!running.Contains(job.Id) &&
+                    Transact(c => FailRunning(c, job.Id, null, "Worker 失联：重启后不再运行此任务", null, sourceDeleted: false)) > 0)
+                    failed.Add(job);
             }
         }
-        return count;
+        return failed;
     }
 
     public IReadOnlyList<TranscodeOutputRecord> ListOutputs()
     {
         using var connection = database.Open();
         using var command = Command(connection,
-            "SELECT f.Sha256, o.JobId, o.Manifest, o.CompletedAt, coalesce(j.FileName, f.Sha256) FROM File f " +
+            "SELECT f.Sha256, o.JobId, o.Manifest, o.CompletedAt, coalesce(j.FileName, f.Sha256), o.Prefix, o.StorageId FROM File f " +
             "JOIN TranscodeOutput o ON o.Id = f.OutputId LEFT JOIN TranscodeJob j ON j.Id = o.JobId ORDER BY o.CompletedAt");
         using var reader = command.ExecuteReader();
         var list = new List<TranscodeOutputRecord>();
         while (reader.Read())
             list.Add(new TranscodeOutputRecord(reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)), reader.GetString(4)));
+                DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)), reader.GetString(4), reader.GetString(5), Text(reader, 6)));
         return list;
     }
 

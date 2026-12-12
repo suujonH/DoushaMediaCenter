@@ -47,7 +47,7 @@ public sealed class JobStageTests : IDisposable
         };
         _workers = new WorkerStore(_db.App);
         _dispatch = new DispatchService(_service.Store, _workers, () => new DispatchSettings { JoinSecret = "x" },
-            new StorageDispatchStorage(_storages.Store, _service));
+            new StorageDispatchStorage(_storages.Store, _service, new LibraryStore(_db.Database)), new PurgeStore(_db.Database));
     }
 
     public void Dispose() => _db.Dispose();
@@ -434,7 +434,7 @@ public sealed class JobStageTests : IDisposable
     [Fact]
     public void Dispatch_is_unavailable_without_a_default_streaming_storage()
     {
-        var storage = new StorageDispatchStorage(_storages.Store, _service);
+        var storage = new StorageDispatchStorage(_storages.Store, _service, new LibraryStore(_db.Database));
         Assert.Null(storage.Unavailable);
         _storages.Store.SetDefaultStreaming(null);
         Assert.Equal("未设置默认流媒体存储", storage.Unavailable);
@@ -450,7 +450,7 @@ public sealed class JobStageTests : IDisposable
         var claimed = _dispatch.Claim(Worker(), new ClaimRequest(1))!;
         Assert.Equal(id, claimed.Id);
         Assert.Equal("fake://" + StorageKeys.Source(_sha), claimed.Source.Url);
-        Assert.Equal(("media", $"media/{_sha}/"), (claimed.Output.Bucket, claimed.Output.Prefix));
+        Assert.Equal(("media", $"media/{id}-1/"), (claimed.Output.Bucket, claimed.Output.Prefix));
         Assert.Equal("https://s3.example", claimed.Output.Endpoint);
         Assert.Equal(_streaming.Id, Store.Get(id)!.OutputStorageId);
     }
@@ -464,5 +464,73 @@ public sealed class JobStageTests : IDisposable
         using var manifest = JsonDocument.Parse("{}");
         Assert.Equal(DispatchResult.Ok, _dispatch.Complete(worker, id, new CompleteRequest(manifest.RootElement.Clone())));
         Assert.True(SpinWait.SpinUntil(() => !_storages.Fake.Has(StorageKeys.Source(_sha)), TimeSpan.FromSeconds(10)));
+    }
+
+    private ItemRecord FileUnder(ItemKind parentKind, string? streamingStorageId)
+    {
+        var library = new LibraryStore(_db.Database);
+        var lib = library.CreateLibrary("剧集", LibraryCategory.Video);
+        var parent = library.CreateItem(ItemRecord.New(lib.Id, null, parentKind, "系列") with { SortOrder = -1, StreamingStorageId = streamingStorageId });
+        library.CreateItems([(ItemRecord.New(lib.Id, parent.Id, ItemKind.Video, "第一集") with { SortOrder = -1 }, _sha)]);
+        return parent;
+    }
+
+    [Fact]
+    public void The_streaming_storage_of_the_media_decides_where_the_output_goes()
+    {
+        var other = _storages.AddStreaming(makeDefault: false, bucket: "other-bucket");
+        FileUnder(ItemKind.Collection, other.Id);
+        var id = QueueConfirmed();
+
+        var claimed = _dispatch.Claim(Worker(), new ClaimRequest(1))!;
+        Assert.Equal(("other-bucket", $"media/{id}-1/"), (claimed.Output.Bucket, claimed.Output.Prefix));
+        Assert.Equal(other.Id, Store.Get(id)!.OutputStorageId);
+        // The source stays where it was staged (the default streaming storage).
+        Assert.Equal("fake://" + StorageKeys.Source(_sha), claimed.Source.Url);
+    }
+
+    [Fact]
+    public void A_media_storage_that_cannot_stream_falls_back_to_the_default()
+    {
+        FileUnder(ItemKind.Collection, "no-such-storage");
+        var id = QueueConfirmed();
+        var claimed = _dispatch.Claim(Worker(), new ClaimRequest(1))!;
+        Assert.Equal("media", claimed.Output.Bucket);
+        Assert.Equal(_streaming.Id, Store.Get(id)!.OutputStorageId);
+    }
+
+    [Fact]
+    public void A_file_in_no_media_uses_the_default_streaming_storage()
+    {
+        var id = QueueConfirmed();
+        Assert.Equal("media", _dispatch.Claim(Worker(), new ClaimRequest(1))!.Output.Bucket);
+        Assert.Equal(_streaming.Id, Store.Get(id)!.OutputStorageId);
+    }
+
+    [Fact]
+    public void A_worker_failure_queues_the_partial_output_for_deletion()
+    {
+        var id = QueueConfirmed();
+        var worker = Worker();
+        _dispatch.Claim(worker, new ClaimRequest(1));
+        _dispatch.Fail(worker, id, new FailRequest("boom", null));
+        var row = Assert.Single(new PurgeStore(_db.Database).Due(DateTimeOffset.UtcNow.AddMinutes(11)));
+        Assert.Equal((_streaming.Id, $"media/{id}-1/", true, "partial"), (row.StorageId, row.Target, row.IsPrefix, row.Reason));
+    }
+
+    [Fact]
+    public void Canceling_a_running_job_queues_the_partial_output_and_canceling_a_waiting_one_queues_nothing()
+    {
+        var id = QueueConfirmed();
+        _service.Cancel(id);  // still queued, never claimed
+        Assert.Empty(new PurgeStore(_db.Database).Due(DateTimeOffset.UtcNow.AddDays(1)));
+
+        _service.Retry(id);
+        Assert.True(SpinWait.SpinUntil(() => Store.Get(id)!.State == JobState.Queued, TimeSpan.FromSeconds(10)));
+        _dispatch.Claim(Worker(), new ClaimRequest(1));
+        _service.Cancel(id);
+        var row = Assert.Single(new PurgeStore(_db.Database).Due(DateTimeOffset.UtcNow.AddMinutes(11)));
+        Assert.Equal($"media/{id}-1/", row.Target);
+        Assert.Empty(new PurgeStore(_db.Database).Due(DateTimeOffset.UtcNow.AddMinutes(5)));
     }
 }

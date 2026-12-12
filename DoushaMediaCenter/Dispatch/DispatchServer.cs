@@ -12,7 +12,7 @@ using DoushaMediaCenter.Transcode;
 namespace DoushaMediaCenter.Dispatch;
 
 /// <summary>Hands sources out from the archive or staging storage and outputs into the default streaming storage.</summary>
-public sealed class StorageDispatchStorage(StorageStore storages, TranscodeService transcode) : IDispatchStorage
+public sealed class StorageDispatchStorage(StorageStore storages, TranscodeService transcode, LibraryStore library) : IDispatchStorage
 {
     public string? Unavailable => storages.DefaultStreaming == null ? "未设置默认流媒体存储" : null;
 
@@ -34,9 +34,12 @@ public sealed class StorageDispatchStorage(StorageStore storages, TranscodeServi
 
     public (JobOutput Output, string StorageId) OutputFor(TranscodeJobRecord job)
     {
-        var s = storages.DefaultStreaming ?? throw new InvalidOperationException("未设置默认流媒体存储");
+        // A media already streaming from some storage keeps its outputs there; otherwise the default.
+        var preferred = library.StreamingStorageFor(job.Sha256) is { } id ? storages.Get(id) : null;
+        var s = (preferred is { CanStream: true } ? preferred : storages.DefaultStreaming)
+                ?? throw new InvalidOperationException("未设置默认流媒体存储");
         var output = new JobOutput(s.ServiceUrl, s.EffectiveRegion, s.Bucket!, s.AccessKeyId!, s.SecretAccessKey!, s.SessionToken,
-            StorageKeys.LegacyMediaPrefix(job.Sha256), s.ForcePathStyle);
+            StorageKeys.OutputPrefix(job.Id, job.Attempts), s.ForcePathStyle);
         return (output, s.Id);
     }
 

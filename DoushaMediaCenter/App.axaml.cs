@@ -46,11 +46,18 @@ public partial class App : Application
         Storages = new StorageStore(AppDatabase);
         LegacyMigration.MigrateStorages(Storages, Database, Pipeline);
         Transcode = new TranscodeService(Database, Pipeline, Tasks, Files, Storages);
-        DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch, new StorageDispatchStorage(Storages, Transcode));
+        Purge = new PurgeStore(Database);
+        PurgeService = new PurgeService(Purge, Storages, r => Transcode.StorageFactory(r));
+        Organizer = new ArchiveOrganizer(Database, Storages, r => Transcode.StorageFactory(r), Tasks);
+        // Libraries must exist before DispatchService: the dispatch storage reads library data.
+        Libraries = new LibraryService(Database, Pipeline);
+        Libraries.Store.Changed += Organizer.RequestAll;
+        Transcode.ArchiveCompleted += _ => Organizer.RequestAll();
+        DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch,
+            new StorageDispatchStorage(Storages, Transcode, Libraries.Store), purge: Purge);
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
         PipelineSettingsChanged += () => _ = Task.Run(Transcode.StartPendingWork);
-        Libraries = new LibraryService(Database, Pipeline);
         Libraries.LocateLocal = sha => Transcode.LocateSource(sha);
         Publisher = new CatalogPublisher(Database, Pipeline);
         Edit = new EditService(Pipeline);
@@ -88,6 +95,12 @@ public partial class App : Application
     public DispatchServer Dispatch { get; }
 
     public LibraryService Libraries { get; }
+
+    public PurgeStore Purge { get; }
+
+    public PurgeService PurgeService { get; }
+
+    public ArchiveOrganizer Organizer { get; }
 
     public CatalogPublisher Publisher { get; }
 
@@ -135,6 +148,8 @@ public partial class App : Application
         _ = Mcp.Server.ApplyAsync();
         // Unfinished jobs pick up archiving / uploading again (stages a previous session left Running).
         _ = Task.Run(Transcode.StartPendingWork);
+        PurgeService.Start();
+        Organizer.RequestAll();
         Log.Info("App", $"Started, database {Database.FilePath}");
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -143,6 +158,7 @@ public partial class App : Application
             // Let workers see a clean stop rather than a dropped connection.
             desktop.Exit += (_, _) => Dispatch.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
             desktop.Exit += (_, _) => Mcp.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
+            desktop.Exit += (_, _) => PurgeService.Dispose();
             // Registered last so the shutdown messages above are persisted too.
             desktop.Exit += (_, _) => Log.Flush();
         }

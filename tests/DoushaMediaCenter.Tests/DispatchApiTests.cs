@@ -23,6 +23,7 @@ public sealed class DispatchApiTests : IAsyncLifetime
     private readonly DispatchSettings _settings = new() { JoinSecret = Secret, MaxSlots = 2, CpuLimit = 80 };
     private TranscodeStore _store = null!;
     private WorkerStore _workers = null!;
+    private PurgeStore _purge = null!;
     private DispatchService _service = null!;
     private WebApplication _app = null!;
     private HttpClient _client = null!;
@@ -31,7 +32,8 @@ public sealed class DispatchApiTests : IAsyncLifetime
     {
         _store = new TranscodeStore(_db.Database);
         _workers = new WorkerStore(_db.App);
-        _service = new DispatchService(_store, _workers, () => _settings, _storage);
+        _purge = new PurgeStore(_db.Database);
+        _service = new DispatchService(_store, _workers, () => _settings, _storage, _purge);
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
         DispatchApi.ConfigureServices(builder.Services);
@@ -116,7 +118,7 @@ public sealed class DispatchApiTests : IAsyncLifetime
             Assert.Equal(1000, root.GetProperty("sourceSize").GetInt64());
             Assert.Equal($"https://dist.example/source/{sha}", root.GetProperty("source").GetProperty("url").GetString());
             Assert.Equal("movie.mkv", root.GetProperty("source").GetProperty("fileName").GetString());
-            Assert.Equal($"media/{sha}/", root.GetProperty("output").GetProperty("prefix").GetString());
+            Assert.Equal($"media/{jobId}-1/", root.GetProperty("output").GetProperty("prefix").GetString());
             Assert.Equal("media-bucket", root.GetProperty("output").GetProperty("bucket").GetString());
             Assert.Equal("1080-h265", root.GetProperty("plan").GetProperty("video")[0].GetProperty("id").GetString());
         }
@@ -149,7 +151,8 @@ public sealed class DispatchApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, complete.StatusCode);
         Assert.Equal(JobState.Completed, _store.Get(jobId)!.State);
         var output = Assert.Single(_store.ListOutputs());
-        Assert.Equal((shaOfJob, jobId), (output.Sha256, output.JobId));
+        Assert.Equal((shaOfJob, jobId, $"media/{jobId}-1/", FakeStorage.OutputStorageId), (output.Sha256, output.JobId, output.Prefix, output.StorageId));
+        Assert.Empty(_purge.Due(DateTimeOffset.UtcNow.AddDays(1)));  // a finished job leaves nothing to clean up
         Assert.Contains("1080-h265", output.Manifest);
         Assert.Contains(shaOfJob, _storage.Deleted);
 
@@ -226,6 +229,74 @@ public sealed class DispatchApiTests : IAsyncLifetime
             (await _client.PostAsJsonAsync(DispatchApi.Prefix + "/jobs/claim", new { freeSlots = 1 })).StatusCode);
     }
 
+    private PurgeRecord SinglePartialPurge(string jobId, int attempt)
+    {
+        var row = Assert.Single(_purge.Due(DateTimeOffset.UtcNow.AddMinutes(11)));
+        Assert.Equal((FakeStorage.OutputStorageId, $"media/{jobId}-{attempt}/", true, "partial"), (row.StorageId, row.Target, row.IsPrefix, row.Reason));
+        // Delayed, so a worker that is still running stops (409) before the objects disappear.
+        Assert.Empty(_purge.Due(DateTimeOffset.UtcNow.AddMinutes(5)));
+        return row;
+    }
+
+    [Fact]
+    public async Task A_reported_failure_queues_the_partial_output_for_deletion_in_ten_minutes()
+    {
+        var jobId = QueueJob();
+        await RegisterAsync();
+        (await _client.PostAsJsonAsync(DispatchApi.Prefix + "/jobs/claim", new { freeSlots = 1 })).EnsureSuccessStatusCode();
+        (await _client.PostAsJsonAsync($"{DispatchApi.Prefix}/jobs/{jobId}/fail", new { error = "x" })).EnsureSuccessStatusCode();
+        SinglePartialPurge(jobId, 1);
+    }
+
+    [Fact]
+    public async Task A_rejected_failure_report_queues_nothing()
+    {
+        var jobId = QueueJob();
+        await RegisterAsync();
+        (await _client.PostAsJsonAsync(DispatchApi.Prefix + "/jobs/claim", new { freeSlots = 1 })).EnsureSuccessStatusCode();
+        _store.SetState(jobId, JobState.Canceled);
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync($"{DispatchApi.Prefix}/jobs/{jobId}/fail", new { error = "x" })).StatusCode);
+        Assert.Empty(_purge.Due(DateTimeOffset.UtcNow.AddDays(1)));
+    }
+
+    [Fact]
+    public async Task A_stale_job_queues_its_partial_output_for_deletion()
+    {
+        var jobId = QueueJob();
+        await RegisterAsync();
+        (await _client.PostAsJsonAsync(DispatchApi.Prefix + "/jobs/claim", new { freeSlots = 1 })).EnsureSuccessStatusCode();
+        var old = DateTimeOffset.UtcNow.AddMinutes(-31).ToUnixTimeMilliseconds();
+        _db.Execute("UPDATE TranscodeJob SET LastReportAt = $t, ClaimedAt = $t WHERE Id = $id", ("$t", old), ("$id", jobId));
+        Assert.Equal(1, _service.ReclaimStale());
+        SinglePartialPurge(jobId, 1);
+    }
+
+    [Fact]
+    public async Task A_job_the_restarted_worker_lost_queues_its_partial_output_for_deletion()
+    {
+        var jobId = QueueJob();
+        await RegisterAsync();
+        (await _client.PostAsJsonAsync(DispatchApi.Prefix + "/jobs/claim", new { freeSlots = 1 })).EnsureSuccessStatusCode();
+        _db.Execute("UPDATE TranscodeJob SET ClaimedAt = $t WHERE Id = $id",
+            ("$t", DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeMilliseconds()), ("$id", jobId));
+        (await _client.PostAsJsonAsync(DispatchApi.Prefix + "/workers/heartbeat", new { slots = 1, running = Array.Empty<string>() })).EnsureSuccessStatusCode();
+        SinglePartialPurge(jobId, 1);
+    }
+
+    [Fact]
+    public async Task A_second_attempt_of_the_same_job_uses_a_new_prefix()
+    {
+        var jobId = QueueJob();
+        await RegisterAsync();
+        (await _client.PostAsJsonAsync(DispatchApi.Prefix + "/jobs/claim", new { freeSlots = 1 })).EnsureSuccessStatusCode();
+        (await _client.PostAsJsonAsync($"{DispatchApi.Prefix}/jobs/{jobId}/fail", new { error = "x" })).EnsureSuccessStatusCode();
+        _db.Execute("UPDATE TranscodeJob SET State = 'Queued' WHERE Id = $id", ("$id", jobId));
+        var claim = await _client.PostAsJsonAsync(DispatchApi.Prefix + "/jobs/claim", new { freeSlots = 1 });
+        using var job = JsonDocument.Parse(await claim.Content.ReadAsStringAsync());
+        Assert.Equal($"media/{jobId}-2/", job.RootElement.GetProperty("output").GetProperty("prefix").GetString());
+        Assert.Equal($"media/{jobId}-1/", Assert.Single(_purge.Due(DateTimeOffset.UtcNow.AddMinutes(11))).Target);
+    }
+
     private sealed class FakeStorage : IDispatchStorage
     {
         public ConcurrentBag<string> Deleted { get; } = [];
@@ -237,7 +308,7 @@ public sealed class DispatchApiTests : IAsyncLifetime
         public string PresignSource(TranscodeJobRecord job, TimeSpan lifetime) => $"https://dist.example/source/{job.Sha256}";
 
         public (JobOutput Output, string StorageId) OutputFor(TranscodeJobRecord job) =>
-            (new("https://s3.example", "us-east-1", "media-bucket", "AK", "SK", null, StorageKeys.LegacyMediaPrefix(job.Sha256), true),
+            (new("https://s3.example", "us-east-1", "media-bucket", "AK", "SK", null, StorageKeys.OutputPrefix(job.Id, job.Attempts), true),
                 OutputStorageId);
 
         public Task DeleteSourceAsync(TranscodeJobRecord job)

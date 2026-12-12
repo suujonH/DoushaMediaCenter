@@ -66,12 +66,20 @@ def text_score(painted, regions_per_frame, offset, start):
             x, y = x - ox, y - oy
             x0, y0 = max(0, x - 32), max(0, y - 32)
             x1, y1 = min(frame.shape[1], x + w + 32), min(frame.shape[0], y + h + 32)
-            edges = cv2.Canny(cv2.cvtColor(np.ascontiguousarray(frame[y0:y1, x0:x1]), cv2.COLOR_RGB2GRAY), 60, 160) > 0
-            inner = edges[max(0, y - y0):y - y0 + h, max(0, x - x0):x - x0 + w]
-            if inner.size == 0 or edges.size == inner.size:
-                continue
-            ring = (edges.sum() - inner.sum()) / (edges.size - inner.size)
-            scores.append(inner.mean() - 1.5 * ring)
+            gray = cv2.cvtColor(np.ascontiguousarray(frame[y0:y1, x0:x1]), cv2.COLOR_RGB2GRAY)
+            best = None
+            # Strict thresholds catch crisp lettering over busy texture; low ones catch faint, translucent lettering
+            # (a watermark-like overlay in a dark scene: ~0 with the strict ones, ~0.08 with these).
+            for lo, hi in ((60, 160), (20, 50)):
+                edges = cv2.Canny(gray, lo, hi) > 0
+                inner = edges[max(0, y - y0):y - y0 + h, max(0, x - x0):x - x0 + w]
+                if inner.size == 0 or edges.size == inner.size:
+                    break
+                ring = (edges.sum() - inner.sum()) / (edges.size - inner.size)
+                s = inner.mean() - 1.5 * ring
+                best = s if best is None else max(best, s)
+            if best is not None:
+                scores.append(best)
     return float(np.percentile(scores, 90)) if scores else 0.0
 
 

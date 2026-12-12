@@ -33,17 +33,20 @@ internal sealed class LibraryWriter(SqliteConnection connection, IReadOnlyList<C
 
     public void Write()
     {
-        foreach (var library in source.Libraries)
-        {
-            CatalogWriter.Run(connection, "INSERT INTO Library (Id, Name, Category, SortOrder) VALUES ($id, $name, $category, $order)",
-                ("$id", library.Id), ("$name", library.Name), ("$category", library.Category.ToString()), ("$order", library.SortOrder));
-        }
         var libraries = source.Libraries.Select(l => l.Id).ToHashSet();
         var items = source.Items.Where(i => libraries.Contains(i.LibraryId)).ToList();
         var children = items.ToLookup(i => i.ParentId);
         var kept = new HashSet<string>();
         foreach (var root in children[null])
             Keep(root, children, kept);
+
+        // 「未分类」 is only published while it holds something playable.
+        var unsortedUsed = items.Any(i => i.LibraryId == LibraryStore.UnsortedId && kept.Contains(i.Id));
+        foreach (var library in source.Libraries.Where(l => l.Id != LibraryStore.UnsortedId || unsortedUsed))
+        {
+            CatalogWriter.Run(connection, "INSERT INTO Library (Id, Name, Category, SortOrder) VALUES ($id, $name, $category, $order)",
+                ("$id", library.Id), ("$name", library.Name), ("$category", library.Category.ToString()), ("$order", library.SortOrder));
+        }
 
         // Parents before children (foreign keys), siblings in order.
         var queue = new Queue<ItemRecord>(children[null].Where(i => kept.Contains(i.Id)));

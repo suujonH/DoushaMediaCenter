@@ -9,6 +9,7 @@ using Microsoft.Data.Sqlite;
 
 namespace DoushaMediaCenter.Tests;
 
+[Collection(TranscodeStatics.Name)]
 public sealed class MetadataRewriteTests
 {
     private static long Count(TestDatabase db, string sql)

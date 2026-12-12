@@ -113,6 +113,7 @@ public sealed class LibraryTests : IDisposable
         Assert.Single(result.Warnings); // the missing backdrop
         var season = Assert.Single(service.Store.ListChildren(library.Id, result.Root.Id));
         Assert.Equal((ItemKind.Session, "第 1 季", 1), (season.Kind, season.Name, season.SortOrder));
+        Assert.Equal(1, season.Number);  // the season number drives the archive folder name
         var episodes = service.Store.ListChildren(library.Id, season.Id);
         Assert.Equal(["试播集", "猫在袋子里"], episodes.Select(e => e.Name));
         Assert.Equal(e1.Sha256, service.Store.GetSource(episodes[0].Id));
@@ -177,6 +178,140 @@ public sealed class LibraryTests : IDisposable
         Assert.Equal(cover, service.VideoPictures(work.Root.Id)[0]);
         Assert.Equal(2, service.VideoPictures(work.Root.Id).Count);
         Assert.Equal(cover, service.Store.ListImages(work.Root.Id).Single(i => i.Type == ImageType.Primary).Sha256);
+    }
+
+    private void Transcoded(string sha)
+    {
+        _db.Execute("INSERT INTO TranscodeOutput (Id, Sha256, JobId, Prefix, Manifest, CompletedAt) VALUES ($id, $sha, 'j', 'media/x/', '{}', 1)",
+            ("$id", "out-" + sha[..8]), ("$sha", sha));
+        _db.Execute("UPDATE File SET OutputId = $id WHERE Sha256 = $sha", ("$id", "out-" + sha[..8]), ("$sha", sha));
+    }
+
+    private IReadOnlyList<ItemRecord> Unsorted(LibraryStore store) => store.ListItems(LibraryStore.UnsortedId);
+
+    [Fact]
+    public void The_unsorted_library_is_seeded_and_cannot_be_renamed_or_deleted()
+    {
+        var store = new LibraryStore(_db.Database);
+        var unsorted = Assert.Single(store.ListLibraries(), l => l.Id == LibraryStore.UnsortedId);
+        Assert.Equal("未分类", unsorted.Name);
+        Assert.Equal(1, store.ListLibraries().Count(l => l.Name == "未分类"));
+        Assert.Throws<InvalidOperationException>(() => store.UpdateLibrary(LibraryStore.UnsortedId, "改名", LibraryCategory.Mixed));
+        Assert.Throws<InvalidOperationException>(() => store.DeleteLibrary(LibraryStore.UnsortedId));
+        Assert.Equal("未分类", store.GetLibrary(LibraryStore.UnsortedId)!.Name);
+    }
+
+    [Fact]
+    public void Only_top_level_videos_can_be_moved_into_the_unsorted_library_and_anything_can_leave_it()
+    {
+        var store = new LibraryStore(_db.Database);
+        var lib = store.CreateLibrary("电影", LibraryCategory.Video);
+        var box = store.CreateItem(ItemRecord.New(lib.Id, null, ItemKind.Collection, "合集") with { SortOrder = -1 });
+        var video = store.CreateItem(ItemRecord.New(lib.Id, box.Id, ItemKind.Video, "片") with { SortOrder = -1 });
+        var inner = store.CreateItem(ItemRecord.New(lib.Id, null, ItemKind.Video, "另一部") with { SortOrder = -1 });
+
+        Assert.Throws<InvalidOperationException>(() => store.MoveItem(box.Id, LibraryStore.UnsortedId, null, 0));       // not a video
+        Assert.Throws<InvalidOperationException>(() => store.MoveItem(video.Id, LibraryStore.UnsortedId, box.Id, 0));    // not top level
+        Assert.Empty(Unsorted(store));
+
+        store.MoveItem(video.Id, LibraryStore.UnsortedId, null, 0);
+        Assert.Equal([video.Id], Unsorted(store).Select(i => i.Id));
+        Assert.Equal(LibraryStore.UnsortedId, store.GetItem(video.Id)!.LibraryId);
+
+        store.MoveItem(video.Id, lib.Id, box.Id, 0);   // leaving is unrestricted
+        Assert.Empty(Unsorted(store));
+        store.MoveItem(inner.Id, lib.Id, box.Id, 1);
+        Assert.Equal(box.Id, store.GetItem(inner.Id)!.ParentId);
+    }
+
+    [Theory]
+    [InlineData("item")]
+    [InlineData("library")]
+    public void Deleting_a_tree_puts_its_transcoded_videos_back_into_the_unsorted_library(string what)
+    {
+        var store = new LibraryStore(_db.Database);
+        var lib = store.CreateLibrary("剧集", LibraryCategory.Video);
+        var box = store.CreateItem(ItemRecord.New(lib.Id, null, ItemKind.Collection, "系列") with { SortOrder = -1 });
+        var season = store.CreateItem(ItemRecord.New(lib.Id, box.Id, ItemKind.Session, "第 1 季") with { SortOrder = -1 });
+        var done = _db.AddVideo();
+        var notYet = _db.AddVideo();
+        var shared = _db.AddVideo();
+        Transcoded(done);
+        Transcoded(shared);
+        store.CreateItems(
+        [
+            (ItemRecord.New(lib.Id, season.Id, ItemKind.Video, "已转码") with { SortOrder = -1 }, done),
+            (ItemRecord.New(lib.Id, season.Id, ItemKind.Video, "未转码") with { SortOrder = -1 }, notYet),
+            (ItemRecord.New(lib.Id, season.Id, ItemKind.Video, "共用") with { SortOrder = -1 }, shared),
+        ]);
+        // The shared file is also used by an item that stays.
+        var keep = store.CreateLibrary("保留", LibraryCategory.Video);
+        store.CreateItems([(ItemRecord.New(keep.Id, null, ItemKind.Video, "留下") with { SortOrder = -1 }, shared)]);
+
+        if (what == "item")
+            store.DeleteItem(box.Id);
+        else
+            store.DeleteLibrary(lib.Id);
+
+        var homed = Assert.Single(Unsorted(store));
+        Assert.Equal(("已转码", ItemKind.Video, (string?)null), (homed.Name, homed.Kind, homed.ParentId));
+        Assert.Equal(done, store.GetSource(homed.Id));
+        Assert.DoesNotContain(store.ListFiles(), f => f.Sha256 == notYet);     // untranscoded: nothing to keep reachable
+        Assert.Single(store.ListFiles(), f => f.Sha256 == shared);    // still used elsewhere: not duplicated
+        Assert.Null(store.GetItem(season.Id));
+    }
+
+    [Fact]
+    public void The_streaming_storage_comes_from_the_item_or_the_nearest_ancestor_that_sets_one()
+    {
+        var store = new LibraryStore(_db.Database);
+        var lib = store.CreateLibrary("剧集", LibraryCategory.Video);
+        var box = store.CreateItem(ItemRecord.New(lib.Id, null, ItemKind.Collection, "系列") with { SortOrder = -1 });
+        var season = store.CreateItem(ItemRecord.New(lib.Id, box.Id, ItemKind.Session, "第 1 季") with { SortOrder = -1 });
+        var sha = _db.AddVideo();
+        var video = store.CreateItems([(ItemRecord.New(lib.Id, season.Id, ItemKind.Video, "e") with { SortOrder = -1 }, sha)])[0];
+        Assert.Null(store.StreamingStorageFor(sha));
+
+        store.SetStreamingStorage(box.Id, "s-media");
+        Assert.Equal("s-media", store.StreamingStorageFor(sha));
+        store.SetStreamingStorage(season.Id, "s-season");
+        Assert.Equal("s-season", store.StreamingStorageFor(sha));
+        store.SetStreamingStorage(video.Id, "s-video");
+        Assert.Equal("s-video", store.StreamingStorageFor(sha));
+        store.SetStreamingStorage(video.Id, null);
+        store.SetStreamingStorage(season.Id, null);
+        Assert.Equal("s-media", store.StreamingStorageFor(sha));
+        Assert.Null(store.StreamingStorageFor(_db.AddVideo()));
+
+        store.UpdateItem(store.GetItem(box.Id)! with { Name = "改名" });   // metadata edits keep these columns
+        Assert.Equal("s-media", store.GetItem(box.Id)!.StreamingStorageId);
+        store.SetNumber(season.Id, 3);
+        Assert.Equal(3, store.GetItem(season.Id)!.Number);
+    }
+
+    [Fact]
+    public void Chain_position_and_primary_item_follow_the_tree()
+    {
+        var store = new LibraryStore(_db.Database);
+        var lib = store.CreateLibrary("剧集", LibraryCategory.Video);
+        var box = store.CreateItem(ItemRecord.New(lib.Id, null, ItemKind.Collection, "系列") with { SortOrder = -1 });
+        var a = _db.AddVideo();
+        var b = _db.AddVideo();
+        var items = store.CreateItems(
+        [
+            (ItemRecord.New(lib.Id, box.Id, ItemKind.Video, "甲") with { SortOrder = -1 }, a),
+            (ItemRecord.New(lib.Id, box.Id, ItemKind.Video, "乙") with { SortOrder = -1 }, b),
+        ]);
+        Assert.Equal([items[1].Id, box.Id], store.Chain(items[1].Id).Select(i => i.Id));
+        Assert.Equal([1, 2], items.Select(store.PositionOf));
+        store.ReorderItems([items[1].Id, items[0].Id]);
+        Assert.Equal(1, store.PositionOf(store.GetItem(items[1].Id)!));
+
+        // A file in 未分类 and in a library belongs to the library item.
+        var unsorted = store.CreateItems([(ItemRecord.New(LibraryStore.UnsortedId, null, ItemKind.Video, "散") with { SortOrder = -1 }, a)])[0];
+        Assert.Equal(items[0].Id, store.PrimaryItemOf(a)!.Id);
+        Assert.NotEqual(unsorted.Id, store.PrimaryItemOf(a)!.Id);
+        Assert.Null(store.PrimaryItemOf(_db.AddVideo()));
     }
 
     private static TranscodeOutputRecord Output(string sha, string fileName) => new(sha, "job",

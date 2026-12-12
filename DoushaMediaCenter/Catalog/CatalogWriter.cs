@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Transcode;
 using Microsoft.Data.Sqlite;
 
@@ -26,6 +27,9 @@ public sealed record CatalogEntry(string Sha256, string Name, Manifest Manifest,
 {
     /// <summary>File tags shown on the item (Item.Extra): 发行商 and what the user set in 额外数据.</summary>
     public IReadOnlyList<CatalogField> Extra { get; init; } = [];
+
+    /// <summary>Storage prefix of the output (Media.StoragePrefix); empty means the legacy <c>media/&lt;sha&gt;/</c>.</summary>
+    public string Prefix { get; init; } = "";
 }
 
 /// <summary>One Item.Extra entry: display name and value.</summary>
@@ -175,7 +179,10 @@ public static class CatalogWriter
                 var manifest = JsonSerializer.Deserialize<Manifest>(output.Manifest, ProtocolJson.Options)
                                ?? throw new JsonException("empty manifest");
                 entries.Add(new CatalogEntry(output.Sha256, Path.GetFileNameWithoutExtension(output.FileName),
-                    manifest with { SourceSha256 = output.Sha256 }, output.CompletedAt, chapters(output.Sha256)));
+                    manifest with { SourceSha256 = output.Sha256 }, output.CompletedAt, chapters(output.Sha256))
+                {
+                    Prefix = string.IsNullOrEmpty(output.Prefix) ? StorageKeys.LegacyMediaPrefix(output.Sha256) : output.Prefix,
+                });
             }
             catch (JsonException e)
             {
@@ -241,14 +248,6 @@ public static class CatalogWriter
         CatalogLibraries? libraries = null)
     {
         libraries ??= CatalogLibraries.Empty;
-        // The template seeds an empty 「未分类」 library; the catalog adds its own one below, so skip the seeded row
-        // while nothing has been put into it.
-        if (libraries.Libraries.Any(l => l.Name == DefaultLibraryName && libraries.Items.All(i => i.LibraryId != l.Id)))
-            libraries = libraries with
-            {
-                Libraries = libraries.Libraries
-                    .Where(l => l.Name != DefaultLibraryName || libraries.Items.Any(i => i.LibraryId == l.Id)).ToList(),
-            };
         var temp = path + ".tmp";
         File.Delete(temp);
         var connectionString = new SqliteConnectionStringBuilder
@@ -276,10 +275,20 @@ public static class CatalogWriter
                 var unclassified = entries.Where(e => !used.Contains(e.Sha256)).ToList();
                 if (unclassified.Count > 0)
                 {
-                    var libraryId = StableId("library", DefaultLibraryName);
-                    var libraryOrder = libraries.Libraries.Count == 0 ? 0 : libraries.Libraries.Max(l => l.SortOrder) + 1;
-                    Run(connection, "INSERT INTO Library (Id, Name, Category, SortOrder) VALUES ($id, $name, 'Video', $order)",
-                        ("$id", libraryId), ("$name", DefaultLibraryName), ("$order", libraryOrder));
+                    // 未分类 is a normal (seeded) library, written by LibraryWriter only while it holds something; add the
+                    // row when it was not written, so the catalog never holds two of them.
+                    var libraryId = LibraryStore.UnsortedId;
+                    using var exists = connection.CreateCommand();
+                    exists.CommandText = "SELECT 1 FROM Library WHERE Id = $id";
+                    exists.Parameters.AddWithValue("$id", libraryId);
+                    if (exists.ExecuteScalar() == null)
+                    {
+                        var seeded = libraries.Libraries.FirstOrDefault(l => l.Id == libraryId);
+                        var libraryOrder = seeded?.SortOrder
+                            ?? (libraries.Libraries.Count == 0 ? 0 : libraries.Libraries.Max(l => l.SortOrder) + 1);
+                        Run(connection, "INSERT INTO Library (Id, Name, Category, SortOrder) VALUES ($id, $name, 'Video', $order)",
+                            ("$id", libraryId), ("$name", DefaultLibraryName), ("$order", libraryOrder));
+                    }
                     var order = 0;
                     foreach (var entry in unclassified.OrderBy(e => e.Name, StringComparer.CurrentCulture))
                         WriteItem(connection, libraryId, entry, order++);
@@ -309,7 +318,7 @@ public static class CatalogWriter
     {
         var m = entry.Manifest;
         Run(connection, "INSERT INTO Media (ItemId, SourceSha256, Duration, StoragePrefix, BitrateKey) VALUES ($id, $sha, $duration, $prefix, $bitrate)",
-            ("$id", itemId), ("$sha", entry.Sha256), ("$duration", m.DurationMs), ("$prefix", S3Storage.MediaPrefix(entry.Sha256)),
+            ("$id", itemId), ("$sha", entry.Sha256), ("$duration", m.DurationMs), ("$prefix", entry.Prefix.Length > 0 ? entry.Prefix : StorageKeys.LegacyMediaPrefix(entry.Sha256)),
             ("$bitrate", m.BitrateKey));
 
         foreach (var v in m.Video ?? [])

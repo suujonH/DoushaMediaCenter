@@ -33,9 +33,11 @@ public sealed class OutputAndRekeyTests
         var store = new TranscodeStore(db.Database);
         CompleteJob(db, store, "job1", sha, "{\"v\":1}");
 
-        Assert.Equal("job1", Text(db, $"SELECT OutputId FROM File WHERE Sha256 = '{sha}'"));
-        Assert.Equal($"job1|{sha}|st|media/{sha}/|0", Text(db, "SELECT Id || '|' || Sha256 || '|' || StorageId || '|' || Prefix || '|' || Retired FROM TranscodeOutput"));
-        Assert.Equal(sha, Assert.Single(store.ListOutputs()).Sha256);
+        Assert.Equal("job1-1", Text(db, $"SELECT OutputId FROM File WHERE Sha256 = '{sha}'"));
+        Assert.Equal($"job1-1|{sha}|st|media/job1-1/|0", Text(db, "SELECT Id || '|' || Sha256 || '|' || StorageId || '|' || Prefix || '|' || Retired FROM TranscodeOutput"));
+        Assert.Equal("job1", Text(db, "SELECT JobId FROM TranscodeOutput"));
+        var listed = Assert.Single(store.ListOutputs());
+        Assert.Equal((sha, "media/job1-1/", "st"), (listed.Sha256, listed.Prefix, listed.StorageId));
     }
 
     [Fact]
@@ -47,10 +49,10 @@ public sealed class OutputAndRekeyTests
         CompleteJob(db, store, "job1", sha, "{\"v\":1}");
         CompleteJob(db, store, "job2", sha, "{\"v\":2}");
 
-        Assert.Equal("job2", Text(db, $"SELECT OutputId FROM File WHERE Sha256 = '{sha}'"));
+        Assert.Equal("job2-1", Text(db, $"SELECT OutputId FROM File WHERE Sha256 = '{sha}'"));
         Assert.Equal("2", Text(db, "SELECT count(*) FROM TranscodeOutput"));
-        Assert.Equal("1", Text(db, "SELECT Retired FROM TranscodeOutput WHERE Id = 'job1'"));
-        Assert.Equal("0", Text(db, "SELECT Retired FROM TranscodeOutput WHERE Id = 'job2'"));
+        Assert.Equal("1", Text(db, "SELECT Retired FROM TranscodeOutput WHERE Id = 'job1-1'"));
+        Assert.Equal("0", Text(db, "SELECT Retired FROM TranscodeOutput WHERE Id = 'job2-1'"));
         var listed = Assert.Single(store.ListOutputs());
         Assert.Equal(("job2", "{\"v\":2}"), (listed.JobId, listed.Manifest));
     }
@@ -64,7 +66,7 @@ public sealed class OutputAndRekeyTests
         CompleteJob(db, store, "job1", sha, "{}");
         Assert.False(store.Complete("job1", "w", "{}")); // no longer running
         Assert.Equal("1", Text(db, "SELECT count(*) FROM TranscodeOutput"));
-        Assert.Equal("0", Text(db, "SELECT Retired FROM TranscodeOutput WHERE Id = 'job1'"));
+        Assert.Equal("0", Text(db, "SELECT Retired FROM TranscodeOutput WHERE Id = 'job1-1'"));
     }
 
     [Fact]
@@ -80,7 +82,7 @@ public sealed class OutputAndRekeyTests
         FileRekey.Run(db.Database, old, new FileRecord(newSha, 2000, DateTimeOffset.UnixEpoch, "video/x-matroska"), null, "a.mkv", []);
 
         Assert.Equal("0", Text(db, $"SELECT count(*) FROM File WHERE Sha256 = '{old}'"));
-        Assert.Equal("uid-1|store|未分类/uid-1.mkv|job1",
+        Assert.Equal("uid-1|store|未分类/uid-1.mkv|job1-1",
             Text(db, $"SELECT Uid || '|' || ArchiveStorageId || '|' || ArchivePath || '|' || OutputId FROM File WHERE Sha256 = '{newSha}'"));
         Assert.Equal(newSha, Text(db, "SELECT Sha256 FROM TranscodeJob WHERE Id = 'job1'"));
         Assert.Equal("", Text(db, "PRAGMA foreign_key_check"));
