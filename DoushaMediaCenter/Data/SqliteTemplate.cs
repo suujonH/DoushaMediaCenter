@@ -54,6 +54,11 @@ public static class SqliteTemplate
             attach.Parameters.AddWithValue("$path", oldPath);
             attach.ExecuteNonQuery();
         }
+        // Triggers (e.g. the sync ChangeLog ones) must not fire while rows are carried over: they would log every copied row and
+        // collide with the copied ChangeLog. They are dropped for the copy and recreated from the template's own SQL.
+        var triggers = Strings(connection, "SELECT sql FROM main.sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL");
+        foreach (var name in Strings(connection, "SELECT name FROM main.sqlite_master WHERE type = 'trigger'"))
+            Execute(connection, $"DROP TRIGGER main.\"{name}\"");
         foreach (var table in Strings(connection, "SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
         {
             var newColumns = Strings(connection, $"SELECT name FROM pragma_table_info('{table}', 'main')");
@@ -63,13 +68,30 @@ public static class SqliteTemplate
                 continue;
             try
             {
+                // The old file's rows win over the template's seed rows (e.g. 未分类, SyncState 1); a key clash would otherwise
+                // drop the whole table.
+                Execute(connection, "SAVEPOINT copy");
+                Execute(connection, $"DELETE FROM main.\"{table}\"");
                 Execute(connection, $"INSERT INTO main.\"{table}\" ({shared}) SELECT {shared} FROM old.\"{table}\"");
+                Execute(connection, "RELEASE copy");
             }
             catch (SqliteException e)
             {
+                Execute(connection, "ROLLBACK TO copy");
+                Execute(connection, "RELEASE copy");
                 Logging.Log.Warning("Database", $"Rows of {table} were not carried over to the new schema: {e.Message}");
             }
         }
+        // AUTOINCREMENT counters (ChangeLog.Seq) must never go backwards, or sync would reuse sequence numbers.
+        if (Strings(connection, "SELECT name FROM old.sqlite_master WHERE name = 'sqlite_sequence'").Count > 0
+            && Strings(connection, "SELECT name FROM main.sqlite_master WHERE name = 'sqlite_sequence'").Count > 0)
+        {
+            Execute(connection, "DELETE FROM main.sqlite_sequence WHERE name IN (SELECT name FROM old.sqlite_sequence)");
+            Execute(connection, "INSERT INTO main.sqlite_sequence (name, seq) SELECT name, seq FROM old.sqlite_sequence " +
+                                "WHERE name IN (SELECT name FROM main.sqlite_master WHERE type = 'table')");
+        }
+        foreach (var sql in triggers)
+            Execute(connection, sql);
         Execute(connection, "DETACH DATABASE old");
         Logging.Log.Info("Database", $"Upgraded {fileName}; the previous file is kept as {Path.GetFileName(oldPath)}");
     }

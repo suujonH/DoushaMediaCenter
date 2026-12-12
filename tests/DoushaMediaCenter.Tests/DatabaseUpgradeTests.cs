@@ -108,8 +108,20 @@ public class DatabaseUpgradeTests
             using (var connection = first.Open())
             {
                 Run(connection, "INSERT INTO File (Sha256, Size, LastModified, Mime, Imported) VALUES ('abc', 5, 0, 'video/mp4', 1)");
+                // A user library next to the seeded 未分类 row, and sync state that differs from the template's seed row.
+                Run(connection, "INSERT INTO Library (Id, Name, Category, SortOrder) VALUES ('lib-movies', '电影', 'Movie', 1)");
+                Run(connection, "UPDATE Library SET Name = '未分类改名' WHERE Id = '00000000-0000-4000-8000-000000000001'");
+                Run(connection, "UPDATE SyncState SET PushedSeq = 3, PulledSeq = 7, RemoteId = 'https://b' WHERE Id = 1");
+                Run(connection, "DELETE FROM ChangeLog WHERE Seq = (SELECT min(Seq) FROM ChangeLog)");
                 Run(connection, "DROP TABLE ImageUpload");
                 Run(connection, "PRAGMA user_version = 14");
+            }
+            long changeLogRows, lastSeq, triggers;
+            using (var connection = first.Open())
+            {
+                changeLogRows = Scalar(connection, "SELECT count(*) FROM ChangeLog");
+                lastSeq = Scalar(connection, "SELECT seq FROM sqlite_sequence WHERE name = 'ChangeLog'");
+                triggers = Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'");
             }
             SqliteConnection.ClearAllPools();
 
@@ -120,6 +132,14 @@ public class DatabaseUpgradeTests
                 Assert.Equal(15L, Scalar(connection, "PRAGMA user_version"));
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM File WHERE Sha256 = 'abc' AND Size = 5"));
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ImageUpload'"));
+                Assert.Equal(2L, Scalar(connection, "SELECT count(*) FROM Library"));
+                Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM Library WHERE Name = '未分类改名'"));
+                Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM SyncState WHERE Id = 1 AND PushedSeq = 3 AND PulledSeq = 7 AND RemoteId = 'https://b'"));
+                // The copy itself logs nothing, and the sequence counter does not go backwards.
+                Assert.Equal(changeLogRows, Scalar(connection, "SELECT count(*) FROM ChangeLog"));
+                Assert.Equal(lastSeq, Scalar(connection, "SELECT seq FROM sqlite_sequence WHERE name = 'ChangeLog'"));
+                Assert.Equal(triggers, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'"));
+                Assert.Empty(Strings(connection, "PRAGMA foreign_key_check"));
             }
         }
         finally
