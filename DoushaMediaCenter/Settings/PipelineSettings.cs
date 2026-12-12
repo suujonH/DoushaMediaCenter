@@ -47,6 +47,11 @@ public sealed class PipelineSettings
             Presets = TranscodePreset.Defaults();
             changed = true;
         }
+        if (string.IsNullOrEmpty(Publish.CenterId))
+        {
+            Publish.CenterId = Guid.NewGuid().ToString();
+            changed = true;
+        }
         return changed;
     }
 }
@@ -204,8 +209,23 @@ public sealed class DispatchSettings
     public static string NewSecret() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 }
 
+/// <summary>How the library is published: the catalog.db file backend, or the sync backend.</summary>
+public enum PublishMode
+{
+    Catalog,
+    Sync,
+}
+
 public sealed class PublishSettings
 {
+    public PublishMode Mode { get; set; } = PublishMode.Catalog;
+
+    /// <summary>Publish automatically after changes.</summary>
+    public bool AutoPublish { get; set; } = true;
+
+    /// <summary>Identifies this MediaCenter to the sync backend; generated on first load.</summary>
+    public string? CenterId { get; set; }
+
     /// <summary>DoushaMediaBackend base URL, e.g. https://media.example.com.</summary>
     public string? BackendUrl { get; set; }
 

@@ -33,6 +33,7 @@ public sealed class LibraryPanel : UserControl
     // Libraries seen before; a library shown for the first time starts expanded.
     private readonly HashSet<string> _knownLibraries = [];
     private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    private string _summaryText = "";
     private PointerPressedEventArgs? _pressed;
     private Point _pressedAt;
     private LibraryNode? _pressedNode;
@@ -76,6 +77,25 @@ public sealed class LibraryPanel : UserControl
         var delete = ToolButton("删除", "删除所选库或项目（文件本身保留）");
         delete.Click += async (_, _) => await DeleteAsync(Selected);
 
+        var publish = ToolButton("发布", "立即发布到线上");
+        publish.Click += async (_, _) =>
+        {
+            publish.IsEnabled = false;
+            try
+            {
+                SetSummary(await App.Current.Publishing.PublishNowAsync());
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                SetSummary("发布失败：" + e.Message);
+                Log.Error("Library", e.Message);
+            }
+            finally
+            {
+                publish.IsEnabled = true;
+            }
+        };
+
         _empty = new TextBlock
         {
             Text = "还没有媒体库。点“新建库”开始。", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
@@ -87,7 +107,7 @@ public sealed class LibraryPanel : UserControl
         {
             Padding = new Thickness(8, 6),
             BorderThickness = new Thickness(0, 0, 0, 1),
-            Child = new WrapPanel { ItemSpacing = 6, LineSpacing = 6, Children = { newLibrary, add, edit, delete } },
+            Child = new WrapPanel { ItemSpacing = 6, LineSpacing = 6, Children = { newLibrary, add, edit, delete, publish } },
         };
         toolbar.Bind(Border.BorderBrushProperty, toolbar.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
         var root = new DockPanel();
@@ -114,7 +134,22 @@ public sealed class LibraryPanel : UserControl
             if (!_refresh.IsEnabled)
                 _refresh.Start();
         });
+        Action onStatus = () => Dispatcher.UIThread.Post(() => SetSummary(_summaryText));
+        AttachedToVisualTree += (_, _) =>
+        {
+            App.Current.Publishing.StatusChanged += onStatus;
+            SetSummary(_summaryText);
+        };
+        DetachedFromVisualTree += (_, _) => App.Current.Publishing.StatusChanged -= onStatus;
         Reload();
+    }
+
+    /// <summary>Sets the summary line; the publishing status is always appended.</summary>
+    private void SetSummary(string text)
+    {
+        _summaryText = text;
+        var status = App.Current.Publishing.Status;
+        _summary.Text = string.IsNullOrEmpty(status) ? text : $"{text} · {status}";
     }
 
     private LibraryNode? Selected => _tree.SelectedItem as LibraryNode;
@@ -166,7 +201,7 @@ public sealed class LibraryPanel : UserControl
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {
-            _summary.Text = "读取媒体库失败：" + e.Message;
+            SetSummary("读取媒体库失败：" + e.Message);
             return;
         }
 
@@ -183,7 +218,7 @@ public sealed class LibraryPanel : UserControl
         _empty.IsVisible = _roots.Count == 0;
         var videos = items.Count(i => i.Kind == ItemKind.Video);
         var pending = items.Count(i => i.Kind == ItemKind.Video && !(sources.TryGetValue(i.Id, out var s) && transcoded.Contains(s)));
-        _summary.Text = $"{libraries.Count} 个库 · {items.Count} 个项目 · {videos} 个视频" + (pending > 0 ? $"（{pending} 个未转码，发布时跳过）" : "");
+        SetSummary($"{libraries.Count} 个库 · {items.Count} 个项目 · {videos} 个视频" + (pending > 0 ? $"（{pending} 个未转码，发布时跳过）" : ""));
         if (selectedKey != null && Flatten(_roots).FirstOrDefault(n => n.Key == selectedKey) is { } again)
             _tree.SelectedItem = again;
     }
@@ -400,7 +435,7 @@ public sealed class LibraryPanel : UserControl
         }
         catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException)
         {
-            _summary.Text = e.Message;
+            SetSummary(e.Message);
             Log.Error("Library", e.Message);
         }
     }

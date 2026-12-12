@@ -11,6 +11,7 @@ using DoushaMediaCenter.Mcp;
 using DoushaMediaCenter.MediaLibrary;
 using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Storages;
+using DoushaMediaCenter.Sync;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Theming;
 using DoushaMediaCenter.Transcode;
@@ -60,6 +61,10 @@ public partial class App : Application
         PipelineSettingsChanged += () => _ = Task.Run(Transcode.StartPendingWork);
         Libraries.LocateLocal = sha => Transcode.LocateSource(sha);
         Publisher = new CatalogPublisher(Database, Pipeline);
+        Sync = new SyncService(Database, Pipeline);
+        Publishing = new PublishScheduler(Publisher, Sync, Pipeline);
+        Transcode.Store.Changed += Publishing.Kick;
+        Libraries.Store.Changed += Publishing.Kick;
         Edit = new EditService(Pipeline);
         Mcp = new McpHost(this);
     }
@@ -103,6 +108,10 @@ public partial class App : Application
     public ArchiveOrganizer Organizer { get; }
 
     public CatalogPublisher Publisher { get; }
+
+    public SyncService Sync { get; }
+
+    public PublishScheduler Publishing { get; }
 
     public EditService Edit { get; }
 
@@ -150,6 +159,7 @@ public partial class App : Application
         _ = Task.Run(Transcode.StartPendingWork);
         PurgeService.Start();
         Organizer.RequestAll();
+        Sync.Start();
         Log.Info("App", $"Started, database {Database.FilePath}");
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -159,6 +169,8 @@ public partial class App : Application
             desktop.Exit += (_, _) => Dispatch.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
             desktop.Exit += (_, _) => Mcp.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
             desktop.Exit += (_, _) => PurgeService.Dispose();
+            desktop.Exit += (_, _) => Publishing.Dispose();
+            desktop.Exit += (_, _) => Sync.Dispose();
             // Registered last so the shutdown messages above are persisted too.
             desktop.Exit += (_, _) => Log.Flush();
         }
