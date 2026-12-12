@@ -69,14 +69,15 @@ def text_score(painted, regions_per_frame, offset, start):
             gray = cv2.cvtColor(np.ascontiguousarray(frame[y0:y1, x0:x1]), cv2.COLOR_RGB2GRAY)
             best = None
             # Strict thresholds catch crisp lettering over busy texture; low ones catch faint, translucent lettering
-            # (a watermark-like overlay in a dark scene: ~0 with the strict ones, ~0.08 with these).
-            for lo, hi in ((60, 160), (20, 50)):
+            # (a watermark-like overlay in a dark scene: ~0 with the strict ones, ~0.08 with these). The low ones also
+            # see faint real texture, hence their small margin.
+            for lo, hi, margin in ((60, 160, 0.0), (20, 50, 0.01)):
                 edges = cv2.Canny(gray, lo, hi) > 0
                 inner = edges[max(0, y - y0):y - y0 + h, max(0, x - x0):x - x0 + w]
                 if inner.size == 0 or edges.size == inner.size:
                     break
                 ring = (edges.sum() - inner.sum()) / (edges.size - inner.size)
-                s = inner.mean() - 1.5 * ring
+                s = inner.mean() - 1.5 * ring - margin
                 best = s if best is None else max(best, s)
             if best is not None:
                 scores.append(best)
