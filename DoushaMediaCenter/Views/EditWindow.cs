@@ -708,6 +708,10 @@ public sealed class EditWindow : ChromeWindow
     {
         CancelRun(slot);
         var wasSelected = _list.Selected == slot;
+        // Deselect first: removing the selected item raises SelectionChanged inside the collection change, and its
+        // handler adds empty slots to the same collection, which leaves the ListBox showing the removed card.
+        if (wasSelected)
+            (_list.Content as ListBox)!.SelectedItem = null;
         _list.Slots.Remove(slot);
         if (wasSelected)
         {
