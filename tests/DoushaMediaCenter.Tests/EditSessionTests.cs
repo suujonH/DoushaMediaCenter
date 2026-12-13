@@ -20,7 +20,7 @@ public sealed class EditSessionTests
                 new SelectionDefinition
                 {
                     Id = "s1", Name = "新选区", Mode = SelectionMode.Area, ModeChosen = true, Renamed = true,
-                    Box = new BoxAt(12.5, 1, 2, 30, 40), Interval = 0.5, Threshold = 0.6, Weights = "w.onnx", ScanFile = "x.jsonl",
+                    Boxes = [new BoxAt(12.5, 1, 2, 30, 40), new BoxAt(20, 5, 6, 7, 8)], Interval = 0.5, Threshold = 0.6, Weights = "w.onnx", ScanFile = "x.jsonl",
                     Excluded = [[1, 2], [5.5, 6.5]],
                 },
                 new SelectionDefinition { Id = "s2", Name = "马赛克", Mode = SelectionMode.Mosaic },
@@ -35,11 +35,23 @@ public sealed class EditSessionTests
         Assert.Equal(2, loaded.Selections.Count);
         var a = loaded.Selections[0];
         Assert.Equal(("s1", "新选区", SelectionMode.Area, true, true), (a.Id, a.Name, a.Mode, a.ModeChosen, a.Renamed));
-        Assert.Equal(new BoxAt(12.5, 1, 2, 30, 40), a.Box);
+        Assert.Equal([new BoxAt(12.5, 1, 2, 30, 40), new BoxAt(20, 5, 6, 7, 8)], a.Boxes);
         Assert.Equal((0.5, 0.6, "w.onnx", "x.jsonl"), (a.Interval, a.Threshold, a.Weights, a.ScanFile));
         Assert.Equal([[1.0, 2.0], [5.5, 6.5]], a.Excluded);
         Assert.Equal(SelectionMode.Mosaic, loaded.Selections[1].Mode);
-        Assert.Null(loaded.Selections[1].Box);
+        Assert.Empty(loaded.Selections[1].Boxes);
+        Assert.DoesNotContain("\"box\"", File.ReadAllText(Path.Combine(store.DirectoryOf(Sha), "session.json")));
+    }
+
+    [Fact]
+    public void A_single_box_session_loads_as_one_box()
+    {
+        using var db = new TestDatabase();
+        var store = new EditSessionStore(() => db.Directory);
+        Directory.CreateDirectory(store.DirectoryOf(Sha));
+        File.WriteAllText(Path.Combine(store.DirectoryOf(Sha), "session.json"),
+            """{"version":1,"selections":[{"id":"s1","mode":"Area","box":{"at":3.5,"x":1,"y":2,"w":30,"h":40}}]}""");
+        Assert.Equal([new BoxAt(3.5, 1, 2, 30, 40)], store.Load(Sha).Selections[0].Boxes);
     }
 
     [Fact]

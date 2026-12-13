@@ -32,16 +32,17 @@ def _iou(a, b):
     return i / u if u > 0 else 0.0
 
 
-def sample_scaled(path, info, at, scale, on_progress) -> tuple[list[np.ndarray], int]:
-    """Scaled frames by FRAME INDEX every 0.5 s (>= MIN_SAMPLES), always including the frame at `at`."""
+def sample_scaled(path, info, ats, scale, on_progress) -> tuple[list[np.ndarray], list[int]]:
+    """Scaled frames by FRAME INDEX every 0.5 s (>= MIN_SAMPLES), always including the frame at every `ats` second.
+    Returns the frames and, per entry of ats, its index into them."""
     fps, total = info["fps"], max(1, info["frames"])
     step = max(1, int(round(fps * 0.5)))
     step = max(step, total // MAX_SAMPLES, 1)
     if total / step < MIN_SAMPLES:   # short clip: denser sampling
         step = max(1, total // MIN_SAMPLES)
     want = max(1, total // step)
-    i_draw = min(total - 1, max(0, int(round(at * fps))))
-    off = i_draw % step
+    i_draws = [min(total - 1, max(0, int(round(at * fps)))) for at in ats]
+    off = i_draws[0] % step
     frames: list[np.ndarray] = []
     idx: list[int] = []
 
@@ -59,25 +60,19 @@ def sample_scaled(path, info, at, scale, on_progress) -> tuple[list[np.ndarray],
             f = grab(path, info, n / fps)
             if f is not None:
                 put(n, f)
-    if i_draw not in idx:   # decoding may end a frame early
-        f = grab(path, info, at)
-        if f is not None:
-            put(i_draw, f)
+    for i_draw, at in zip(i_draws, ats):
+        if i_draw not in idx:   # decoding may end a frame early, or the box is off the grid
+            f = grab(path, info, at)
+            if f is not None:
+                put(i_draw, f)
     order = sorted(range(len(idx)), key=lambda k: idx[k])
     frames = [frames[k] for k in order]
     idx = [idx[k] for k in order]
-    return frames, idx.index(i_draw)
+    return frames, [idx.index(i) if i in idx else 0 for i in i_draws]
 
 
-def build_dataset(path, info, at, box, out_dir, interval, on_progress) -> str:
-    """COCO dataset (train/valid) for one selection, from the user's box at `at` seconds. Returns out_dir."""
-    rng = random.Random(0)
-    W0, H0 = info["width"], info["height"]
-    s = min(1.0, DS_WIDTH / W0)
-    frames, i_draw = sample_scaled(path, info, at, s, on_progress)
-    if not frames:
-        raise RuntimeError("无法读取视频画面")
-    grads = [_grad(f) for f in frames]
+def _label_box(frames, grads, i_draw, box, s):
+    """Two-pass template matching of one user box over all sampled frames -> labeler dict."""
     gh, gw = grads[0].shape
     bx, by, bw, bh = (int(round(v * s)) for v in box)
     bx, by = max(0, min(bx, gw - 8)), max(0, min(by, gh - 8))
@@ -137,24 +132,54 @@ def build_dataset(path, info, at, box, out_dir, interval, on_progress) -> str:
     alpha = np.clip(alpha * 1.5, 0, 1)[y0:y1, x0:x1]
     px, py = tx, ty   # the drawn frame is an exact match
     patch = frames[i_draw][py + y0:py + y1, px + x0:px + x1].copy()
-    on_progress(0.6, f"匹配 {len(pos)} 正 / {len(neg)} 负")
 
     def inst_box(i):
         x, y = matches[i][1]
         return [x + x0, y + y0, x1 - x0, y1 - y0]
 
+    return {"matches": matches, "pos": pos, "neg": neg, "inst": inst_box, "patch": patch, "alpha": alpha}
+
+
+def build_dataset(path, info, boxes, out_dir, interval, on_progress) -> str:
+    """COCO dataset (train/valid) for one selection, from the user's boxes = [(at seconds, (x, y, w, h))]. Returns out_dir."""
+    rng = random.Random(0)
+    W0, H0 = info["width"], info["height"]
+    s = min(1.0, DS_WIDTH / W0)
+    frames, i_draws = sample_scaled(path, info, [at for at, _ in boxes], s, on_progress)
+    if not frames:
+        raise RuntimeError("无法读取视频画面")
+    grads = [_grad(f) for f in frames]
+    labelers = [_label_box(frames, grads, i, b, s) for i, (_, b) in zip(i_draws, boxes)]
+    i_draw = i_draws[0]
+    pos_sets = [set(L["pos"]) for L in labelers]
+    pos = sorted(set().union(*pos_sets))
+    neg_sets = [set(L["neg"]) for L in labelers]
+    neg = [i for i in range(len(frames)) if i not in pos_sets[0] and all(i in n for n in neg_sets)]   # no box anywhere
+    on_progress(0.6, f"匹配 {len(pos)} 正 / {len(neg)} 负")
+
+    def inst_boxes(i):
+        out = []
+        for L, ps in zip(labelers, pos_sets):
+            if i in ps:
+                b = L["inst"](i)
+                if all(_iou((b[0], b[1], b[0] + b[2], b[1] + b[3]), (o[0], o[1], o[0] + o[2], o[1] + o[3])) < 0.9 for o in out):
+                    out.append(b)
+        return out
+
     images: list[tuple[np.ndarray, list]] = []
     for i in pos:
-        images.append((frames[i], [inst_box(i)]))
+        images.append((frames[i], inst_boxes(i)))
     for i in neg:
         images.append((frames[i], []))
     bases = pos + neg
-    ph, pw = patch.shape[:2]
     for _ in range(max(MIN_SYNTH, len(images))):
         i = rng.choice(bases) if bases else i_draw
         img = frames[i].copy()
-        boxes = [inst_box(i)] if i in pos else []
+        boxes = inst_boxes(i)
         for _c in range(rng.choice([1, 1, 2])):
+            L = rng.choice(labelers) if len(labelers) > 1 else labelers[0]
+            patch, alpha = L["patch"], L["alpha"]
+            ph, pw = patch.shape[:2]
             sc, op = rng.uniform(0.75, 1.3), rng.uniform(0.6, 1.0)
             w2, h2 = max(4, int(pw * sc)), max(4, int(ph * sc))
             if w2 >= img.shape[1] - 2 or h2 >= img.shape[0] - 2:

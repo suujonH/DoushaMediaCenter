@@ -1,5 +1,6 @@
 """Entry point of the edit tools: info / frame / analyze / train / scan / remove. stdout carries JSON-line events only."""
 import argparse
+import json
 import os
 import sys
 
@@ -44,6 +45,13 @@ def cmd_analyze(a):
     say("result", mode=mode, staticRatio=ratio)
 
 
+def parse_boxes(text) -> list[dict]:
+    boxes = json.loads(text)
+    if not isinstance(boxes, list) or not boxes:
+        raise ValueError("需要至少一个框")
+    return boxes
+
+
 def cmd_train(a):
     import autolabel
     import finetune
@@ -51,8 +59,8 @@ def cmd_train(a):
     work = os.path.join(a.out, "work", "dataset")
     os.makedirs(work, exist_ok=True)
     progress("dataset", 0.0, "正在标注")
-    autolabel.build_dataset(a.input, info, a.at, parse_box(a.box), work, a.interval,
-                            lambda d, t: progress("dataset", d, t))
+    boxes = [(float(b["at"]), (int(b["x"]), int(b["y"]), int(b["w"]), int(b["h"]))) for b in parse_boxes(a.boxes)]
+    autolabel.build_dataset(a.input, info, boxes, work, a.interval, lambda d, t: progress("dataset", d, t))
     progress("train", 0.0, "正在训练")
     ckpt = finetune.train(work, a.base, os.path.join(a.out, "work", "run"), a.epochs,
                           lambda d, t: progress("train", d, t))
@@ -67,7 +75,8 @@ def cmd_scan(a):
     providers = a.providers.split(",")
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     if a.mode == "area":
-        n = scan.scan_area(a.input, info, parse_box(a.box), a.interval, a.floor, a.out)
+        n = scan.scan_area(a.input, info, [(int(b["x"]), int(b["y"]), int(b["w"]), int(b["h"])) for b in parse_boxes(a.boxes)],
+                           a.interval, a.floor, a.out)
     else:
         import detectors   # the mosaic session must never share a process with torch: torch is only imported for fine-tuned weights
         progress("load", None, "加载检测模型")
@@ -97,11 +106,11 @@ def main():
         max_width=dict(type=int, default=640))
     add("analyze", cmd_analyze, input=dict(required=True), at=dict(required=True, **f), box=dict(required=True),
         interval=dict(default=0.5, **f))
-    add("train", cmd_train, input=dict(required=True), at=dict(required=True, **f), box=dict(required=True),
+    add("train", cmd_train, input=dict(required=True), boxes=dict(required=True),
         base=dict(required=True), out=dict(required=True), epochs=dict(type=int, default=10),
         interval=dict(default=0.5, **f), providers=dict(default="cuda,cpu"))
     add("scan", cmd_scan, input=dict(required=True), mode=dict(required=True, choices=["detector", "mosaic", "area"]),
-        model=dict(), box=dict(), interval=dict(required=True, **f), floor=dict(default=0.05, **f),
+        model=dict(), boxes=dict(), interval=dict(required=True, **f), floor=dict(default=0.05, **f),
         out=dict(required=True), providers=dict(default="cuda,cpu"))
     add("remove", cmd_remove, input=dict(required=True), output=dict(required=True), plan=dict(required=True),
         engine=dict(default="ltx", choices=["ltx", "opencv"]), model=dict(), dilate=dict(type=int, default=8),

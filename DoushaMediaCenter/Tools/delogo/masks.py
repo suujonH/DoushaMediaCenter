@@ -161,11 +161,11 @@ def regions_per_frame(samples, interval, fps, first_frame, frame_count, ranges, 
         yield out
 
 
-def static_regions_per_frame(box, fps, first_frame, frame_count, ranges, dilate, size) -> Iterator[list[Region]]:
-    """The same box on every frame inside ranges (area selections without scan samples)."""
-    region = _grow((box["x"], box["y"], box["w"], box["h"], None), dilate, size)
+def static_regions_per_frame(boxes, fps, first_frame, frame_count, ranges, dilate, size) -> Iterator[list[Region]]:
+    """The same boxes on every frame inside ranges (area selections without scan samples)."""
+    regions = [r for r in (_grow((b["x"], b["y"], b["w"], b["h"], None), dilate, size) for b in boxes) if r]
     for k in range(frame_count):
-        yield [region] if region and _in_ranges((first_frame + k) / fps, ranges) else []
+        yield list(regions) if regions and _in_ranges((first_frame + k) / fps, ranges) else []
 
 
 if __name__ == "__main__":

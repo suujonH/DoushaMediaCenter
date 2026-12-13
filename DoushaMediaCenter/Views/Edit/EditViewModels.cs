@@ -81,21 +81,20 @@ public sealed class SelectionSlot : INotifyPropertyChanged
                 return BusyText;
             if (BusyText is { Length: > 0 } failed)
                 return failed;
-            var where = Definition?.Box is { } b ? $"{b.X},{b.Y} · {b.W}×{b.H}"
-                : Mode == SelectionMode.Mosaic ? "全画面" : "";
-            var total = Ranges.Sum(r => Math.Max(0, r.End - r.Start));
-            var seconds = (int)Math.Round(total);
-            var ranges = $"{Ranges.Count} 段 · 共 {seconds / 60}:{seconds % 60:00}";
-            return where.Length > 0 ? $"{where} · {ranges}" : ranges;
+            if (Ranges.Count == 0)
+                return "";
+            var seconds = (int)Math.Round(Ranges.Sum(r => Math.Max(0, r.End - r.Start)));
+            return $"{Ranges.Count} 段 · 共 {seconds / 60}:{seconds % 60:00}";
         }
     }
 
     /// <summary>Kept when the selection is deselected: it has a box, was renamed, or is a mosaic one.</summary>
-    public bool IsKept => Definition is { } d && (d.Box != null || d.Renamed || d.Mode == SelectionMode.Mosaic);
+    public bool IsKept => Definition is { } d && (d.Boxes.Count > 0 || d.Renamed || d.Mode == SelectionMode.Mosaic);
 
-    /// <summary>Raises the derived properties; call after changing the definition in place.</summary>
+    /// <summary>Raises the derived properties; call after changing the definition in place (boxes included).</summary>
     public void Refresh()
     {
+        Raise(nameof(SelectionDefinition.Boxes));
         Raise(nameof(Name));
         Raise(nameof(Mode));
         Raise(nameof(Summary));

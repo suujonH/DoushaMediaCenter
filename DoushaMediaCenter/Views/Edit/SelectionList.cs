@@ -150,19 +150,6 @@ public sealed class SelectionList : UserControl
             name.Content = NameText();
             info.Children.Add(name);
             info.Children.Add(ModeSwitch());
-            if (drawn)
-            {
-                info.Children.Add(new TextBlock
-                {
-                    Text = slot.Summary, FontSize = 11, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis,
-                });
-                if (slot.Busy is { } busy)
-                    info.Children.Add(new ProgressBar
-                    {
-                        Minimum = 0, Maximum = 1, Height = 3, MinHeight = 3,
-                        IsIndeterminate = double.IsNaN(busy), Value = double.IsNaN(busy) ? 0 : busy,
-                    });
-            }
             Grid.SetColumn(info, 1);
             grid.Children.Add(info);
 
@@ -248,7 +235,7 @@ public sealed class SelectionList : UserControl
                 return panel;
             }
             // The region in source pixels: the drawn box, or the whole frame for a mosaic.
-            var region = d.Box is { } b ? new Rect(b.X, b.Y, b.W, b.H).Intersect(new Rect(size)) : new Rect(size);
+            var region = d.Mode != SelectionMode.Mosaic && d.Boxes.FirstOrDefault() is { } b ? new Rect(b.X, b.Y, b.W, b.H).Intersect(new Rect(size)) : new Rect(size);
             if (region.Width < 1 || region.Height < 1)
                 region = new Rect(size);
             if (slot.Thumbnail is { } bitmap)
@@ -278,7 +265,7 @@ public sealed class SelectionList : UserControl
             var d = slot.Definition;
             if (d == null || d.Mode == SelectionMode.Area || slot.Samples.Count == 0)
                 return shapes;
-            var at = d.Box?.At;
+            var at = d.Boxes.FirstOrDefault()?.At;
             var sample = at is { } t ? slot.Samples.MinBy(s => Math.Abs(s.At - t))
                 : slot.Samples.FirstOrDefault(s => s.Detections.Any(x => x.Score >= d.Threshold));
             if (sample == null)

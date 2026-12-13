@@ -19,8 +19,8 @@ def _selection_streams(plan, fps, first_frame, count, size, dilate):
         path = sel.get("samples")
         if path and os.path.exists(path):
             samples = load_samples(path, sel.get("threshold", 0.5))
-        if sel["mode"] == "area" and not samples and sel.get("box"):
-            streams.append(static_regions_per_frame(sel["box"], fps, first_frame, count, ranges, dilate, size))
+        if sel["mode"] == "area" and not samples and sel.get("boxes"):
+            streams.append(static_regions_per_frame(sel["boxes"], fps, first_frame, count, ranges, dilate, size))
         else:
             streams.append(regions_per_frame(samples, sel.get("interval", 0.5), fps, first_frame, count, ranges,
                                              dilate, size))

@@ -35,6 +35,7 @@ public sealed class EditWindow : ChromeWindow
 
     private readonly SelectionList _list = new();
     private readonly RangeList _ranges = new();
+    private readonly BoxList _boxes = new();
     private readonly SelectionTimeline _timeline = new();
     private readonly DetectionOverlay _overlay = new();
     private readonly ContentControl _page = new();
@@ -50,6 +51,14 @@ public sealed class EditWindow : ChromeWindow
     };
     private readonly TextBlock _thresholdText = new() { MinWidth = 32, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _toolbar = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    // Right end of the toolbar row: the selected selection's status and its manual 训练 / 扫描 button.
+    private readonly TextBlock _runText = new()
+    {
+        VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 260,
+    };
+    private readonly ProgressBar _runBar = new() { Minimum = 0, Maximum = 1, Width = 100, Height = 4, MinHeight = 4, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Button _train = new() { Content = "训练", Padding = new Thickness(16, 5) };
+    private SelectionSlot? _watched;
     private readonly Button _play = new() { Content = "▶", Width = 40, Focusable = false };
     private readonly TextBlock _time = new() { VerticalAlignment = VerticalAlignment.Center, Text = "0:00 / 0:00", MinWidth = 90 };
     private readonly Slider _slider = new() { Minimum = 0, Maximum = 1, VerticalAlignment = VerticalAlignment.Center, Focusable = false };
@@ -123,7 +132,11 @@ public sealed class EditWindow : ChromeWindow
 
     private void BuildVideoPage()
     {
-        var left = Titled("选区", _list);
+        var left = new Grid { RowDefinitions = new RowDefinitions("3*,2*"), RowSpacing = 12 };
+        var boxesPanel = Titled("区域", _boxes);
+        Grid.SetRow(boxesPanel, 1);
+        left.Children.Add(Titled("选区", _list));
+        left.Children.Add(boxesPanel);
         var right = Titled("范围", _ranges);
         _list.Margin = new Thickness(0);
 
@@ -133,6 +146,15 @@ public sealed class EditWindow : ChromeWindow
         _toolbar.Children.Add(_threshold);
         _toolbar.Children.Add(_thresholdText);
         _toolbar.IsEnabled = false;
+        var run = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { _runText, _runBar, _train },
+        };
+        var toolbarRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        Grid.SetColumn(run, 1);
+        toolbarRow.Children.Add(_toolbar);
+        toolbarRow.Children.Add(run);
 
         _overlay.Width = 1920;
         _overlay.Height = 1080;
@@ -164,7 +186,7 @@ public sealed class EditWindow : ChromeWindow
         bottom.Children.Add(buttons);
 
         var center = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,Auto"), RowSpacing = 8, Margin = new Thickness(12, 0) };
-        center.Children.Add(_toolbar);
+        center.Children.Add(toolbarRow);
         Grid.SetRow(videoArea, 1);
         center.Children.Add(videoArea);
         Grid.SetRow(_playbar, 2);
@@ -256,9 +278,9 @@ public sealed class EditWindow : ChromeWindow
         {
             if (_syncing || _list.Selected is not { Definition: { } d } slot || _interval.SelectedIndex < 0)
                 return;
+            // Takes effect at the next 训练 / 扫描.
             d.Interval = Intervals[_interval.SelectedIndex].Value;
-            if (slot.State == SlotState.Drawn)
-                _ = ProcessSelectionAsync(slot);
+            Save();
         };
         _threshold.ValueChanged += (_, e) =>
         {
@@ -273,6 +295,23 @@ public sealed class EditWindow : ChromeWindow
             Save();
             RefreshViews();
         };
+
+        _train.Click += (_, _) =>
+        {
+            if (_list.Selected is not { Definition: not null } slot)
+                return;
+            if (_runs.ContainsKey(slot))
+            {
+                CancelRun(slot);
+                slot.Busy = null;
+                slot.BusyText = null;
+                UpdateUi();
+            }
+            else
+                _ = ProcessSelectionAsync(slot);
+        };
+        _boxes.SeekRequested += box => SeekTo(box.At);
+        _boxes.DeleteRequested += OnBoxDeleted;
 
         _cancel.Click += (_, _) => _runCts?.Cancel();
         _trialButton.Click += (_, _) => _ = TrialAsync(clip: true);
@@ -397,7 +436,7 @@ public sealed class EditWindow : ChromeWindow
         {
             Color = SelectionSlot.NextColor(),
             SourceSize = new Size(geometry.Width, geometry.Height),
-            State = d.Box == null && d.Mode != SelectionMode.Mosaic ? SlotState.Fresh : SlotState.Drawn,
+            State = d.Boxes.Count == 0 && d.Mode != SelectionMode.Mosaic ? SlotState.Fresh : SlotState.Drawn,
         };
         slot.Definition = d;
         try
@@ -484,6 +523,8 @@ public sealed class EditWindow : ChromeWindow
         Save();
         _list.EnsureEmptySlot();
         _ranges.Show(current);
+        _boxes.Show(current);
+        Watch(current);
         SyncToolbar();
         UpdateUi();
         RefreshViews();
@@ -495,7 +536,11 @@ public sealed class EditWindow : ChromeWindow
         var wasSelected = _list.Selected == slot;
         _list.Slots.Remove(slot);
         if (wasSelected)
+        {
             _ranges.Show(null);
+            _boxes.Show(null);
+            Watch(null);
+        }
         Save();
         _list.EnsureEmptySlot();
         SyncToolbar();
@@ -518,22 +563,19 @@ public sealed class EditWindow : ChromeWindow
             slot.State = SlotState.Drawn;
             if (slot.Thumbnail == null)
                 _ = LoadThumbnailAsync(slot, Position);
-            slot.Refresh();
-            _ = ProcessSelectionAsync(slot);
         }
-        else if (d.Box != null)
+        else if (d.Boxes.Count > 0)
         {
             slot.State = SlotState.Drawn;
-            slot.Refresh();
-            _ = ProcessSelectionAsync(slot);
+            _ = LoadThumbnailAsync(slot, d.Boxes[0].At);
         }
         else
-        {
-            // Waiting for the user to draw the box.
-            CancelRun(slot);
-            slot.State = SlotState.Fresh;
-            slot.Refresh();
-        }
+            slot.State = SlotState.Fresh;   // waiting for the user to draw a box
+        // Results of the old type no longer apply; the user starts the new one with 训练 / 扫描.
+        CancelRun(slot);
+        slot.Busy = null;
+        slot.BusyText = null;
+        slot.Refresh();
         Save();
         SyncToolbar();
         UpdateUi();
@@ -545,14 +587,107 @@ public sealed class EditWindow : ChromeWindow
         if (_mode != Mode.Edit || _list.Selected is not { Definition: { } d } slot || d.Mode == SelectionMode.Mosaic)
             return;
         var at = Position;
-        d.Box = new BoxAt(at, (int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height);
+        var first = d.Boxes.Count == 0;
+        d.Boxes.Add(new BoxAt(at, (int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height));
         slot.State = SlotState.Drawn;
         slot.Refresh();
-        _ = LoadThumbnailAsync(slot, at);
+        if (first)
+            _ = LoadThumbnailAsync(slot, at);
         Save();
         SyncToolbar();
         UpdateUi();
-        await ProcessSelectionAsync(slot, suggest: !d.ModeChosen);
+        RefreshViews();
+        // Only the type is guessed from the first box; training and scanning wait for the button.
+        if (first && !d.ModeChosen)
+            await SuggestModeAsync(slot);
+    }
+
+    private async Task SuggestModeAsync(SelectionSlot slot)
+    {
+        if (_source == null || slot.Definition is not { Boxes: [var box, ..] } d)
+            return;
+        try
+        {
+            slot.BusyText = "正在分析类型";
+            var suggested = await Svc.SuggestModeAsync(_source, box, d.Interval, _lifetime.Token);
+            if (!d.ModeChosen && slot.Definition == d && d.Mode != suggested)
+            {
+                d.Mode = suggested;
+                slot.Refresh();
+                Save();
+                UpdateUi();
+                RefreshViews();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            if (slot.BusyText == "正在分析类型")
+                slot.BusyText = null;
+        }
+    }
+
+    private void OnBoxDeleted(BoxAt box)
+    {
+        if (_mode != Mode.Edit || _list.Selected is not { Definition: { } d } slot)
+            return;
+        var index = d.Boxes.IndexOf(box);
+        if (index < 0)
+            return;
+        d.Boxes.RemoveAt(index);
+        if (d.Boxes.Count == 0 && d.Mode != SelectionMode.Mosaic)
+        {
+            // Nothing left to train or scan from.
+            CancelRun(slot);
+            d.Weights = null;
+            d.ScanFile = null;
+            slot.Samples = [];
+            slot.Ranges = [];
+            slot.Thumbnail = null;
+            slot.Busy = null;
+            slot.BusyText = null;
+            slot.State = SlotState.Fresh;
+        }
+        else if (index == 0 && d.Mode != SelectionMode.Mosaic)
+            _ = LoadThumbnailAsync(slot, d.Boxes[0].At);
+        slot.Refresh();
+        Save();
+        SyncToolbar();
+        UpdateUi();
+        RefreshViews();
+    }
+
+    /// <summary>The toolbar's status follows the selected selection.</summary>
+    private void Watch(SelectionSlot? slot)
+    {
+        if (_watched != null)
+            _watched.PropertyChanged -= OnWatchedChanged;
+        _watched = slot;
+        if (slot != null)
+            slot.PropertyChanged += OnWatchedChanged;
+        UpdateRun();
+    }
+
+    private void OnWatchedChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => UpdateRun();
+
+    private void UpdateRun()
+    {
+        var slot = _list.Selected;
+        var d = slot?.Definition;
+        var running = slot != null && _runs.ContainsKey(slot);
+        _train.Content = running ? "停止" : d?.Mode == SelectionMode.Detector ? "训练" : "扫描";
+        _train.IsVisible = d != null;
+        _train.IsEnabled = _mode == Mode.Edit && _runCts == null && _source != null && _geometry != null
+                           && d != null && (running || d.Mode == SelectionMode.Mosaic || d.Boxes.Count > 0);
+        _runText.Text = slot == null ? "" : !string.IsNullOrEmpty(slot.BusyText) ? slot.BusyText : slot.Summary;
+        _runBar.IsVisible = slot?.Busy is not null;
+        if (slot?.Busy is { } busy)
+        {
+            _runBar.IsIndeterminate = double.IsNaN(busy);
+            _runBar.Value = double.IsNaN(busy) ? 0 : busy;
+        }
     }
 
     private async Task LoadThumbnailAsync(SelectionSlot slot, double at)
@@ -582,8 +717,8 @@ public sealed class EditWindow : ChromeWindow
             cts.Cancel();
     }
 
-    /// <summary>Suggests the type when asked, trains (targets), scans, and fills in the ranges as samples come in.</summary>
-    private async Task ProcessSelectionAsync(SelectionSlot slot, bool suggest = false)
+    /// <summary>训练 / 扫描: trains (targets) on all boxes, scans, and fills in the ranges as samples come in.</summary>
+    private async Task ProcessSelectionAsync(SelectionSlot slot)
     {
         if (_source == null || slot.Definition is not { } d)
             return;
@@ -605,20 +740,10 @@ public sealed class EditWindow : ChromeWindow
         var live = true;
         try
         {
-            if (suggest && d.Box != null)
-            {
-                slot.BusyText = "正在分析";
-                var suggested = await Svc.SuggestModeAsync(source, d.Box, d.Interval, ct);
-                if (!d.ModeChosen)
-                {
-                    d.Mode = suggested;
-                    slot.Refresh();
-                }
-            }
-            if (d.Mode != SelectionMode.Mosaic && d.Box == null)
+            if (d.Mode != SelectionMode.Mosaic && d.Boxes.Count == 0)
                 return;
             if (d.Mode == SelectionMode.Detector)
-                d.Weights = await Svc.TrainAsync(sha, source, d.Box!, d.Interval, progress, ct);
+                d.Weights = await Svc.TrainAsync(sha, source, d.Boxes.ToList(), d.Interval, progress, ct);
 
             slot.Samples = [];
             slot.Ranges = [];
@@ -712,10 +837,10 @@ public sealed class EditWindow : ChromeWindow
                 foreach (var det in EditRanges.At(slot.Samples, t, d.Threshold, d.Interval, g.Fps))
                     shapes.Add(new OverlayShape(slot.Color, new Rect(det.X, det.Y, det.W, det.H),
                         det.Polygon?.Select(p => new Point(p.X, p.Y)).ToList(), false, true));
-            // The user's box: always for an area, only near the moment it was drawn for a target.
-            if (_list.Selected is { Definition: { Box: { } box, Mode: not SelectionMode.Mosaic } sd } sel
-                && (sd.Mode == SelectionMode.Area || Math.Abs(t - box.At) <= 0.5))
-                shapes.Add(new OverlayShape(sel.Color, new Rect(box.X, box.Y, box.W, box.H), null, true, true));
+            // The user's boxes: always for an area, only near the moment each was drawn for a target.
+            if (_list.Selected is { Definition: { Mode: not SelectionMode.Mosaic } sd } sel)
+                foreach (var box in sd.Boxes.Where(b => sd.Mode == SelectionMode.Area || Math.Abs(t - b.At) <= 0.5))
+                    shapes.Add(new OverlayShape(sel.Color, new Rect(box.X, box.Y, box.W, box.H), null, true, true));
         }
         _overlay.Set(shapes);
     }
@@ -738,6 +863,7 @@ public sealed class EditWindow : ChromeWindow
         _original.IsEnabled = _processed.IsEnabled = _back.IsEnabled = _discard.IsEnabled = _replace.IsEnabled = !running;
         _original.IsChecked = !_showProcessed;
         _processed.IsChecked = _showProcessed;
+        UpdateRun();
     }
 
     // ---- trial and replacing ----

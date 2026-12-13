@@ -57,12 +57,12 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
         }
     }
 
-    public async Task<string> TrainAsync(string sha256, string source, BoxAt box, double interval,
+    public async Task<string> TrainAsync(string sha256, string source, IReadOnlyList<BoxAt> boxes, double interval,
         IProgress<EngineProgress> progress, CancellationToken ct)
     {
         var edit = Edit;
         var baseFile = new FileInfo(edit.BaseModel);
-        var key = Hash($"{sha256}|{Num(box.At)}|{box.X},{box.Y},{box.W},{box.H}|{edit.TrainEpochs}|{edit.BaseModel}|" +
+        var key = Hash($"{sha256}|{string.Join(";", boxes.Select(b => $"{Num(b.At)}:{b.X},{b.Y},{b.W},{b.H}"))}|{edit.TrainEpochs}|{edit.BaseModel}|" +
                        $"{(baseFile.Exists ? baseFile.Length : 0)}|{(baseFile.Exists ? baseFile.LastWriteTimeUtc.Ticks : 0)}|{EditEngine.Version}");
         var outDir = Path.Combine(Sessions.DirectoryOf(sha256), "models", key);
         var model = Path.Combine(outDir, "model.pth");
@@ -71,7 +71,7 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
         Directory.CreateDirectory(outDir);
         return await InGpuAsync(progress, async () =>
         {
-            var r = await RunAsync(["train", "--input", source, "--at", Num(box.At), "--box", BoxJson(box),
+            var r = await RunAsync(["train", "--input", source, "--boxes", BoxesJson(boxes, withAt: true),
                 "--base", edit.BaseModel, "--out", outDir, "--epochs", edit.TrainEpochs.ToString(Inv),
                 "--interval", Num(interval), "--providers", edit.Providers], e => Report(e, progress), ct);
             return r.GetProperty("weights").GetString() ?? model;
@@ -88,13 +88,13 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
             SelectionMode.Mosaic => edit.MosaicModel,
             _ => null,
         };
-        var box = selection.Mode == SelectionMode.Area ? selection.Box : null;
-        if (selection.Mode == SelectionMode.Area && box == null)
+        var boxes = selection.Mode == SelectionMode.Area ? selection.Boxes : [];
+        if (selection.Mode == SelectionMode.Area && boxes.Count == 0)
             throw new InvalidOperationException("区域选区需要先画框");
         var modelFile = model == null ? null : new FileInfo(model);
         var key = Hash($"{selection.Mode.ToString().ToLowerInvariant()}|{model}|{(modelFile is { Exists: true } ? modelFile.Length : 0)}|" +
                        $"{(modelFile is { Exists: true } ? modelFile.LastWriteTimeUtc.Ticks : 0)}|" +
-                       $"{(box == null ? "" : $"{box.X},{box.Y},{box.W},{box.H}")}|{selection.Interval.ToString("F3", Inv)}|{EditEngine.Version}");
+                       $"{string.Join(";", boxes.Select(b => $"{b.X},{b.Y},{b.W},{b.H}"))}|{selection.Interval.ToString("F3", Inv)}|{EditEngine.Version}");
         var dir = Path.Combine(Sessions.DirectoryOf(sha256), "scans");
         var file = Path.Combine(dir, key + ".jsonl");
         if (File.Exists(file))
@@ -114,8 +114,8 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
             };
             if (model != null)
                 args.AddRange(["--model", model]);
-            if (box != null)
-                args.AddRange(["--box", BoxJson(box)]);
+            if (boxes.Count > 0)
+                args.AddRange(["--boxes", BoxesJson(boxes, withAt: false)]);
             args.AddRange(["--interval", Num(selection.Interval), "--floor", "0.05", "--out", file,
                 "--providers", edit.Providers]);
             return await RunAsync(args, e =>
@@ -165,7 +165,7 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
                 samples = s.Selection.ScanFile,
                 interval = s.Selection.Interval,
                 threshold = s.Selection.Threshold,
-                box = s.Selection.Box is { } b ? new { x = b.X, y = b.Y, w = b.W, h = b.H } : null,
+                boxes = s.Selection.Boxes.Select(b => new { x = b.X, y = b.Y, w = b.W, h = b.H }),
                 ranges = s.Ranges.Select(r => new[] { r.Start, r.End }),
             }),
         };
@@ -233,6 +233,9 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
     }
 
     private static string Num(double v) => v.ToString("0.###", Inv);
+
+    private static string BoxesJson(IReadOnlyList<BoxAt> boxes, bool withAt) => JsonSerializer.Serialize(boxes.Select(b =>
+        withAt ? (object)new { at = b.At, x = b.X, y = b.Y, w = b.W, h = b.H } : new { x = b.X, y = b.Y, w = b.W, h = b.H }));
 
     private static string BoxJson(BoxAt b) => JsonSerializer.Serialize(new { x = b.X, y = b.Y, w = b.W, h = b.H });
 

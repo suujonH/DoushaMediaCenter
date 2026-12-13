@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace DoushaMediaCenter.Edit;
 
 public enum SelectionMode { Detector, Area, Mosaic }
@@ -23,7 +25,20 @@ public sealed class SelectionDefinition
     public SelectionMode Mode { get; set; }
     /// <summary>The user switched the type on the card: no more suggestions.</summary>
     public bool ModeChosen { get; set; }
-    public BoxAt? Box { get; set; }
+    /// <summary>The user's boxes, each at its own moment, in drawing order.</summary>
+    public List<BoxAt> Boxes { get; set; } = [];
+
+    /// <summary>Sessions before multi-box saved one box here; read once into Boxes, never written.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BoxAt? Box
+    {
+        get => null;
+        set
+        {
+            if (value != null && !Boxes.Contains(value))
+                Boxes.Insert(0, value);
+        }
+    }
     public double Interval { get; set; }
     public double Threshold { get; set; }
     public string? Weights { get; set; }
