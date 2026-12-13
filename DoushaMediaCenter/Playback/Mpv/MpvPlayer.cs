@@ -106,12 +106,18 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
 
     public void StepFrame(bool forward = true) => Command(forward ? "frame-step" : "frame-back-step");
 
-    /// <summary>Zoom (log2 of the scale) and pan (fractions of the zoomed video size); kept for the next file.</summary>
+    private string[] _view = ["0", "0", "0"];
+
+    /// <summary>Zoom (log2 of the scale) and pan (fractions of the zoomed video size); kept for the next file.
+    /// Sent async and only when changed: each change makes mpv redraw, and the UI must not wait for it.</summary>
     public void SetView(double zoomLog2, double panX, double panY)
     {
-        LibMpv.mpv_set_property_string(_mpv, "video-zoom", zoomLog2.ToString("0.######", CultureInfo.InvariantCulture));
-        LibMpv.mpv_set_property_string(_mpv, "video-pan-x", panX.ToString("0.######", CultureInfo.InvariantCulture));
-        LibMpv.mpv_set_property_string(_mpv, "video-pan-y", panY.ToString("0.######", CultureInfo.InvariantCulture));
+        string[] names = ["video-zoom", "video-pan-x", "video-pan-y"];
+        string[] values = new[] { zoomLog2, panX, panY }.Select(v => v.ToString("0.######", CultureInfo.InvariantCulture)).ToArray();
+        for (var i = 0; i < 3; i++)
+            if (values[i] != _view[i])
+                Command(async: true, "set", names[i], values[i]);
+        _view = values;
     }
 
     /// <summary>Creates the GL render target. Call on the GL thread with the context current.</summary>

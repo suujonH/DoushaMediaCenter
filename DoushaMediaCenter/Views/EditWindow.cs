@@ -80,6 +80,8 @@ public sealed class EditWindow : ChromeWindow
     private int _zoom = MinZoom;
     private Vector _pan;
     private Point? _panFrom;
+    private (double Zoom, double X, double Y) _view;
+    private bool _viewQueued;
     private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 1, Height = 4, IsVisible = false };
     private readonly Button _cancel = new() { Content = "取消", Padding = new Thickness(16, 5), IsVisible = false };
@@ -425,7 +427,17 @@ public sealed class EditWindow : ChromeWindow
             var (mx, my) = (Math.Max(0, (w - area.Width) / 2), Math.Max(0, (h - area.Height) / 2));
             _pan = new Vector(Math.Clamp(_pan.X, -mx, mx), Math.Clamp(_pan.Y, -my, my));
             // mpv pans in fractions of the zoomed video size; the overlay is scaled about the area's centre.
-            _player.SetView(Math.Log2(z), _pan.X / w, _pan.Y / h);
+            _view = (Math.Log2(z), _pan.X / w, _pan.Y / h);
+            // At most one update per displayed frame, however fast the mouse reports.
+            if (!_viewQueued && TopLevel.GetTopLevel(this) is { } top)
+            {
+                _viewQueued = true;
+                top.RequestAnimationFrame(_ =>
+                {
+                    _viewQueued = false;
+                    _player.SetView(_view.Zoom, _view.X, _view.Y);
+                });
+            }
         }
         _overlayBox.RenderTransform = _zoom == MinZoom ? null
             : new MatrixTransform(Matrix.CreateScale(z, z) * Matrix.CreateTranslation(_pan.X, _pan.Y));
