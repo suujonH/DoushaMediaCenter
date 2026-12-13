@@ -49,8 +49,11 @@ public sealed class SelectionDefinition
     /// <summary>Everything a run depends on: the type, the interval and the boxes (none for a mosaic).</summary>
     public string CurrentRunKey() => FormattableString.Invariant(
         $"{Mode}|{Interval}|{(Mode == SelectionMode.Mosaic ? "" : string.Join(";", Boxes.Select(b => $"{b.At},{b.X},{b.Y},{b.W},{b.H}")))}");
-    /// <summary>[start, end] spans the user deleted.</summary>
+    /// <summary>[start, end] spans the user deleted (sessions from before <see cref="Accepted"/>).</summary>
     public List<double[]> Excluded { get; set; } = [];
+    /// <summary>[start, end] spans the user added from the matches; a detected range overlapping one is used.
+    /// Null = every detected range is used (sessions from before matches had to be added).</summary>
+    public List<double[]>? Accepted { get; set; }
 }
 
 /// <summary>session.json of one file.</summary>

@@ -29,6 +29,7 @@ public sealed class SelectionSlot : INotifyPropertyChanged
     private Size _sourceSize;
     private IReadOnlyList<ScanSample> _samples = [];
     private IReadOnlyList<DetectedRange> _ranges = [];
+    private IReadOnlyList<DetectedRange> _matches = [];
     private double? _busy;
     private string? _busyText;
 
@@ -59,6 +60,13 @@ public sealed class SelectionSlot : INotifyPropertyChanged
     {
         get => _ranges;
         set { _ranges = value; Raise(nameof(Ranges)); Raise(nameof(Summary)); }
+    }
+
+    /// <summary>Detected ranges not added yet (shown in 匹配选区).</summary>
+    public IReadOnlyList<DetectedRange> Matches
+    {
+        get => _matches;
+        set { _matches = value; Raise(nameof(Matches)); }
     }
 
     /// <summary>0..1; NaN = indeterminate; null = idle.</summary>

@@ -43,6 +43,20 @@ public sealed class EditRangesTests
     }
 
     [Fact]
+    public void Split_uses_ranges_overlapping_an_accepted_span_and_leaves_the_rest_as_matches()
+    {
+        var ranges = new[] { Range(0, 2), Range(5, 8), Range(10, 12) };
+        var (used, matches) = EditRanges.Split(ranges, [[6, 7]]);
+        Assert.Equal([(5.0, 8.0)], used.Select(r => (r.Start, r.End)));
+        Assert.Equal([(0.0, 2.0), (10.0, 12.0)], matches.Select(r => (r.Start, r.End)));
+
+        // Touching is not overlapping; null (old sessions) uses everything.
+        Assert.Empty(EditRanges.Split(ranges, [[2, 5]]).Used);
+        Assert.Equal(3, EditRanges.Split(ranges, null).Used.Count);
+        Assert.Empty(EditRanges.Split(ranges, []).Used);
+    }
+
+    [Fact]
     public void Subtract_can_cut_a_range_in_two_and_drops_slivers()
     {
         var cut = EditRanges.Subtract([Range(0, 10)], [(4, 6)], Fps);

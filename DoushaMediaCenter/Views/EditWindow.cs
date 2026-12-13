@@ -59,6 +59,9 @@ public sealed class EditWindow : ChromeWindow
     };
     private readonly ProgressBar _runBar = new() { Minimum = 0, Maximum = 1, Width = 100, Height = 4, MinHeight = 4, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _train = new() { Content = "训练", Padding = new Thickness(16, 5) };
+    // Opens 匹配选区: scan results are only used once the user adds them.
+    private readonly Button _matchesButton = new() { Content = "匹配选区", Padding = new Thickness(16, 5) };
+    private MatchWindow? _matchWindow;
     private SelectionSlot? _watched;
     private readonly Button _prevFrame = new() { Content = "|◀", Width = 48, Height = 32, Focusable = false };
     private readonly Button _play = new() { Content = "▶", Width = 48, Height = 32, Focusable = false, Classes = { "accent" } };
@@ -169,7 +172,7 @@ public sealed class EditWindow : ChromeWindow
         var run = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { _runText, _runBar, _train },
+            Children = { _runText, _runBar, _train, _matchesButton },
         };
         var toolbarRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
         Grid.SetColumn(run, 1);
@@ -347,8 +350,10 @@ public sealed class EditWindow : ChromeWindow
         {
             if (_list.Selected is not { Definition: { } d } slot)
                 return;
-            d.Excluded.Add([r.Start, r.End]);
-            slot.Ranges = ComputeRanges(slot);
+            // Back to the matches: the accepted spans overlapping it are dropped.
+            d.Accepted ??= slot.Ranges.Select(x => new[] { x.Start, x.End }).ToList();
+            d.Accepted.RemoveAll(a => a[0] < r.End && a[1] > r.Start);
+            SetRanges(slot);
             Save();
             RefreshViews();
         };
@@ -371,7 +376,7 @@ public sealed class EditWindow : ChromeWindow
                 return;
             // Only the ranges are recomputed here: the scan keeps everything above the floor.
             d.Threshold = v;
-            slot.Ranges = ComputeRanges(slot);
+            SetRanges(slot);
             Save();
             RefreshViews();
         };
@@ -393,6 +398,7 @@ public sealed class EditWindow : ChromeWindow
                     _ = ProcessSelectionAsync(slot);
             UpdateUi();
         };
+        _matchesButton.Click += (_, _) => OpenMatches();
         _boxes.SeekRequested += box => SeekTo(box.At);
         _boxes.DeleteRequested += OnBoxDeleted;
 
@@ -575,7 +581,7 @@ public sealed class EditWindow : ChromeWindow
         {
             Log.Warning("Edit", $"读取选区 {d.Name} 的缓存失败：{e.Message}");
         }
-        slot.Ranges = ComputeRanges(slot);
+        SetRanges(slot);
         return slot;
     }
 
@@ -587,12 +593,56 @@ public sealed class EditWindow : ChromeWindow
 
     // ---- selections ----
 
-    private IReadOnlyList<DetectedRange> ComputeRanges(SelectionSlot slot)
+    /// <summary>Detected ranges from the samples, split into the used ones (范围) and the matches not added yet.</summary>
+    private void SetRanges(SelectionSlot slot)
     {
         if (slot.Definition is not { } d || _geometry is not { } g)
-            return [];
+        {
+            slot.Ranges = slot.Matches = [];
+            return;
+        }
         var ranges = EditRanges.FromSamples(slot.Samples, d.Threshold, d.Interval, g.Fps, g.Duration);
-        return EditRanges.Subtract(ranges, d.Excluded.Select(e => (e[0], e[1])).ToList(), g.Fps);
+        ranges = EditRanges.Subtract(ranges, d.Excluded.Select(e => (e[0], e[1])).ToList(), g.Fps);
+        (slot.Ranges, slot.Matches) = EditRanges.Split(ranges, d.Accepted);
+    }
+
+    private static void ClearRanges(SelectionSlot slot) => slot.Ranges = slot.Matches = [];
+
+    private void OpenMatches()
+    {
+        if (_matchWindow != null)
+        {
+            _matchWindow.Activate();
+            return;
+        }
+        var window = new MatchWindow(() => _list.Slots);
+        window.SeekRequested += item =>
+        {
+            if (_mode != Mode.Edit || !_list.Slots.Contains(item.Slot))
+                return;
+            if (_list.Selected != item.Slot)
+                (_list.Content as ListBox)!.SelectedItem = item.Slot;
+            _player.Pause();
+            SeekTo(item.Range.Start);
+        };
+        window.AddRequested += items =>
+        {
+            if (_mode != Mode.Edit)
+                return;
+            foreach (var group in items.GroupBy(i => i.Slot))
+            {
+                if (group.Key.Definition is not { } d)
+                    continue;
+                d.Accepted ??= [];
+                d.Accepted.AddRange(group.Select(i => new[] { i.Range.Start, i.Range.End }));
+                SetRanges(group.Key);
+            }
+            Save();
+            RefreshViews();
+        };
+        window.Closed += (_, _) => _matchWindow = null;
+        _matchWindow = window;
+        window.Show(this);
     }
 
     private void Save()
@@ -624,7 +674,7 @@ public sealed class EditWindow : ChromeWindow
                 previous.State = SlotState.Empty;
                 previous.Thumbnail = null;
                 previous.Samples = [];
-                previous.Ranges = [];
+                ClearRanges(previous);
                 previous.Busy = null;
                 previous.BusyText = null;
             }
@@ -680,7 +730,7 @@ public sealed class EditWindow : ChromeWindow
         d.Mode = mode;
         d.RunKey = null;   // the results are cleared, so even switching back needs a run (cached by the engine, so quick)
         slot.Samples = [];
-        slot.Ranges = [];
+        ClearRanges(slot);
         if (mode == SelectionMode.Mosaic)
         {
             if (!d.Renamed)
@@ -769,8 +819,10 @@ public sealed class EditWindow : ChromeWindow
             d.Weights = null;
             d.ScanFile = null;
             d.RunKey = null;
+            d.Accepted = [];
+            d.Excluded.Clear();
             slot.Samples = [];
-            slot.Ranges = [];
+            ClearRanges(slot);
             slot.Thumbnail = null;
             slot.Busy = null;
             slot.BusyText = null;
@@ -812,6 +864,7 @@ public sealed class EditWindow : ChromeWindow
         _train.Content = running ? "停止" : pending.Count == 0 || pending.Any(s => s.Mode == SelectionMode.Detector) ? "训练" : "扫描";
         _train.IsEnabled = _mode == Mode.Edit && _runCts == null && _source != null && _geometry != null
                            && (running || pending.Count > 0);
+        _matchesButton.IsEnabled = _mode == Mode.Edit && _list.Slots.Any(s => s.Matches.Count > 0);
         _runText.Text = slot != null && !string.IsNullOrEmpty(slot.BusyText) ? slot.BusyText
             : running ? $"{_runs.Count} 个选区处理中"
             : slot?.Summary ?? "";
@@ -879,8 +932,10 @@ public sealed class EditWindow : ChromeWindow
             if (d.Mode == SelectionMode.Detector)
                 d.Weights = await Svc.TrainAsync(sha, source, d.Boxes.ToList(), d.Interval, progress, ct);
 
+            // New results start as matches; spans added before stay added. Old sessions used everything: start over.
+            d.Accepted ??= [];
             slot.Samples = [];
-            slot.Ranges = [];
+            ClearRanges(slot);
             var seen = new List<ScanSample>();
             void OnSample(ScanSample s) => Dispatcher.UIThread.Post(() =>
             {
@@ -890,7 +945,7 @@ public sealed class EditWindow : ChromeWindow
                 if (seen.Count % 8 != 0)
                     return;
                 slot.Samples = seen.ToList();
-                slot.Ranges = ComputeRanges(slot);
+                SetRanges(slot);
                 RefreshViews();
             });
             var (file, samples) = await Task.Run(() => Svc.ScanAsync(sha, source, d, progress, OnSample, ct));
@@ -898,7 +953,7 @@ public sealed class EditWindow : ChromeWindow
             d.ScanFile = file;
             d.RunKey = runKey;
             slot.Samples = samples;
-            slot.Ranges = ComputeRanges(slot);
+            SetRanges(slot);
             Save();
             RefreshViews();
         }
@@ -951,13 +1006,15 @@ public sealed class EditWindow : ChromeWindow
     {
         RefreshOverlay();
         RefreshTimeline();
+        _matchWindow?.Refresh();
         UpdateUi();   // 试看/预览去除 depend on whether any range exists
     }
 
     private void RefreshTimeline()
     {
         var tracks = _list.Slots.Where(s => s is { State: SlotState.Drawn, Definition: not null })
-            .Select(s => new TimelineTrack(s.Definition!.Id, s.Color, s.Ranges.Select(r => (r.Start, r.End)).ToList(), s.IsSelected))
+            .Select(s => new TimelineTrack(s.Definition!.Id, s.Color, s.Ranges.Select(r => (r.Start, r.End)).ToList(), s.IsSelected,
+                s.Matches.Select(r => (r.Start, r.End)).ToList()))
             .ToList();
         _timeline.Set(tracks, Duration);
     }

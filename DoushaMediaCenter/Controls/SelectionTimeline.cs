@@ -5,7 +5,8 @@ using Avalonia.Media;
 
 namespace DoushaMediaCenter.Controls;
 
-public sealed record TimelineTrack(string Id, Color Color, IReadOnlyList<(double Start, double End)> Ranges, bool Selected);
+public sealed record TimelineTrack(string Id, Color Color, IReadOnlyList<(double Start, double End)> Ranges, bool Selected,
+    IReadOnlyList<(double Start, double End)>? Matches = null);
 
 /// <summary>One row per selection with the time ranges the model detected; a playhead; clicking seeks.</summary>
 public sealed class SelectionTimeline : Control
@@ -61,6 +62,14 @@ public sealed class SelectionTimeline : Control
             if (i >= _tracks.Count || _duration <= 0)
                 continue;
             var track = _tracks[i];
+            // Matches not added yet: faint, under the used ranges.
+            var faint = new SolidColorBrush(track.Color, 0.22);
+            foreach (var (start, end) in track.Matches ?? [])
+            {
+                var x0 = width * Math.Clamp(start / _duration, 0, 1);
+                var x1 = width * Math.Clamp(end / _duration, 0, 1);
+                context.FillRectangle(faint, new Rect(x0, top, Math.Max(2, x1 - x0), RowHeight));
+            }
             var brush = new SolidColorBrush(track.Color, track.Selected ? 0.9 : 0.55);
             foreach (var (start, end) in track.Ranges)
             {

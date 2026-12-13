@@ -61,6 +61,19 @@ public static class EditRanges
         return current;
     }
 
+    /// <summary>Splits detected ranges into the used ones (overlapping an accepted span; all when accepted is null) and the pending matches.</summary>
+    public static (IReadOnlyList<DetectedRange> Used, IReadOnlyList<DetectedRange> Matches) Split(
+        IReadOnlyList<DetectedRange> ranges, IReadOnlyList<double[]>? accepted)
+    {
+        if (accepted == null)
+            return (ranges, []);
+        var used = new List<DetectedRange>();
+        var matches = new List<DetectedRange>();
+        foreach (var r in ranges)
+            (accepted.Any(a => a[0] < r.End && a[1] > r.Start) ? used : matches).Add(r);
+        return (used, matches);
+    }
+
     /// <summary>Detections to show at time t: the nearest sample within half a step, filtered by threshold.</summary>
     public static IReadOnlyList<Detection> At(IReadOnlyList<ScanSample> samples, double t, double threshold,
         double interval, double fps)
