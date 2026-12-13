@@ -474,7 +474,6 @@ public sealed class EditWindow : ChromeWindow
             current.Color = SelectionSlot.NextColor();
             current.SourceSize = new Size(g.Width, g.Height);
             current.State = SlotState.Fresh;
-            _ = LoadThumbnailAsync(current, Position);
         }
         Save();
         _list.EnsureEmptySlot();

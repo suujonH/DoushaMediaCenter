@@ -7,6 +7,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Styling;
 using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Edit;
@@ -235,36 +236,58 @@ public sealed class SelectionList : UserControl
         private Control Thumb()
         {
             var slot = _slot;
-            var panel = new Panel { Width = ThumbWidth, Height = ThumbHeight, Background = Brushes.Black, VerticalAlignment = VerticalAlignment.Center };
-            if (slot.Thumbnail != null)
-                panel.Children.Add(new Image { Source = slot.Thumbnail, Stretch = Stretch.Uniform });
-            // Drawn: the detections at the thumbnail's moment, in source pixels scaled by a Viewbox.
-            if (slot.State == SlotState.Drawn && slot.SourceSize is { Width: > 0, Height: > 0 } size)
+            var d = slot.Definition;
+            // No region yet: plain grey.
+            if (slot.State != SlotState.Drawn || d == null)
+                return new Panel { Width = ThumbWidth, Height = ThumbHeight, Background = Brushes.DimGray, VerticalAlignment = VerticalAlignment.Center };
+            var panel = new Panel { Width = ThumbWidth, Height = ThumbHeight, Background = Brushes.Black, VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
+            if (slot.SourceSize is not { Width: > 0, Height: > 0 } size)
             {
-                var overlay = new DetectionOverlay { Width = size.Width, Height = size.Height, IsHitTestVisible = false, CanDraw = false };
-                overlay.Set(Shapes());
+                if (slot.Thumbnail != null)
+                    panel.Children.Add(new Image { Source = slot.Thumbnail, Stretch = Stretch.Uniform });
+                return panel;
+            }
+            // The region in source pixels: the drawn box, or the whole frame for a mosaic.
+            var region = d.Box is { } b ? new Rect(b.X, b.Y, b.W, b.H).Intersect(new Rect(size)) : new Rect(size);
+            if (region.Width < 1 || region.Height < 1)
+                region = new Rect(size);
+            if (slot.Thumbnail is { } bitmap)
+            {
+                var scale = bitmap.PixelSize.Width / size.Width;
+                var crop = new PixelRect((int)(region.X * scale), (int)(region.Y * scale),
+                    Math.Max(1, (int)(region.Width * scale)), Math.Max(1, (int)(region.Height * scale)));
+                crop = crop.Intersect(new PixelRect(bitmap.PixelSize));
+                if (crop.Width > 0 && crop.Height > 0)
+                    panel.Children.Add(new Image { Source = new CroppedBitmap(bitmap, crop), Stretch = Stretch.Uniform });
+            }
+            // Detections inside the region, shifted to its origin and scaled with it.
+            var shapes = Shapes(region);
+            if (shapes.Count > 0)
+            {
+                var overlay = new DetectionOverlay { Width = region.Width, Height = region.Height, IsHitTestVisible = false, CanDraw = false, ClipToBounds = true };
+                overlay.Set(shapes);
                 panel.Children.Add(new Viewbox { Stretch = Stretch.Uniform, Child = overlay, IsHitTestVisible = false });
             }
             return panel;
         }
 
-        private List<OverlayShape> Shapes()
+        private List<OverlayShape> Shapes(Rect region)
         {
             var slot = _slot;
             var shapes = new List<OverlayShape>();
             var d = slot.Definition;
-            if (d == null)
+            if (d == null || d.Mode == SelectionMode.Area || slot.Samples.Count == 0)
                 return shapes;
             var at = d.Box?.At;
-            var sample = slot.Samples.Count == 0 ? null
-                : at is { } t ? slot.Samples.MinBy(s => Math.Abs(s.At - t))
+            var sample = at is { } t ? slot.Samples.MinBy(s => Math.Abs(s.At - t))
                 : slot.Samples.FirstOrDefault(s => s.Detections.Any(x => x.Score >= d.Threshold));
-            if (d.Mode != SelectionMode.Area && sample != null)
-                foreach (var det in sample.Detections.Where(x => x.Score >= d.Threshold))
-                    shapes.Add(new OverlayShape(slot.Color, new Rect(det.X, det.Y, det.W, det.H),
-                        det.Polygon?.Select(p => new Point(p.X, p.Y)).ToList(), false, false));
-            if (d.Box is { } b)
-                shapes.Add(new OverlayShape(slot.Color, new Rect(b.X, b.Y, b.W, b.H), null, true, false));
+            if (sample == null)
+                return shapes;
+            var dx = region.X;
+            var dy = region.Y;
+            foreach (var det in sample.Detections.Where(x => x.Score >= d.Threshold))
+                shapes.Add(new OverlayShape(slot.Color, new Rect(det.X - dx, det.Y - dy, det.W, det.H),
+                    det.Polygon?.Select(p => new Point(p.X - dx, p.Y - dy)).ToList(), false, false));
             return shapes;
         }
 
