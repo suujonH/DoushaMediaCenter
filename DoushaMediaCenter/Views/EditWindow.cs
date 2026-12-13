@@ -190,7 +190,7 @@ public sealed class EditWindow : ChromeWindow
         }
         _playbar.Children.Add(_time);
         _playbar.IsEnabled = false;
-        foreach (var b in new[] { _zoomOut, _zoomIn })
+        foreach (var b in new[] { _zoomOut, _zoomIn, _resetView })
         {
             b.HorizontalContentAlignment = HorizontalAlignment.Center;
             b.VerticalContentAlignment = VerticalAlignment.Center;
