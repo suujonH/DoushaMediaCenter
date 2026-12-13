@@ -44,7 +44,7 @@ public sealed class EditWindow : ChromeWindow
     {
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7,
     };
-    private readonly ComboBox _interval = new() { ItemsSource = Intervals.Select(i => i.Text).ToList(), Width = 100 };
+    private readonly ComboBox _interval = new() { ItemsSource = Intervals.Select(i => i.Text).ToList(), Width = 100, VerticalAlignment = VerticalAlignment.Center };
     private readonly Slider _threshold = new()
     {
         Minimum = 0.05, Maximum = 0.95, TickFrequency = 0.05, IsSnapToTickEnabled = true, Width = 160,
