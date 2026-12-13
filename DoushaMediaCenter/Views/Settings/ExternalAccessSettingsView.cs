@@ -21,6 +21,8 @@ public sealed class ExternalAccessSettingsView : UserControl
             {
                 new WorkerSection(),
                 new Separator(),
+                new UsersSection(),
+                new Separator(),
                 new TextBlock { Text = "存储", FontWeight = Avalonia.Media.FontWeight.SemiBold },
                 _rows,
             },
