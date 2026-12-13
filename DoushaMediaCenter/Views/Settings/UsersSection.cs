@@ -15,6 +15,7 @@ public sealed class UsersSection : UserControl
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
     private static readonly IBrush ErrorBrush = new SolidColorBrush(Color.Parse("#E5484D"));
     private readonly StackPanel _body = new() { Spacing = 6 };
+    private IReadOnlyList<AdminUser>? _users;
     private string? _error;
     private bool _loading;
 
@@ -26,7 +27,7 @@ public sealed class UsersSection : UserControl
             Children = { new TextBlock { Text = "用户", FontWeight = FontWeight.SemiBold }, _body },
         };
         AttachedToVisualTree += (_, _) => _ = ReloadAsync();
-        Rebuild(null);
+        Rebuild();
     }
 
     private static AdminUsersClient? CreateClient()
@@ -38,36 +39,48 @@ public sealed class UsersSection : UserControl
         return new AdminUsersClient(Http, url, publish.Token);
     }
 
-    private async Task ReloadAsync()
+    /// <summary>Re-lists users. actionError is the failed action's message, shown under the refreshed list.</summary>
+    private async Task ReloadAsync(string? actionError = null)
     {
-        if (_loading)
-            return;
         var client = CreateClient();
         if (client == null)
         {
-            Rebuild(null);
+            _users = null;
+            _error = null;
+            Rebuild();
+            return;
+        }
+        if (_loading)
+        {
+            // A list is already in flight; keep the action's message visible meanwhile.
+            if (actionError != null)
+            {
+                _error = actionError;
+                Rebuild();
+            }
             return;
         }
         _loading = true;
         try
         {
-            var users = await client.ListAsync();
-            _error = null;
-            Rebuild(users);
+            _users = await client.ListAsync();
+            _error = actionError;
         }
         catch (Exception e)
         {
-            _error = e.Message;
-            Rebuild(null);
+            _users = null;
+            _error = actionError ?? e.Message;
         }
         finally
         {
             _loading = false;
         }
+        Rebuild();
     }
 
-    private void Rebuild(IReadOnlyList<AdminUser>? users)
+    private void Rebuild()
     {
+        var users = _users;
         _body.Children.Clear();
         if (CreateClient() == null)
         {
@@ -141,16 +154,16 @@ public sealed class UsersSection : UserControl
         var client = CreateClient();
         if (client == null)
             return;
+        string? error = null;
         try
         {
             await action(client);
-            _error = null;
         }
         catch (Exception e)
         {
-            _error = e.Message;
+            error = e.Message;
         }
-        await ReloadAsync();
+        await ReloadAsync(error);
     }
 }
 
