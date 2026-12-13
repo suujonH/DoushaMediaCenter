@@ -43,6 +43,12 @@ public sealed class SelectionDefinition
     public double Threshold { get; set; }
     public string? Weights { get; set; }
     public string? ScanFile { get; set; }
+    /// <summary>What the last finished 训练 / 扫描 ran on (see <see cref="CurrentRunKey"/>); differs = needs a new run.</summary>
+    public string? RunKey { get; set; }
+
+    /// <summary>Everything a run depends on: the type, the interval and the boxes (none for a mosaic).</summary>
+    public string CurrentRunKey() => FormattableString.Invariant(
+        $"{Mode}|{Interval}|{(Mode == SelectionMode.Mosaic ? "" : string.Join(";", Boxes.Select(b => $"{b.At},{b.X},{b.Y},{b.W},{b.H}")))}");
     /// <summary>[start, end] spans the user deleted.</summary>
     public List<double[]> Excluded { get; set; } = [];
 }

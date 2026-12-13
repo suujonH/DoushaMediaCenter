@@ -360,6 +360,7 @@ public sealed class EditWindow : ChromeWindow
             // Takes effect at the next 训练 / 扫描.
             d.Interval = Intervals[_interval.SelectedIndex].Value;
             Save();
+            UpdateRun();
         };
         _threshold.ValueChanged += (_, e) =>
         {
@@ -375,19 +376,22 @@ public sealed class EditWindow : ChromeWindow
             RefreshViews();
         };
 
+        // One button for all selections: stops every run, or starts only the selections whose input changed.
         _train.Click += (_, _) =>
         {
-            if (_list.Selected is not { Definition: not null } slot)
-                return;
-            if (_runs.ContainsKey(slot))
+            if (_runs.Count > 0)
             {
-                CancelRun(slot);
-                slot.Busy = null;
-                slot.BusyText = null;
-                UpdateUi();
+                foreach (var slot in _runs.Keys.ToList())
+                {
+                    CancelRun(slot);
+                    slot.Busy = null;
+                    slot.BusyText = null;
+                }
             }
             else
-                _ = ProcessSelectionAsync(slot);
+                foreach (var slot in _list.Slots.Where(NeedsRun).ToList())
+                    _ = ProcessSelectionAsync(slot);
+            UpdateUi();
         };
         _boxes.SeekRequested += box => SeekTo(box.At);
         _boxes.DeleteRequested += OnBoxDeleted;
@@ -555,6 +559,9 @@ public sealed class EditWindow : ChromeWindow
             SourceSize = new Size(geometry.Width, geometry.Height),
             State = d.Boxes.Count == 0 && d.Mode != SelectionMode.Mosaic ? SlotState.Fresh : SlotState.Drawn,
         };
+        // Sessions from before RunKey: a finished scan counts as up to date.
+        if (d.RunKey == null && d.ScanFile != null)
+            d.RunKey = d.CurrentRunKey();
         slot.Definition = d;
         try
         {
@@ -671,6 +678,7 @@ public sealed class EditWindow : ChromeWindow
             return;
         d.ModeChosen = true;
         d.Mode = mode;
+        d.RunKey = null;   // the results are cleared, so even switching back needs a run (cached by the engine, so quick)
         slot.Samples = [];
         slot.Ranges = [];
         if (mode == SelectionMode.Mosaic)
@@ -760,6 +768,7 @@ public sealed class EditWindow : ChromeWindow
             CancelRun(slot);
             d.Weights = null;
             d.ScanFile = null;
+            d.RunKey = null;
             slot.Samples = [];
             slot.Ranges = [];
             slot.Thumbnail = null;
@@ -789,16 +798,23 @@ public sealed class EditWindow : ChromeWindow
 
     private void OnWatchedChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => UpdateRun();
 
+    /// <summary>Drawn, has what it needs, and its last run was on different input (or never ran).</summary>
+    private static bool NeedsRun(SelectionSlot slot) =>
+        slot is { State: SlotState.Drawn, Definition: { } d }
+        && (d.Mode == SelectionMode.Mosaic || d.Boxes.Count > 0)
+        && d.RunKey != d.CurrentRunKey();
+
     private void UpdateRun()
     {
         var slot = _list.Selected;
-        var d = slot?.Definition;
-        var running = slot != null && _runs.ContainsKey(slot);
-        _train.Content = running ? "停止" : d?.Mode == SelectionMode.Detector ? "训练" : "扫描";
-        _train.IsVisible = d != null;
+        var running = _runs.Count > 0;
+        var pending = _list.Slots.Where(NeedsRun).ToList();
+        _train.Content = running ? "停止" : pending.Count == 0 || pending.Any(s => s.Mode == SelectionMode.Detector) ? "训练" : "扫描";
         _train.IsEnabled = _mode == Mode.Edit && _runCts == null && _source != null && _geometry != null
-                           && d != null && (running || d.Mode == SelectionMode.Mosaic || d.Boxes.Count > 0);
-        _runText.Text = slot == null ? "" : !string.IsNullOrEmpty(slot.BusyText) ? slot.BusyText : slot.Summary;
+                           && (running || pending.Count > 0);
+        _runText.Text = slot != null && !string.IsNullOrEmpty(slot.BusyText) ? slot.BusyText
+            : running ? $"{_runs.Count} 个选区处理中"
+            : slot?.Summary ?? "";
         _runBar.IsVisible = slot?.Busy is not null;
         if (slot?.Busy is { } busy)
         {
@@ -845,6 +861,7 @@ public sealed class EditWindow : ChromeWindow
         var ct = cts.Token;
         var source = _source;
         var sha = _job.Sha256;
+        var runKey = d.CurrentRunKey();
         slot.Busy = double.NaN;
         slot.BusyText = "";
         var progress = new Progress<EngineProgress>(p =>
@@ -879,6 +896,7 @@ public sealed class EditWindow : ChromeWindow
             var (file, samples) = await Task.Run(() => Svc.ScanAsync(sha, source, d, progress, OnSample, ct));
             live = false;
             d.ScanFile = file;
+            d.RunKey = runKey;
             slot.Samples = samples;
             slot.Ranges = ComputeRanges(slot);
             Save();
@@ -908,6 +926,7 @@ public sealed class EditWindow : ChromeWindow
                     slot.BusyText = null;
             }
             cts.Dispose();
+            UpdateRun();
         }
     }
 
