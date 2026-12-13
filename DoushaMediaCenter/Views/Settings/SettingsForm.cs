@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using DoushaMediaCenter.Controls;
 
@@ -109,6 +110,31 @@ public sealed class SettingsForm
         };
         Row(header, number);
         return number;
+    }
+
+    /// <summary>Slider snapped to <paramref name="step"/>, with the value shown on its right.</summary>
+    public Slider Slider(string header, Func<double> get, Action<double> set, double min, double max, double step, string format)
+    {
+        var slider = new Slider
+        {
+            Minimum = min, Maximum = max, TickFrequency = step, IsSnapToTickEnabled = true,
+            Value = Math.Clamp(get(), min, max), Width = 200, VerticalAlignment = VerticalAlignment.Center,
+        };
+        var value = new TextBlock
+        {
+            Text = slider.Value.ToString(format), MinWidth = 40, TextAlignment = TextAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        slider.ValueChanged += (_, e) =>
+        {
+            // Snap away float noise (0.35000000000000003).
+            var v = Math.Round(Math.Round(e.NewValue / step) * step, 6);
+            value.Text = v.ToString(format);
+            set(v);
+            _save();
+        };
+        Row(header, Horizontal(slider, value));
+        return slider;
     }
 
     public ToggleSwitch Toggle(string header, Func<bool> get, Action<bool> set)

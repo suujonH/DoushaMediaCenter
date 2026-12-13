@@ -23,7 +23,7 @@ public sealed class EditSettingsView : UserControl
         form.Choice("扫描间隔", intervals, () => intervals.First(o => o.Value == edit.EffectiveInterval),
             v => edit.ScanInterval = v.Value);
         form.Tip("新选区的默认间隔，可在编辑窗口里逐个修改");
-        form.Number("检测阈值", () => edit.Threshold, v => edit.Threshold = v, 0.05, 0.95, 0.05, "0.00");
+        form.Slider("检测阈值", () => edit.Threshold, v => edit.Threshold = v, 0.05, 0.95, 0.05, "0.00");
 
         var advanced = form.Advanced();
         advanced.Text("Python", () => edit.Python, v => edit.Python = string.IsNullOrWhiteSpace(v) ? "python" : v.Trim());
