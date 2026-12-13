@@ -106,6 +106,14 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
 
     public void StepFrame(bool forward = true) => Command(forward ? "frame-step" : "frame-back-step");
 
+    /// <summary>Zoom (log2 of the scale) and pan (fractions of the zoomed video size); kept for the next file.</summary>
+    public void SetView(double zoomLog2, double panX, double panY)
+    {
+        LibMpv.mpv_set_property_string(_mpv, "video-zoom", zoomLog2.ToString("0.######", CultureInfo.InvariantCulture));
+        LibMpv.mpv_set_property_string(_mpv, "video-pan-x", panX.ToString("0.######", CultureInfo.InvariantCulture));
+        LibMpv.mpv_set_property_string(_mpv, "video-pan-y", panY.ToString("0.######", CultureInfo.InvariantCulture));
+    }
+
     /// <summary>Creates the GL render target. Call on the GL thread with the context current.</summary>
     public MpvRenderContext CreateRenderContext(Func<string, nint> getProcAddress, Action onUpdate)
     {

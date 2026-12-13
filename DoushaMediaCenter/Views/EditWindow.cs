@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -68,6 +69,17 @@ public sealed class EditWindow : ChromeWindow
         FontFamily = new FontFamily("Consolas, Cascadia Mono, monospace"),
     };
     private readonly StackPanel _playbar = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    // Zoom of the picture: 100%..800% in 25% steps, around the mouse; right-drag pans while zoomed.
+    private const int MinZoom = 100, MaxZoom = 800, ZoomStep = 25;
+    private readonly Button _zoomOut = new() { Content = "−", Width = 40, Height = 32, Focusable = false };
+    private readonly Button _zoomIn = new() { Content = "+", Width = 40, Height = 32, Focusable = false };
+    private readonly TextBlock _zoomText = new() { Text = "100%", MinWidth = 48, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Button _resetView = new() { Content = "重置视图", Height = 32, Padding = new Thickness(12, 0), Focusable = false, IsVisible = false };
+    private readonly Panel _videoArea = new() { Background = Brushes.Black, ClipToBounds = true };
+    private readonly Viewbox _overlayBox = new() { Stretch = Stretch.Uniform };
+    private int _zoom = MinZoom;
+    private Vector _pan;
+    private Point? _panFrom;
     private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 1, Height = 4, IsVisible = false };
     private readonly Button _cancel = new() { Content = "取消", Padding = new Thickness(16, 5), IsVisible = false };
@@ -163,11 +175,10 @@ public sealed class EditWindow : ChromeWindow
         _overlay.Width = 1920;
         _overlay.Height = 1080;
         var view = new VideoView { Player = _player, IsHitTestVisible = false };
-        var videoArea = new Panel
-        {
-            Background = Brushes.Black,
-            Children = { view, new Viewbox { Stretch = Stretch.Uniform, Child = _overlay } },
-        };
+        _overlayBox.Child = _overlay;
+        _videoArea.Children.Add(view);
+        _videoArea.Children.Add(_overlayBox);
+        var videoArea = _videoArea;
 
         foreach (var b in new[] { _prevFrame, _play, _nextFrame })
         {
@@ -177,6 +188,20 @@ public sealed class EditWindow : ChromeWindow
         }
         _playbar.Children.Add(_time);
         _playbar.IsEnabled = false;
+        foreach (var b in new[] { _zoomOut, _zoomIn })
+        {
+            b.HorizontalContentAlignment = HorizontalAlignment.Center;
+            b.VerticalContentAlignment = VerticalAlignment.Center;
+        }
+        var zoom = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { _zoomOut, _zoomText, _zoomIn, _resetView },
+        };
+        var playRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(zoom, 1);
+        playRow.Children.Add(_playbar);
+        playRow.Children.Add(zoom);
 
         var buttons = new StackPanel
         {
@@ -192,8 +217,8 @@ public sealed class EditWindow : ChromeWindow
         // Video, frame controls, selection settings, timeline (seeking), actions.
         var center = new Grid { RowDefinitions = new RowDefinitions("*,Auto,Auto,Auto,Auto"), RowSpacing = 8, Margin = new Thickness(12, 0) };
         center.Children.Add(videoArea);
-        Grid.SetRow(_playbar, 1);
-        center.Children.Add(_playbar);
+        Grid.SetRow(playRow, 1);
+        center.Children.Add(playRow);
         Grid.SetRow(toolbarRow, 2);
         center.Children.Add(toolbarRow);
         Grid.SetRow(_timeline, 3);
@@ -237,6 +262,49 @@ public sealed class EditWindow : ChromeWindow
             if (_player.State.IsLoaded)
                 _player.StepFrame(forward: false);
         };
+        _zoomIn.Click += (_, _) => ZoomAt(Center(), _zoom + ZoomStep);
+        _zoomOut.Click += (_, _) => ZoomAt(Center(), _zoom - ZoomStep);
+        _resetView.Click += (_, _) =>
+        {
+            _zoom = MinZoom;
+            _pan = default;
+            ApplyView();
+        };
+        _videoArea.PointerWheelChanged += (_, e) =>
+        {
+            if (e.Delta.Y == 0)
+                return;
+            ZoomAt(e.GetPosition(_videoArea), _zoom + (e.Delta.Y > 0 ? ZoomStep : -ZoomStep));
+            e.Handled = true;
+        };
+        _videoArea.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (_zoom == MinZoom || !e.GetCurrentPoint(_videoArea).Properties.IsRightButtonPressed)
+                return;
+            _panFrom = e.GetPosition(_videoArea);
+            e.Pointer.Capture(_videoArea);
+            e.Handled = true;
+        }, handledEventsToo: true);
+        _videoArea.AddHandler(PointerMovedEvent, (_, e) =>
+        {
+            if (_panFrom is not { } from)
+                return;
+            var at = e.GetPosition(_videoArea);
+            _pan += at - from;
+            _panFrom = at;
+            ApplyView();
+        }, handledEventsToo: true);
+        _videoArea.AddHandler(PointerReleasedEvent, (_, e) =>
+        {
+            if (_panFrom == null || e.InitialPressMouseButton != MouseButton.Right)
+                return;
+            _panFrom = null;
+            e.Pointer.Capture(null);
+            e.Handled = true;
+        }, handledEventsToo: true);
+        _videoArea.AddHandler(PointerCaptureLostEvent, (_, _) => _panFrom = null, handledEventsToo: true);
+        _videoArea.SizeChanged += (_, _) => ApplyView();
+
         _nextFrame.Click += (_, _) =>
         {
             if (_player.State.IsLoaded)
@@ -330,6 +398,43 @@ public sealed class EditWindow : ChromeWindow
         _replace.Click += (_, _) => _ = ReplaceAsync();
     }
 
+    private Point Center() => new(_videoArea.Bounds.Width / 2, _videoArea.Bounds.Height / 2);
+
+    /// <summary>Changes the zoom keeping the picture point under <paramref name="at"/> in place.</summary>
+    private void ZoomAt(Point at, int zoom)
+    {
+        zoom = Math.Clamp(zoom, MinZoom, MaxZoom);
+        if (zoom == _zoom)
+            return;
+        var c = (Vector)Center();
+        var m = (Vector)at - c;
+        _pan = m - (m - _pan) * (zoom / (double)_zoom);
+        _zoom = zoom;
+        ApplyView();
+    }
+
+    /// <summary>Clamps the pan so the picture never leaves an edge empty, then applies the view to mpv and the overlay.</summary>
+    private void ApplyView()
+    {
+        var area = _videoArea.Bounds.Size;
+        var z = _zoom / 100.0;
+        if (area.Width > 0 && area.Height > 0 && _overlay.Width > 0 && _overlay.Height > 0)
+        {
+            var fit = Math.Min(area.Width / _overlay.Width, area.Height / _overlay.Height);
+            var (w, h) = (_overlay.Width * fit * z, _overlay.Height * fit * z);
+            var (mx, my) = (Math.Max(0, (w - area.Width) / 2), Math.Max(0, (h - area.Height) / 2));
+            _pan = new Vector(Math.Clamp(_pan.X, -mx, mx), Math.Clamp(_pan.Y, -my, my));
+            // mpv pans in fractions of the zoomed video size; the overlay is scaled about the area's centre.
+            _player.SetView(Math.Log2(z), _pan.X / w, _pan.Y / h);
+        }
+        _overlayBox.RenderTransform = _zoom == MinZoom ? null
+            : new MatrixTransform(Matrix.CreateScale(z, z) * Matrix.CreateTranslation(_pan.X, _pan.Y));
+        _zoomText.Text = $"{_zoom}%";
+        _zoomOut.IsEnabled = _zoom > MinZoom;
+        _zoomIn.IsEnabled = _zoom < MaxZoom;
+        _resetView.IsVisible = _zoom != MinZoom;
+    }
+
     /// <summary>Seeks to an absolute time of the original (a processed clip starts at _offset).</summary>
     private void SeekTo(double seconds)
     {
@@ -399,6 +504,7 @@ public sealed class EditWindow : ChromeWindow
             _geometry = geometry;
             _overlay.Width = geometry.Width;
             _overlay.Height = geometry.Height;
+            ApplyView();
             _player.Pause();
             _player.Open(source);
 
