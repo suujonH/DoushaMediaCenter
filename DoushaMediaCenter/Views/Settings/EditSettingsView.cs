@@ -33,7 +33,27 @@ public sealed class EditSettingsView : UserControl
         advanced.Number("训练轮数", () => edit.TrainEpochs, v => edit.TrainEpochs = (int)v, 1, 100);
         advanced.Number("遮罩扩展 (像素)", () => edit.MaskDilate, v => edit.MaskDilate = (int)v, 0, 64);
         advanced.Toggle("使用 TensorRT", () => edit.UseTensorRt, v => edit.UseTensorRt = v);
-        advanced.Choice("去除引擎", new[] { "ltx", "opencv" }, () => edit.Engine, v => edit.Engine = v);
+        Control? prompt = null, seed = null;
+        void ShowLtx()
+        {
+            if (prompt != null && seed != null)
+                prompt.IsVisible = seed.IsVisible = edit.Engine == "ltx";
+        }
+        advanced.Choice("去除引擎", new[] { "ltx", "opencv" }, () => edit.Engine, v =>
+        {
+            edit.Engine = v;
+            ShowLtx();
+        });
+        // Shown only for the LTX engine; empty prompt = the built-in one.
+        var promptBox = advanced.Text("LTX 提示词", () => edit.LtxPrompt, v => edit.LtxPrompt = v?.Trim() ?? "",
+            "Cinematic film footage. The scene continues naturally…", width: 360);
+        promptBox.AcceptsReturn = true;
+        promptBox.TextWrapping = Avalonia.Media.TextWrapping.Wrap;
+        prompt = promptBox.Parent as Control;
+        advanced.Tip("只描述画面，写出文字或台标会让模型画出字；留空使用默认");
+        seed = advanced.Number("LTX 种子", () => edit.LtxSeed, v => edit.LtxSeed = (int)v, 0, int.MaxValue).Parent as Control;
+        advanced.Tip("换一个数字会得到不同的结果");
+        ShowLtx();
         Content = form.Panel;
     }
 }

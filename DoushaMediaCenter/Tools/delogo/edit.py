@@ -114,7 +114,7 @@ def main():
         out=dict(required=True), providers=dict(default="cuda,cpu"))
     add("remove", cmd_remove, input=dict(required=True), output=dict(required=True), plan=dict(required=True),
         engine=dict(default="ltx", choices=["ltx", "opencv"]), model=dict(), dilate=dict(type=int, default=8),
-        start=dict(type=float), end=dict(type=float))
+        prompt=dict(), seed=dict(type=int, default=0), start=dict(type=float), end=dict(type=float))
     a = p.parse_args()
     try:
         a.fn(a)

@@ -121,7 +121,7 @@ class LtxEngine:
     PROMPT = "Cinematic film footage. The scene continues naturally and seamlessly, same lighting, colors and film grain."
     TIMESTEPS = [1000, 993, 987, 981, 975, 909, 725, 0.03]   # LTX-Video 0.9.8 distilled
 
-    def __init__(self, model, fps):
+    def __init__(self, model, fps, prompt=None):
         import torch
         from diffusers import LTXConditionPipeline
         self.torch = torch
@@ -130,7 +130,7 @@ class LtxEngine:
         pipe = LTXConditionPipeline.from_pretrained(model, torch_dtype=torch.bfloat16)
         pipe.text_encoder.to("cuda")
         with torch.no_grad():
-            embeds, mask, _, _ = pipe.encode_prompt(self.PROMPT, do_classifier_free_guidance=False,
+            embeds, mask, _, _ = pipe.encode_prompt(prompt or self.PROMPT, do_classifier_free_guidance=False,
                                                     max_sequence_length=128, device="cuda")
         self.embeds, self.embeds_mask = embeds, mask
         pipe.text_encoder = None

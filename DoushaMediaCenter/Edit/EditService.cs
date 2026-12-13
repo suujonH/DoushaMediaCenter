@@ -183,6 +183,9 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
                 "remove", "--input", source, "--output", output, "--plan", planFile,
                 "--engine", edit.Engine, "--model", edit.LtxModel, "--dilate", edit.MaskDilate.ToString(Inv),
             };
+            if (!string.IsNullOrWhiteSpace(edit.LtxPrompt))
+                args.AddRange(["--prompt", edit.LtxPrompt.ReplaceLineEndings(" ").Trim()]);
+            args.AddRange(["--seed", edit.LtxSeed.ToString(Inv)]);
             if (span is { } sp)
                 args.AddRange(["--start", Num(sp.Start), "--end", Num(sp.End)]);
             await RunAsync(args, e => Report(e, progress), ct);

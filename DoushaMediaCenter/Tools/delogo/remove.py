@@ -48,7 +48,7 @@ def run(args) -> None:
         first_frame = 0
         total = max(1, round(info["duration"] * fps))
     streams = _selection_streams(plan, fps, first_frame, total, (W, H), args.dilate)
-    engine = LtxEngine(args.model, fps) if args.engine == "ltx" else OpenCvEngine()
+    engine = LtxEngine(args.model, fps, args.prompt) if args.engine == "ltx" else OpenCvEngine()
 
     source = ["-ss", f"{args.start:.3f}", "-t", f"{args.end - args.start:.3f}"] if clip else []
     writer = subprocess.Popen(
@@ -91,13 +91,13 @@ def run(args) -> None:
                 crops = [f[cy:cy + ch, cx:cx + cw] for f in out]
                 # Invented lettering: try other seeds, keep the cleanest.
                 best = None
-                for seed in range(ATTEMPTS):
+                for attempt in range(ATTEMPTS):
                     # Carried frames are pinned for a seamless join, but pinned lettering is continued (and grows
                     # stronger) in every later window. Pin them only if the last window was clean, and never on the
                     # last attempt: unpinned, they are prefilled and repainted like the rest (only frames from
                     # `carried` on are used).
-                    pinned = carried if carried_clean and seed < ATTEMPTS - 1 else 0
-                    painted = engine.repaint(crops, all_regions, (cx, cy), pinned, seed=seed)
+                    pinned = carried if carried_clean and attempt < ATTEMPTS - 1 else 0
+                    painted = engine.repaint(crops, all_regions, (cx, cy), pinned, seed=args.seed + attempt)
                     score = text_score(painted, all_regions, (cx, cy), carried)
                     if best is None or score < best[0]:
                         best = (score, painted)

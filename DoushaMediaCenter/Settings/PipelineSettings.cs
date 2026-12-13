@@ -156,6 +156,10 @@ public sealed class EditSettings
     public string Python { get; set; } = "python";
 
     public string LtxModel { get; set; } = "E:/models/ltx/LTX-Video-0.9.8-13B-distilled";
+    /// <summary>LTX prompt; empty = the engine's built-in one. Describe only the picture: naming text or logos makes it draw letters.</summary>
+    public string LtxPrompt { get; set; } = "";
+    /// <summary>First LTX seed; the retries against invented lettering use the next ones.</summary>
+    public int LtxSeed { get; set; }
 
     public string MosaicModel { get; set; } = "E:/models/rfdetr/rfdetr-v6.onnx";
 
