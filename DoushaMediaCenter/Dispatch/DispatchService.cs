@@ -138,8 +138,16 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
     {
         var job = store.Get(jobId);
         var error = string.IsNullOrWhiteSpace(request.Error) ? "Worker 报告失败" : request.Error.Trim();
-        if (job == null || !store.Fail(jobId, worker.Id, error, request.Log))
+        if (job == null)
             return DispatchResult.Conflict;
+        if (!store.Fail(jobId, worker.Id, error, request.Log))
+        {
+            // Reclaimed as lost meanwhile: still refused, but keep the worker's real error and log.
+            if (job.State == JobState.Failed && job.Error?.StartsWith("Worker 失联") == true &&
+                store.ReplaceLostError(jobId, worker.Id, job.Attempts, error, request.Log))
+                Log.Warning("Dispatch", $"{worker.Name} failed {job.FileName} after it was reclaimed: {error}");
+            return DispatchResult.Conflict;
+        }
         Log.Warning("Dispatch", $"{worker.Name} failed {job.FileName}: {error}");
         PurgePartial([job]);
         _ = storage.DeleteSourceAsync(job);
@@ -204,12 +212,17 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
         }
         else if (r.Kind == "fail")
         {
-            if (job.State == JobState.Running &&
-                store.Fail(job.Id, r.WorkerId, string.IsNullOrWhiteSpace(r.Error) ? "Worker 报告失败" : r.Error.Trim(), r.Log))
+            var error = string.IsNullOrWhiteSpace(r.Error) ? "Worker 报告失败" : r.Error.Trim();
+            if (job.State == JobState.Running && store.Fail(job.Id, r.WorkerId, error, r.Log))
             {
                 Log.Warning("Dispatch", $"Failed {job.FileName} from a report relayed by the backend: {r.Error}");
                 PurgePartial([job]);
                 _ = storage.DeleteSourceAsync(job);
+            }
+            else if (job.State == JobState.Failed && job.Error?.StartsWith("Worker 失联") == true &&
+                     store.ReplaceLostError(job.Id, r.WorkerId, job.Attempts, error, r.Log))
+            {
+                Log.Warning("Dispatch", $"Recorded the real failure of {job.FileName} (reclaimed as lost) from a relayed report: {error}");
             }
         }
     }

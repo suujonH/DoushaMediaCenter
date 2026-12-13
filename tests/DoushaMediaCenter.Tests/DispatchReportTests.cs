@@ -115,6 +115,47 @@ public sealed class DispatchReportTests : IDisposable
         Assert.Contains(job.Sha256, _storage.Deleted);
     }
 
+    private void Reclaim(TranscodeJobRecord job)
+    {
+        _db.Execute("UPDATE TranscodeJob SET LastReportAt = $t, ClaimedAt = $t WHERE Id = $id",
+            ("$t", DateTimeOffset.UtcNow.AddMinutes(-31).ToUnixTimeMilliseconds()), ("$id", job.Id));
+        Assert.Equal(1, _service.ReclaimStale());
+    }
+
+    [Fact]
+    public void A_fail_report_for_a_job_failed_as_lost_records_the_real_error_and_log()
+    {
+        var job = ClaimJob();
+        Reclaim(job);
+        _service.ApplyReports([Fail(job)]);
+        var after = _store.Get(job.Id)!;
+        Assert.Equal((JobState.Failed, "ffmpeg exited 1", "tail"), (after.State, after.Error, after.ErrorLog));
+        Assert.Single(_purge.Due(DateTimeOffset.UtcNow.AddMinutes(11)));
+        // A second report no longer matches "Worker 失联" and changes nothing.
+        _service.ApplyReports([new JobReport(job.Id, StorageKeys.OutputPrefix(job.Id, job.Attempts), _worker.Id, "fail", null, "other", "x")]);
+        Assert.Equal("ffmpeg exited 1", _store.Get(job.Id)!.Error);
+    }
+
+    [Fact]
+    public void A_fail_report_for_a_lost_job_of_another_worker_or_attempt_is_ignored()
+    {
+        var job = ClaimJob();
+        Reclaim(job);
+        _service.ApplyReports([new JobReport(job.Id, StorageKeys.OutputPrefix(job.Id, job.Attempts), "other", "fail", null, "boom", null),
+            new JobReport(job.Id, $"media/{job.Id}-2/", _worker.Id, "fail", null, "boom", null)]);
+        Assert.Contains("Worker 失联", _store.Get(job.Id)!.Error);
+    }
+
+    [Fact]
+    public void A_direct_fail_after_reclaim_is_refused_but_records_the_error()
+    {
+        var job = ClaimJob();
+        Reclaim(job);
+        Assert.Equal(DispatchResult.Conflict, _service.Fail(_worker, job.Id, new FailRequest("ffmpeg exited 1", "tail")));
+        var after = _store.Get(job.Id)!;
+        Assert.Equal((JobState.Failed, "ffmpeg exited 1", "tail"), (after.State, after.Error, after.ErrorLog));
+    }
+
     [Fact]
     public void A_duplicate_report_is_ignored()
     {

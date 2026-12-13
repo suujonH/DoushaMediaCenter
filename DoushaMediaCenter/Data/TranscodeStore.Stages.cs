@@ -244,6 +244,23 @@ public sealed partial class TranscodeStore
             return n;
         }) == 1;
 
+    /// <summary>
+    /// A job failed as "Worker 失联" gets the real error and log its worker reported late (same worker and attempt); the
+    /// job stays Failed. False if the job is not in that state (canceled, retried since, other worker or attempt).
+    /// </summary>
+    public bool ReplaceLostError(string id, string workerId, int attempts, string error, string? log) =>
+        Transact(c =>
+        {
+            var now = Now();
+            var n = Run(c, "UPDATE TranscodeJob SET Error = $error, ErrorLog = $log, UpdatedAt = $now " +
+                           "WHERE Id = $id AND WorkerId = $worker AND Attempts = $attempts AND State = 'Failed' AND Error LIKE 'Worker 失联%'",
+                ("$error", error), ("$log", log), ("$now", now), ("$id", id), ("$worker", workerId), ("$attempts", attempts));
+            if (n == 1)
+                Run(c, "UPDATE JobStage SET Error = $error, UpdatedAt = $now WHERE JobId = $id AND State = 'Failed' AND Error LIKE 'Worker 失联%'",
+                    ("$error", error), ("$now", now), ("$id", id));
+            return n;
+        }) == 1;
+
     /// <summary>A failed or canceled job becomes active again (Archiving; the service then settles the real state).</summary>
     public bool Reopen(string id) =>
         Execute("UPDATE TranscodeJob SET State = 'Archiving', Error = NULL, ErrorLog = NULL, FinishedAt = NULL, WorkerId = NULL, " +
