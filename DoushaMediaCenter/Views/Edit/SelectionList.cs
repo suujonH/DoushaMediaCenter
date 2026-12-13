@@ -5,10 +5,12 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Styling;
+using Avalonia.VisualTree;
 using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Edit;
 using SelectionMode = DoushaMediaCenter.Edit.SelectionMode;
@@ -64,6 +66,15 @@ public sealed class SelectionList : UserControl
                 current.IsSelected = true;
             SelectionChanged?.Invoke(previous != null && Slots.Contains(previous) ? previous : null, current);
         };
+        // While the selected slot is itself still empty (nothing drawn), pressing another empty slot does nothing.
+        void Block(object? sender, PointerEventArgs e)
+        {
+            if (Selected is { State: SlotState.Fresh, IsKept: false }
+                && (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is SelectionSlot { State: SlotState.Empty })
+                e.Handled = true;
+        }
+        _list.AddHandler(PointerPressedEvent, Block, RoutingStrategies.Tunnel);
+        _list.AddHandler(PointerReleasedEvent, Block, RoutingStrategies.Tunnel);
         Content = _list;
         EnsureEmptySlot();
     }
