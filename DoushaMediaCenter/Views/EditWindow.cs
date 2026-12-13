@@ -59,10 +59,15 @@ public sealed class EditWindow : ChromeWindow
     private readonly ProgressBar _runBar = new() { Minimum = 0, Maximum = 1, Width = 100, Height = 4, MinHeight = 4, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _train = new() { Content = "训练", Padding = new Thickness(16, 5) };
     private SelectionSlot? _watched;
-    private readonly Button _play = new() { Content = "▶", Width = 40, Focusable = false };
-    private readonly TextBlock _time = new() { VerticalAlignment = VerticalAlignment.Center, Text = "0:00 / 0:00", MinWidth = 90 };
-    private readonly Slider _slider = new() { Minimum = 0, Maximum = 1, VerticalAlignment = VerticalAlignment.Center, Focusable = false };
-    private readonly Grid _playbar = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+    private readonly Button _prevFrame = new() { Content = "|◀", Width = 48, Height = 32, Focusable = false };
+    private readonly Button _play = new() { Content = "▶", Width = 48, Height = 32, Focusable = false, Classes = { "accent" } };
+    private readonly Button _nextFrame = new() { Content = "▶|", Width = 48, Height = 32, Focusable = false };
+    private readonly TextBlock _time = new()
+    {
+        VerticalAlignment = VerticalAlignment.Center, Text = "00:00:00.000 / 00:00:00.000", Margin = new Thickness(8, 0, 0, 0),
+        FontFamily = new FontFamily("Consolas, Cascadia Mono, monospace"),
+    };
+    private readonly StackPanel _playbar = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 1, Height = 4, IsVisible = false };
     private readonly Button _cancel = new() { Content = "取消", Padding = new Thickness(16, 5), IsVisible = false };
@@ -79,7 +84,6 @@ public sealed class EditWindow : ChromeWindow
     private EditSessionFile? _session;
     private bool _loading = true;
     private bool _syncing;
-    private bool _scrubbing;
     private bool _closed;
 
     private Mode _mode = Mode.Edit;
@@ -165,12 +169,12 @@ public sealed class EditWindow : ChromeWindow
             Children = { view, new Viewbox { Stretch = Stretch.Uniform, Child = _overlay } },
         };
 
-        Grid.SetColumn(_play, 0);
-        Grid.SetColumn(_slider, 1);
-        Grid.SetColumn(_time, 2);
-        _slider.Margin = new Thickness(8, 0);
-        _playbar.Children.Add(_play);
-        _playbar.Children.Add(_slider);
+        foreach (var b in new[] { _prevFrame, _play, _nextFrame })
+        {
+            b.HorizontalContentAlignment = HorizontalAlignment.Center;
+            b.VerticalContentAlignment = VerticalAlignment.Center;
+            _playbar.Children.Add(b);
+        }
         _playbar.Children.Add(_time);
         _playbar.IsEnabled = false;
 
@@ -185,12 +189,13 @@ public sealed class EditWindow : ChromeWindow
         bottom.Children.Add(info);
         bottom.Children.Add(buttons);
 
-        var center = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,Auto"), RowSpacing = 8, Margin = new Thickness(12, 0) };
-        center.Children.Add(toolbarRow);
-        Grid.SetRow(videoArea, 1);
+        // Video, frame controls, selection settings, timeline (seeking), actions.
+        var center = new Grid { RowDefinitions = new RowDefinitions("*,Auto,Auto,Auto,Auto"), RowSpacing = 8, Margin = new Thickness(12, 0) };
         center.Children.Add(videoArea);
-        Grid.SetRow(_playbar, 2);
+        Grid.SetRow(_playbar, 1);
         center.Children.Add(_playbar);
+        Grid.SetRow(toolbarRow, 2);
+        center.Children.Add(toolbarRow);
         Grid.SetRow(_timeline, 3);
         center.Children.Add(_timeline);
         Grid.SetRow(bottom, 4);
@@ -227,19 +232,21 @@ public sealed class EditWindow : ChromeWindow
             if (_player.State.IsLoaded)
                 _player.TogglePause();
         };
-        _slider.ValueChanged += (_, e) =>
+        _prevFrame.Click += (_, _) =>
         {
-            if (!_syncing && _player.State.IsLoaded)
-                _player.Seek(TimeSpan.FromSeconds(e.NewValue), exact: !_scrubbing);
+            if (_player.State.IsLoaded)
+                _player.StepFrame(forward: false);
         };
-        _slider.AddHandler(PointerPressedEvent, (_, _) => _scrubbing = true, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-        _slider.AddHandler(PointerReleasedEvent, (_, _) => EndScrub(), Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-        _slider.AddHandler(PointerCaptureLostEvent, (_, _) => EndScrub(), handledEventsToo: true);
+        _nextFrame.Click += (_, _) =>
+        {
+            if (_player.State.IsLoaded)
+                _player.StepFrame();
+        };
 
         _timeline.SeekRequested += t => SeekTo(t);
         _timeline.TrackClicked += id =>
         {
-            if (_list.Slots.FirstOrDefault(s => s.Definition?.Id == id) is { } slot)
+            if (_mode == Mode.Edit && _list.Slots.FirstOrDefault(s => s.Definition?.Id == id) is { } slot)
                 (_list.Content as ListBox)!.SelectedItem = slot;
         };
 
@@ -323,21 +330,18 @@ public sealed class EditWindow : ChromeWindow
         _replace.Click += (_, _) => _ = ReplaceAsync();
     }
 
-    private void EndScrub()
+    /// <summary>Seeks to an absolute time of the original (a processed clip starts at _offset).</summary>
+    private void SeekTo(double seconds)
     {
-        if (!_scrubbing)
-            return;
-        _scrubbing = false;
-        if (_player.State.IsLoaded)
-            _player.Seek(TimeSpan.FromSeconds(_slider.Value));
+        var t = Math.Clamp(seconds, 0, Math.Max(0, Duration)) - (Absolute(0));
+        var length = _player.State.Duration.TotalSeconds;
+        _player.Seek(TimeSpan.FromSeconds(Math.Clamp(t, 0, length > 0 ? length : double.MaxValue)));
     }
 
-    private void SeekTo(double seconds) => _player.Seek(TimeSpan.FromSeconds(Math.Clamp(seconds, 0, Math.Max(0, Duration))));
-
-    private static string Format(double seconds, double reference)
+    private static string Format(double seconds)
     {
         var t = TimeSpan.FromSeconds(Math.Max(0, seconds));
-        return reference >= 3600 ? t.ToString(@"h\:mm\:ss") : $"{(int)t.TotalMinutes}:{t.Seconds:00}";
+        return $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}.{t.Milliseconds:000}";
     }
 
     private double Absolute(double t) => _mode == Mode.Clip && _showProcessed ? _offset + t : t;
@@ -354,14 +358,7 @@ public sealed class EditWindow : ChromeWindow
         _play.Content = state.IsLoaded && !state.IsPaused ? "⏸" : "▶";
         var duration = state.Duration.TotalSeconds;
         var position = state.Position.TotalSeconds;
-        _time.Text = $"{Format(position, duration)} / {Format(duration, duration)}";
-        if (!_scrubbing)
-        {
-            _syncing = true;
-            _slider.Maximum = Math.Max(duration, 1);
-            _slider.Value = position;
-            _syncing = false;
-        }
+        _time.Text = $"{Format(position)} / {Format(duration)}";
         _timeline.Position = Absolute(position);
         RefreshOverlay();
     }
@@ -851,7 +848,9 @@ public sealed class EditWindow : ChromeWindow
         var edit = _mode == Mode.Edit;
         var running = _runCts != null;
         var free = ready && edit && !running;
-        _list.IsEnabled = _ranges.IsEnabled = _timeline.IsEnabled = free;
+        _list.IsEnabled = _ranges.IsEnabled = free;
+        // The timeline is the only seek bar, so it also works while comparing.
+        _timeline.IsEnabled = ready && !running;
         _toolbar.IsEnabled = free && _list.Selected is { State: SlotState.Drawn };
         _overlay.CanDraw = free && _list.Selected is { Definition: { } d } && d.Mode != SelectionMode.Mosaic;
         _playbar.IsEnabled = ready && !running;
