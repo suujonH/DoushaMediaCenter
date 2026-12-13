@@ -43,10 +43,12 @@ public sealed class EditWindow : ChromeWindow
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7,
     };
     private readonly ComboBox _interval = new() { ItemsSource = Intervals.Select(i => i.Text).ToList(), Width = 100 };
-    private readonly NumericUpDown _threshold = new()
+    private readonly Slider _threshold = new()
     {
-        Minimum = 0.05m, Maximum = 0.95m, Increment = 0.05m, FormatString = "0.00", Width = 120,
+        Minimum = 0.05, Maximum = 0.95, TickFrequency = 0.05, IsSnapToTickEnabled = true, Width = 160,
+        VerticalAlignment = VerticalAlignment.Center,
     };
+    private readonly TextBlock _thresholdText = new() { MinWidth = 32, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _toolbar = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly Button _play = new() { Content = "▶", Width = 40, Focusable = false };
     private readonly TextBlock _time = new() { VerticalAlignment = VerticalAlignment.Center, Text = "0:00 / 0:00", MinWidth = 90 };
@@ -129,6 +131,7 @@ public sealed class EditWindow : ChromeWindow
         _toolbar.Children.Add(_interval);
         _toolbar.Children.Add(new TextBlock { Text = "阈值", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
         _toolbar.Children.Add(_threshold);
+        _toolbar.Children.Add(_thresholdText);
         _toolbar.IsEnabled = false;
 
         _overlay.Width = 1920;
@@ -259,10 +262,13 @@ public sealed class EditWindow : ChromeWindow
         };
         _threshold.ValueChanged += (_, e) =>
         {
-            if (_syncing || e.NewValue is not { } v || _list.Selected is not { Definition: { } d } slot)
+            // Snap away float noise (0.35000000000000003).
+            var v = Math.Round(Math.Round(e.NewValue / 0.05) * 0.05, 6);
+            _thresholdText.Text = v.ToString("0.00");
+            if (_syncing || _list.Selected is not { Definition: { } d } slot)
                 return;
             // Only the ranges are recomputed here: the scan keeps everything above the floor.
-            d.Threshold = (double)v;
+            d.Threshold = v;
             slot.Ranges = ComputeRanges(slot);
             Save();
             RefreshViews();
@@ -675,7 +681,8 @@ public sealed class EditWindow : ChromeWindow
             : (defaults.EffectiveInterval, defaults.Threshold);
         var index = Array.FindIndex(Intervals, i => Math.Abs(i.Value - interval) < 1e-6);
         _interval.SelectedIndex = index < 0 ? 2 : index;
-        _threshold.Value = (decimal)threshold;
+        _threshold.Value = threshold;
+        _thresholdText.Text = threshold.ToString("0.00");
         _syncing = false;
     }
 
