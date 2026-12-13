@@ -700,13 +700,11 @@ public sealed class EditWindow : ChromeWindow
         if (_mode == Mode.Edit && _geometry is { } g)
         {
             var t = Position;
-            foreach (var slot in _list.Slots.Where(s => s is { State: SlotState.Drawn, Definition: not null }))
-            {
-                var d = slot.Definition!;
+            // Only the selected selection is marked on the picture.
+            if (_list.Selected is { State: SlotState.Drawn, Definition: { } d } slot)
                 foreach (var det in EditRanges.At(slot.Samples, t, d.Threshold, d.Interval, g.Fps))
                     shapes.Add(new OverlayShape(slot.Color, new Rect(det.X, det.Y, det.W, det.H),
-                        det.Polygon?.Select(p => new Point(p.X, p.Y)).ToList(), false, slot.IsSelected));
-            }
+                        det.Polygon?.Select(p => new Point(p.X, p.Y)).ToList(), false, true));
             // The user's box: always for an area, only near the moment it was drawn for a target.
             if (_list.Selected is { Definition: { Box: { } box, Mode: not SelectionMode.Mosaic } sd } sel
                 && (sd.Mode == SelectionMode.Area || Math.Abs(t - box.At) <= 0.5))
