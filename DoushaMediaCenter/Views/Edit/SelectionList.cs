@@ -71,11 +71,12 @@ public sealed class SelectionList : UserControl
     /// <summary>At least 3 slots, always one Empty at the end.</summary>
     public void EnsureEmptySlot()
     {
+        // Slots that went back to empty anywhere in the list are dropped (kept while selected), then padded at the end.
+        for (var i = Slots.Count - 1; i >= 0; i--)
+            if (Slots[i].State == SlotState.Empty && !Slots[i].IsSelected)
+                Slots.RemoveAt(i);
         while (Slots.Count < MinSlots || Slots[^1].State != SlotState.Empty)
             Slots.Add(new SelectionSlot());
-        // A slot that went back to empty leaves surplus empties at the end.
-        while (Slots.Count > MinSlots && Slots[^2].State == SlotState.Empty && !Slots[^1].IsSelected)
-            Slots.RemoveAt(Slots.Count - 1);
     }
 
     private async Task AskDeleteAsync(SelectionSlot slot)

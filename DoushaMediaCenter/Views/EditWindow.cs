@@ -682,7 +682,11 @@ public sealed class EditWindow : ChromeWindow
         if (current is { State: SlotState.Empty } && _geometry is { } g)
         {
             var edit = App.Current.Pipeline.Value.Edit;
-            var number = _session.NextNumber++;
+            // The lowest number not in use, so clicking through empty slots does not count up.
+            var names = _list.Slots.Where(s => s != current && s.Definition != null).Select(s => s.Name).ToHashSet();
+            var number = 1;
+            while (names.Contains(number == 1 ? "新选区" : $"新选区{number}"))
+                number++;
             current.Definition = new SelectionDefinition
             {
                 Name = number == 1 ? "新选区" : $"新选区{number}",
@@ -695,7 +699,8 @@ public sealed class EditWindow : ChromeWindow
             current.State = SlotState.Fresh;
         }
         Save();
-        _list.EnsureEmptySlot();
+        // After the ListBox has finished its selection change: the slot list is edited here.
+        Dispatcher.UIThread.Post(_list.EnsureEmptySlot);
         _ranges.Show(current);
         _boxes.Show(current);
         Watch(current);
