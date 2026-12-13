@@ -106,6 +106,11 @@ public sealed unsafe class MpvPlayer : IMediaPlayer
 
     public void StepFrame(bool forward = true) => Command(forward ? "frame-step" : "frame-back-step");
 
+    /// <summary>One frame by seeking: the pause state never flips and no audio plays (mpv 0.38+).</summary>
+    public void SeekFrame(bool forward) => Command("frame-step", forward ? "1" : "-1", "seek");
+
+    public void SetMuted(bool muted) => LibMpv.mpv_set_property_string(_mpv, "mute", muted ? "yes" : "no");
+
     private string[] _view = ["0", "0", "0"];
 
     /// <summary>Zoom (log2 of the scale) and pan (fractions of the zoomed video size); kept for the next file.

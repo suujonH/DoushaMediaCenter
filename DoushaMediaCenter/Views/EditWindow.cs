@@ -117,6 +117,8 @@ public sealed class EditWindow : ChromeWindow
     {
         _job = job;
         _replaced = replaced;
+        // The edit window never plays sound (audio editing has its own tab).
+        _player.SetMuted(true);
         Title = $"编辑 · {job.FileName}";
         Width = 1280;
         Height = 800;
@@ -262,7 +264,7 @@ public sealed class EditWindow : ChromeWindow
         _prevFrame.Click += (_, _) =>
         {
             if (_player.State.IsLoaded)
-                _player.StepFrame(forward: false);
+                _player.SeekFrame(forward: false);
         };
         _zoomIn.Click += (_, _) => ZoomAt(Center(), _zoom + ZoomStep);
         _zoomOut.Click += (_, _) => ZoomAt(Center(), _zoom - ZoomStep);
@@ -310,7 +312,7 @@ public sealed class EditWindow : ChromeWindow
         _nextFrame.Click += (_, _) =>
         {
             if (_player.State.IsLoaded)
-                _player.StepFrame();
+                _player.SeekFrame(forward: true);
         };
 
         _timeline.SeekRequested += t => SeekTo(t);
