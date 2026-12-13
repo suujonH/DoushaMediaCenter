@@ -56,6 +56,7 @@ public sealed class DispatchServer(DispatchService service, Func<DispatchSetting
     private WebApplication? _app;
     private Timer? _reclaim;
     private (bool Enabled, int Port)? _running;
+    private DateTimeOffset _listeningSince;
 
     /// <summary>Starts, stops or restarts to match the settings.</summary>
     public async Task ApplyAsync()
@@ -83,6 +84,7 @@ public sealed class DispatchServer(DispatchService service, Func<DispatchSetting
                 DispatchApi.Map(app, service);
                 await app.StartAsync();
                 _app = app;
+                _listeningSince = DateTimeOffset.UtcNow;
                 _reclaim = new Timer(_ => Reclaim(), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
                 Reclaim();
                 reportStatus($"运行中：http://{LanAddress() ?? "localhost"}:{wanted.Port}（所有网卡）");
@@ -104,7 +106,7 @@ public sealed class DispatchServer(DispatchService service, Func<DispatchSetting
     {
         try
         {
-            service.ReclaimStale();
+            service.ReclaimStale(_listeningSince);
         }
         catch (Exception e)
         {

@@ -214,10 +214,17 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
         }
     }
 
-    /// <summary>Fails (does not requeue) the running jobs nobody reported on within the reclaim time.</summary>
-    public int ReclaimStale()
+    /// <summary>
+    /// Fails (does not requeue) the running jobs nobody reported on within the reclaim time. Workers cannot report
+    /// while this server is down, so nothing is reclaimed until it has been listening (since
+    /// <paramref name="listeningSince"/>) for the whole reclaim time; a worker still transcoding through an outage keeps its job.
+    /// </summary>
+    public int ReclaimStale(DateTimeOffset? listeningSince = null)
     {
-        var lostJobs = store.FailLost(DateTimeOffset.UtcNow - TimeSpan.FromMinutes(Math.Max(1, settings().ReclaimMinutes)));
+        var cutoff = DateTimeOffset.UtcNow - TimeSpan.FromMinutes(Math.Max(1, settings().ReclaimMinutes));
+        if (listeningSince > cutoff)
+            return 0;
+        var lostJobs = store.FailLost(cutoff);
         PurgePartial(lostJobs);
         var count = lostJobs.Count;
         if (count > 0)

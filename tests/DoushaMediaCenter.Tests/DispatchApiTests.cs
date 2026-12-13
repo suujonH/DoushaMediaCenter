@@ -206,6 +206,23 @@ public sealed class DispatchApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Silence_while_the_server_was_down_does_not_reclaim()
+    {
+        var jobId = QueueJob();
+        await RegisterAsync();
+        (await _client.PostAsJsonAsync(DispatchApi.Prefix + "/jobs/claim", new { freeSlots = 1 })).EnsureSuccessStatusCode();
+        var old = DateTimeOffset.UtcNow.AddMinutes(-31).ToUnixTimeMilliseconds();
+        _db.Execute("UPDATE TranscodeJob SET LastReportAt = $t, ClaimedAt = $t WHERE Id = $id", ("$t", old), ("$id", jobId));
+
+        // MediaCenter was closed for 31 minutes and started listening 5 minutes ago: the worker gets its full time.
+        Assert.Equal(0, _service.ReclaimStale(DateTimeOffset.UtcNow.AddMinutes(-5)));
+        Assert.Equal(JobState.Running, _store.Get(jobId)!.State);
+
+        Assert.Equal(1, _service.ReclaimStale(DateTimeOffset.UtcNow.AddMinutes(-31)));
+        Assert.Equal(JobState.Failed, _store.Get(jobId)!.State);
+    }
+
+    [Fact]
     public async Task Heartbeat_fails_jobs_a_restarted_worker_no_longer_runs()
     {
         var jobId = QueueJob();
