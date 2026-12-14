@@ -166,7 +166,7 @@ public static class ItemKindNames
 {
     public static string Of(ItemKind kind) => kind switch
     {
-        ItemKind.Collection => "合集",
+        ItemKind.Collection => "媒体",
         ItemKind.Session => "分组",
         ItemKind.Video => "视频",
         ItemKind.Image => "图片",

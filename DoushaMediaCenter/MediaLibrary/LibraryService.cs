@@ -118,7 +118,15 @@ public sealed class LibraryService
     {
         var rows = new List<(ItemRecord, string?)>();
         ItemRecord root;
-        if (shape == WorkShape.Auto && files.Count == 1)
+        // At the top of a library every work is a media; one holding a video directly is a movie.
+        var bare = parentId != null || libraryId == LibraryStore.UnsortedId || files[0].Kind != ItemKind.Video;
+        if (shape == WorkShape.Auto && files.Count == 1 && !bare)
+        {
+            root = Apply(ItemRecord.New(libraryId, parentId, ItemKind.Collection, metadata.Title), metadata) with { SortOrder = -1 };
+            rows.Add((root, null));
+            rows.Add((ItemRecord.New(libraryId, root.Id, ItemKind.Video, metadata.Title), files[0].Sha256));
+        }
+        else if (shape == WorkShape.Auto && files.Count == 1)
         {
             root = Apply(ItemRecord.New(libraryId, parentId, files[0].Kind, metadata.Title), metadata) with { SortOrder = -1 };
             rows.Add((root, files[0].Sha256));
@@ -192,6 +200,24 @@ public sealed class LibraryService
                 Path.GetFileNameWithoutExtension(other.File.Name)) with { SortOrder = -1 }, other.File.Sha256)]));
         await AddFrameImagesAsync(created, progress, cancellationToken);
         return new AddResult(collection, created, warnings);
+    }
+
+    /// <summary>
+    /// Makes a video at the top of a library a media (a movie) that holds it: the media takes the video's metadata,
+    /// images and place. Returns the media.
+    /// </summary>
+    public ItemRecord WrapInMedia(string videoId)
+    {
+        var video = Store.GetItem(videoId) ?? throw new InvalidOperationException("项目不存在");
+        if (video.Kind != ItemKind.Video || video.ParentId != null || video.LibraryId == LibraryStore.UnsortedId)
+            throw new InvalidOperationException("只有库顶层的视频可以变成媒体");
+        var siblings = Store.ListChildren(video.LibraryId, null).Select(i => i.Id).ToList();
+        var media = Store.CreateItem(video with { Id = ItemRecord.New(video.LibraryId, null, ItemKind.Collection, video.Name).Id, Kind = ItemKind.Collection, SortOrder = -1 });
+        foreach (var image in Store.ListImages(video.Id))
+            Store.SetImage(media.Id, image.Type, image.Ordinal, image.Sha256);
+        Store.MoveItem(video.Id, video.LibraryId, media.Id, 0);
+        Store.ReorderItems(siblings.Select(id => id == video.Id ? media.Id : id).ToList());
+        return media;
     }
 
     /// <summary>

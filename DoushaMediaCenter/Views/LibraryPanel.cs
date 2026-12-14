@@ -294,7 +294,8 @@ public sealed class LibraryPanel : UserControl
                 return;
             }
             add.IsEnabled = n.Item!.IsContainer && !unsorted;
-            newSession.IsEnabled = n.Item.Kind == ItemKind.Collection;
+            // A video at the top of a library becomes a media (movie) first.
+            newSession.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null } && !unsorted;
             // Streaming storage applies to a media (Collection) or a top-level Video.
             streaming.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null };
             if (streaming.IsEnabled)
@@ -368,12 +369,18 @@ public sealed class LibraryPanel : UserControl
     {
         if (at == null || TopLevel.GetTopLevel(this) is not Window owner)
             return;
-        var dialog = new NamePromptDialog(kind == ItemKind.Collection ? "新建合集" : "新建分组", kind == ItemKind.Collection ? "新合集" : "新分组");
+        var dialog = new NamePromptDialog(kind == ItemKind.Collection ? "新建媒体" : "新建分组", kind == ItemKind.Collection ? "新媒体" : "新分组");
         if (!await dialog.ShowDialog<bool>(owner))
             return;
-        var (libraryId, parentId) = Location(at);
-        _expanded.Add(at.Key);
-        Run(() => _service.Store.CreateItem(ItemRecord.New(libraryId, parentId, kind, dialog.NameText) with { SortOrder = -1 }));
+        Run(() =>
+        {
+            var (libraryId, parentId) = Location(at);
+            // A group under a top-level video: the video becomes a media (movie) that holds the group too.
+            if (at.Item is { Kind: ItemKind.Video } video)
+                (libraryId, parentId) = (video.LibraryId, _service.WrapInMedia(video.Id).Id);
+            _expanded.Add(parentId ?? at.Key);
+            _service.Store.CreateItem(ItemRecord.New(libraryId, parentId, kind, dialog.NameText) with { SortOrder = -1 });
+        });
     }
 
     private async Task DeleteAsync(LibraryNode? node)

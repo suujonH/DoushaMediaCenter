@@ -17,7 +17,8 @@ public static class ArchiveNaming
 
     /// <param name="chain">The item using the file and its ancestors, nearest first; empty = 未分类.</param>
     /// <param name="position">1-based position of the video among the video children of its parent.</param>
-    public static string RelativePath(string uid, string extension, IReadOnlyList<ItemRecord> chain, int position)
+    /// <param name="videoCount">Videos under the same parent; a media holding just one directly is a movie.</param>
+    public static string RelativePath(string uid, string extension, IReadOnlyList<ItemRecord> chain, int position, int videoCount = 0)
     {
         var ext = NormalizeExtension(extension);
 
@@ -55,6 +56,9 @@ public static class ArchiveNaming
         }
 
         var m = Title(media);
+        // A movie: the media holds its one video directly.
+        if (group is null && chain[1] == media && videoCount == 1)
+            return $"{m}/{m}{ext}";
         if (group is null)
             return $"{m}/{m} - {e}{ext}";
 

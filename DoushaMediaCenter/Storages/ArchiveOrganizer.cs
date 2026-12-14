@@ -48,7 +48,8 @@ public sealed class ArchiveOrganizer(ResourceDatabase database, StorageStore sto
     {
         var chain = _library.PrimaryItemOf(sha256) is { } item ? _library.Chain(item.Id) : [];
         var position = chain.Count > 0 ? _library.PositionOf(chain[0]) : 1;
-        return ArchiveAccess.FullKey(archive, ArchiveNaming.RelativePath(uid, Path.GetExtension(currentKey), chain, position));
+        var count = chain.Count > 0 ? _library.VideoCount(chain[0]) : 0;
+        return ArchiveAccess.FullKey(archive, ArchiveNaming.RelativePath(uid, Path.GetExtension(currentKey), chain, position, count));
     }
 
     private void Fire()

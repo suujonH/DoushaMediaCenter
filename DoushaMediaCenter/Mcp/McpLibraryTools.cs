@@ -128,7 +128,7 @@ public sealed class McpLibraryTools(McpBackend backend)
     }
 
     [McpServerTool(Name = "create_library_item")]
-    [Description("新建合集（剧集）或分组（季）。Create an empty Collection (series) or Session (season), e.g. a season under a series. " +
+    [Description("新建媒体（电影、剧集）或分组（季）。Create an empty Collection (series) or Session (season), e.g. a season under a series. " +
                  "number (season number) also sets the order. Then move_item videos into it and set their episode order with set_item_order.")]
     public string CreateLibraryItem(
         [Description("库 id / library id")] string libraryId,

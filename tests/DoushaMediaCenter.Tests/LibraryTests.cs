@@ -152,8 +152,13 @@ public sealed class LibraryTests : IDisposable
         var one = new MediaFile(_db.AddVideo(), "Part1.mkv", "video/x-matroska");
         var two = new MediaFile(_db.AddVideo(), "Part2.mkv", "video/x-matroska");
 
+        // At the top of a library one video is a movie: a media holding it.
         var single = await service.AddWorkAsync(library.Id, null, new ScrapedMetadata("603", "黑客帝国", Year: 1999), [one]);
-        Assert.Equal((ItemKind.Video, "黑客帝国", 1999), (single.Root.Kind, single.Root.Name, single.Root.Year));
+        Assert.Equal((ItemKind.Collection, "黑客帝国", 1999), (single.Root.Kind, single.Root.Name, single.Root.Year));
+        Assert.Equal((ItemKind.Video, single.Root.Id), (single.Created[1].Kind, single.Created[1].ParentId));
+        // Inside a media it stays a video.
+        var extra = await service.AddWorkAsync(library.Id, single.Root.Id, new ScrapedMetadata("", "花絮"), [two]);
+        Assert.Equal((ItemKind.Video, single.Root.Id), (extra.Root.Kind, extra.Root.ParentId));
 
         var multi = await service.AddWorkAsync(library.Id, null, new ScrapedMetadata("x", "上下集"), [one, two]);
         Assert.Equal(ItemKind.Collection, multi.Root.Kind);
@@ -175,9 +180,30 @@ public sealed class LibraryTests : IDisposable
 
         var work = await service.AddWorkAsync(library.Id, null, new ScrapedMetadata("x", "有封面"), [new MediaFile(video, "a.mkv", "video/x-matroska")]);
 
-        Assert.Equal(cover, service.VideoPictures(work.Root.Id)[0]);
-        Assert.Equal(2, service.VideoPictures(work.Root.Id).Count);
-        Assert.Equal(cover, service.Store.ListImages(work.Root.Id).Single(i => i.Type == ImageType.Primary).Sha256);
+        var item = work.Created.Single(i => i.Kind == ItemKind.Video);
+        Assert.Equal(cover, service.VideoPictures(item.Id)[0]);
+        Assert.Equal(2, service.VideoPictures(item.Id).Count);
+        Assert.Equal(cover, service.Store.ListImages(item.Id).Single(i => i.Type == ImageType.Primary).Sha256);
+    }
+
+    [Fact]
+    public void A_top_level_video_becomes_a_media_holding_it_in_its_place()
+    {
+        var (service, _) = Service();
+        var library = service.Store.CreateLibrary("电影", LibraryCategory.Video);
+        var first = service.Store.CreateItem(ItemRecord.New(library.Id, null, ItemKind.Collection, "前") with { SortOrder = -1 });
+        var video = service.Store.CreateItems([(ItemRecord.New(library.Id, null, ItemKind.Video, "封神") with { Year = 2023, SortOrder = -1 }, _db.AddVideo())])[0];
+        var last = service.Store.CreateItem(ItemRecord.New(library.Id, null, ItemKind.Collection, "后") with { SortOrder = -1 });
+        var image = service.Images.Import(Png(600, 900), imported: false, "p.png");
+        service.Store.SetImage(video.Id, ImageType.Primary, 0, image);
+
+        var media = service.WrapInMedia(video.Id);
+
+        Assert.Equal((ItemKind.Collection, "封神", 2023), (media.Kind, media.Name, media.Year));
+        Assert.Equal([first.Id, media.Id, last.Id], service.Store.ListChildren(library.Id, null).Select(i => i.Id));
+        Assert.Equal(video.Id, Assert.Single(service.Store.ListChildren(library.Id, media.Id)).Id);
+        Assert.Equal(image, service.Store.ListImages(media.Id).Single(i => i.Type == ImageType.Primary).Sha256);
+        Assert.Throws<InvalidOperationException>(() => service.WrapInMedia(video.Id));
     }
 
     [Fact]

@@ -399,8 +399,8 @@ public sealed class AddMediaWindow : ChromeWindow
     {
         public static IReadOnlyList<ShapeChoice> All { get; } =
         [
-            new(WorkShape.Auto, false, "自动（多个文件放进合集）"),
-            new(WorkShape.Collection, false, "合集"),
+            new(WorkShape.Auto, false, "自动"),
+            new(WorkShape.Collection, false, "媒体"),
             new(WorkShape.Session, false, "分组（如相册、专辑）"),
             new(WorkShape.Auto, true, "剧集（按季分组）"),
         ];

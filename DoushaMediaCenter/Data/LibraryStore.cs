@@ -334,6 +334,11 @@ public sealed class LibraryStore(ResourceDatabase database)
         return index < 0 ? 1 : index + 1;
     }
 
+    /// <summary>Videos under the item's parent, the item included.</summary>
+    public int VideoCount(ItemRecord item) =>
+        QueryItems($"SELECT {ItemColumns} FROM Item WHERE LibraryId = $library AND ParentId IS $parent AND Kind = $kind",
+            ("$library", item.LibraryId), ("$parent", item.ParentId), ("$kind", nameof(ItemKind.Video))).Count;
+
     /// <summary>The streaming storage for a file: the first one set on its owning item or an ancestor, else null (use the default).</summary>
     public string? StreamingStorageFor(string sha256)
     {

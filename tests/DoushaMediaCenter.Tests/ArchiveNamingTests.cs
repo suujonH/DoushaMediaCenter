@@ -73,6 +73,14 @@ public sealed class ArchiveNamingTests
     }
 
     [Fact]
+    public void A_media_holding_one_video_directly_is_a_movie()
+    {
+        var media = Item(ItemKind.Collection, "封神", 2023);
+        Assert.Equal("封神 (2023)/封神 (2023).mkv", ArchiveNaming.RelativePath("u", ".mkv", [Item(ItemKind.Video, "e"), media], 1, videoCount: 1));
+        Assert.Equal("封神 (2023)/封神 (2023) - 02.mkv", ArchiveNaming.RelativePath("u", ".mkv", [Item(ItemKind.Video, "e"), media], 2, videoCount: 2));
+    }
+
+    [Fact]
     public void Every_segment_is_sanitized_and_the_extension_lowercased()
     {
         var media = Item(ItemKind.Collection, "A/B: C?");

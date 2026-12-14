@@ -124,7 +124,7 @@ public sealed class ArchiveOrganizerTests : IDisposable
         _db.Execute("INSERT INTO TranscodeOutput (Id, Sha256, JobId, Prefix, Manifest, CompletedAt) VALUES ('o', $sha, 'j', 'media/o/', '{}', 1)", ("$sha", file.Sha));
         _db.Execute("UPDATE File SET OutputId = 'o' WHERE Sha256 = $sha", ("$sha", file.Sha));
         Pass();
-        await Eventually(() => KeyOf(file) == "系列/系列 - 01.mkv", "the filing");
+        await Eventually(() => KeyOf(file) == "系列/系列.mkv", "the filing");
 
         _library.DeleteItem(media.Id);
         Pass();
