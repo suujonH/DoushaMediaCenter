@@ -192,6 +192,21 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
         }, ct);
     }
 
+    /// <summary>剪辑: deletes the time ranges (original timeline, seconds) by smart cut; no GPU involved, so it runs at once.</summary>
+    public async Task<string> CutAsync(string sha256, string source, IReadOnlyList<(double Start, double End)> remove,
+        IProgress<EngineProgress> progress, CancellationToken ct)
+    {
+        if (remove.Count == 0)
+            throw new InvalidOperationException("没有要删除的时间段");
+        var trial = Path.Combine(Sessions.DirectoryOf(sha256), "trial");
+        Directory.CreateDirectory(trial);
+        var n = Directory.EnumerateFiles(trial, "cut-*").Count() + 1;
+        var output = Path.Combine(trial, $"cut-{n}.mkv");
+        var json = JsonSerializer.Serialize(remove.Select(r => new[] { r.Start, r.End }));
+        await RunAsync(["cut", "--input", source, "--output", output, "--remove", json], e => Report(e, progress), ct);
+        return output;
+    }
+
     private Task<JsonElement> RunAsync(IReadOnlyList<string> args, Action<JsonElement> onEvent, CancellationToken ct) =>
         EditEngine.RunAsync(Edit.Python, EditEngine.Script, args, onEvent, ct);
 

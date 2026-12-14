@@ -17,9 +17,10 @@ using SelectionMode = DoushaMediaCenter.Edit.SelectionMode;
 namespace DoushaMediaCenter.Views;
 
 /// <summary>
-/// Editing of one video (from the transcode list's menu). 视频: selections (target / area) are detected over the
+/// Editing of one video (from the transcode list's menu), one-shot: nothing is saved or restored. A choice page comes
+/// first. 剪辑 is <see cref="CutPage"/> (delete time ranges). 修复: selections (target / area) are detected over the
 /// whole file, fine-tuned and scanned; 试看 shows a short processed clip against the original, 预览去除 writes the whole
-/// file to a temporary place and the result can then replace the file (new hash). 音频: nothing yet.
+/// file to a temporary place and the result can then replace the file (new hash). The session directory is deleted on close.
 /// </summary>
 public sealed class EditWindow : ChromeWindow
 {
@@ -39,7 +40,11 @@ public sealed class EditWindow : ChromeWindow
     private readonly BoxList _boxes = new();
     private readonly SelectionTimeline _timeline = new();
     private readonly DetectionOverlay _overlay = new();
-    private readonly ContentControl _page = new();
+    private readonly ContentControl _page = new() { Margin = new Thickness(12, 4, 12, 12) };
+    private readonly Button _cutChoice = new() { IsEnabled = false };
+    private readonly Button _fixChoice = new() { IsEnabled = false };
+    private readonly TextBlock _choiceStatus = new() { Text = "正在查找文件", Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private CutPage? _cutPage;
     private readonly TextBlock _message = new()
     {
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7,
@@ -137,20 +142,8 @@ public sealed class EditWindow : ChromeWindow
         MinHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        _page.Content = new TextBlock { Text = "正在查找文件", Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        Content = new TabControl
-        {
-            Margin = new Thickness(12, 4, 12, 12),
-            ItemsSource = new[]
-            {
-                new TabItem { Header = "视频", Content = _page },
-                new TabItem
-                {
-                    Header = "音频",
-                    Content = new TextBlock { Text = "暂无", Opacity = 0.6, Margin = new Thickness(4, 16) },
-                },
-            },
-        };
+        BuildChoicePage();
+        Content = _page;
         BuildVideoPage();
         Wire();
         Opened += (_, _) => _ = OpenAsync();
@@ -160,6 +153,40 @@ public sealed class EditWindow : ChromeWindow
     // ---- layout ----
 
     private Control _video = null!;
+
+    private static void FillChoice(Button button, string title, string hint)
+    {
+        button.Width = 260;
+        button.Height = 140;
+        button.HorizontalContentAlignment = HorizontalAlignment.Center;
+        button.VerticalContentAlignment = VerticalAlignment.Center;
+        button.Content = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock { Text = title, FontSize = 22, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center },
+                new TextBlock { Text = hint, Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center },
+            },
+        };
+    }
+
+    private void BuildChoicePage()
+    {
+        FillChoice(_cutChoice, "剪辑", "删除选定的时间段");
+        FillChoice(_fixChoice, "修复", "去除台标、文字等画面区域");
+        _cutChoice.Click += (_, _) => StartCut();
+        _fixChoice.Click += (_, _) => StartFix();
+        _page.Content = new StackPanel
+        {
+            Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { _cutChoice, _fixChoice } },
+                _choiceStatus,
+            },
+        };
+    }
 
     private void BuildVideoPage()
     {
@@ -563,29 +590,14 @@ public sealed class EditWindow : ChromeWindow
                 return;
             if (source == null)
             {
-                _page.Content = new TextBlock { Text = "找不到本地文件或 NAS 归档", Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                _choiceStatus.Text = "找不到本地文件或 NAS 归档";
                 return;
             }
             var geometry = await Svc.InfoAsync(source, _lifetime.Token);
             _source = source;
             _geometry = geometry;
-            _overlay.Width = geometry.Width;
-            _overlay.Height = geometry.Height;
-            ApplyView();
-            _player.Pause();
-            _player.Open(source);
-
-            var session = await Task.Run(() => Svc.Sessions.Load(_job.Sha256));
-            _session = session;
-            var slots = await Task.Run(() => session.Selections.Select(LoadSlot).ToList());
-            _list.Slots.Clear();
-            foreach (var slot in slots)
-                _list.Slots.Add(slot);
-            _list.EnsureEmptySlot();
-            _loading = false;
-            _page.Content = _video;
-            UpdateUi();
-            RefreshViews();
+            _choiceStatus.Text = "";
+            _cutChoice.IsEnabled = _fixChoice.IsEnabled = true;
         }
         catch (OperationCanceledException)
         {
@@ -594,38 +606,35 @@ public sealed class EditWindow : ChromeWindow
         {
             Log.Error("Edit", $"打开 {_job.FileName} 的编辑窗口失败：{e.Message}");
             if (!_closed)
-                _page.Content = new TextBlock { Text = $"打开失败：{e.Message}", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 16) };
+                _choiceStatus.Text = $"打开失败：{e.Message}";
         }
     }
 
-    /// <summary>A saved selection as a card (runs off the UI thread: it reads the scan file; the bitmap is made by the caller's thread-safe constructor).</summary>
-    private SelectionSlot LoadSlot(SelectionDefinition d)
+    private void StartCut()
     {
-        var geometry = _geometry!;
-        var slot = new SelectionSlot
-        {
-            Color = SelectionSlot.NextColor(),
-            SourceSize = new Size(geometry.Width, geometry.Height),
-            State = d.Boxes.Count == 0 ? SlotState.Fresh : SlotState.Drawn,
-        };
-        // Sessions from before RunKey: a finished scan counts as up to date.
-        if (d.RunKey == null && d.ScanFile != null)
-            d.RunKey = d.CurrentRunKey();
-        slot.Definition = d;
-        try
-        {
-            if (d.ScanFile != null && File.Exists(d.ScanFile))
-                slot.Samples = Svc.LoadSamples(d.ScanFile);
-            var thumb = Path.Combine(Svc.Sessions.DirectoryOf(_job.Sha256), "thumbs", d.Id + ".png");
-            if (File.Exists(thumb))
-                slot.Thumbnail = LoadBitmap(thumb);
-        }
-        catch (Exception e)
-        {
-            Log.Warning("Edit", $"读取选区 {d.Name} 的缓存失败：{e.Message}");
-        }
-        SetRanges(slot);
-        return slot;
+        if (_source == null || _geometry == null)
+            return;
+        _cutPage = new CutPage(_job, _source, _geometry, _replaced, Close);
+        _page.Content = _cutPage;
+    }
+
+    /// <summary>修复: the video page with an empty selection list; the player is opened only now.</summary>
+    private void StartFix()
+    {
+        if (_source == null || _geometry is not { } geometry)
+            return;
+        _overlay.Width = geometry.Width;
+        _overlay.Height = geometry.Height;
+        ApplyView();
+        _player.Pause();
+        _player.Open(_source);
+        _session = new EditSessionFile();
+        _list.Slots.Clear();
+        _list.EnsureEmptySlot();
+        _loading = false;
+        _page.Content = _video;
+        UpdateUi();
+        RefreshViews();
     }
 
     private static Bitmap LoadBitmap(string path)
@@ -692,15 +701,8 @@ public sealed class EditWindow : ChromeWindow
     {
         if (_session == null || _loading)
             return;
+        // One-shot: kept in memory only, nothing is written to disk.
         _session.Selections = _list.Slots.Where(s => s.Definition != null && s.IsKept).Select(s => s.Definition!).ToList();
-        try
-        {
-            Svc.Sessions.Save(_job.Sha256, _session);
-        }
-        catch (Exception e)
-        {
-            Log.Warning("Edit", $"保存编辑会话失败：{e.Message}");
-        }
     }
 
     private void OnSelectionChanged(SelectionSlot? previous, SelectionSlot? current)
@@ -1294,7 +1296,22 @@ public sealed class EditWindow : ChromeWindow
         base.OnClosed(e);
         _closed = true;
         CancelAll();
+        _cutPage?.Shutdown();
         _player.Dispose();
+        // Trial files, models and scans of this one-shot edit go away (replacing has deleted them already).
+        var (svc, sha) = (Svc, _job.Sha256);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(1500);
+            try
+            {
+                svc.Sessions.Delete(sha);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning("Edit", $"删除编辑会话失败：{ex.Message}");
+            }
+        });
         // A clip is only a comparison; the preview of the whole file stays with the session.
         if (_mode == Mode.Clip && _compareFile != null)
             TryDelete(_compareFile);

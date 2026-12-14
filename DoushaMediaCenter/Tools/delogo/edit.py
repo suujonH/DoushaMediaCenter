@@ -1,4 +1,4 @@
-"""Entry point of the edit tools: info / frame / analyze / train / scan / remove. stdout carries JSON-line events only."""
+"""Entry point of the edit tools: info / frame / analyze / train / scan / remove / cut. stdout carries JSON-line events only."""
 import argparse
 import json
 import os
@@ -90,6 +90,11 @@ def cmd_remove(a):
     remove.run(a)
 
 
+def cmd_cut(a):
+    import cut
+    cut.run(a)
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -115,6 +120,7 @@ def main():
     add("remove", cmd_remove, input=dict(required=True), output=dict(required=True), plan=dict(required=True),
         engine=dict(default="ltx", choices=["ltx", "opencv"]), model=dict(), dilate=dict(type=int, default=8),
         prompt=dict(), seed=dict(type=int, default=0), start=dict(type=float), end=dict(type=float))
+    add("cut", cmd_cut, input=dict(required=True), output=dict(required=True), remove=dict(required=True))
     a = p.parse_args()
     try:
         a.fn(a)

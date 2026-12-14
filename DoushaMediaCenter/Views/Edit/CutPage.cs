@@ -1,0 +1,567 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using DoushaMediaCenter.Controls;
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Edit;
+using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Playback;
+using DoushaMediaCenter.Playback.Mpv;
+
+namespace DoushaMediaCenter.Views;
+
+/// <summary>
+/// 剪辑: mark time ranges on the original, delete them with a smart cut (EditService.CutAsync), review the result
+/// against the original and replace the file. Owns its player; the window calls <see cref="Shutdown"/> when it closes.
+/// </summary>
+public sealed class CutPage : UserControl
+{
+    private sealed record Item(double Start, double End);
+
+    private static readonly Color Mark = Color.Parse("#E5484D");
+
+    private readonly TranscodeJobRecord _job;
+    private readonly string _source;
+    private readonly MediaGeometry _geometry;
+    private readonly Action<TranscodeJobRecord> _replaced;
+    private readonly Action _close;
+    private readonly MpvPlayer _player = new();
+    private readonly CancellationTokenSource _lifetime = new();
+
+    private readonly SelectionTimeline _timeline = new();
+    private readonly ListBox _list = new();
+    private readonly TextBlock _empty = new()
+    {
+        Text = "没有删除的时间段", Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
+    };
+    private readonly TextBlock _summary = new() { Opacity = 0.7, Margin = new Thickness(2, 6, 0, 0), TextWrapping = TextWrapping.Wrap };
+    private readonly Button _prevFrame = new() { Content = "|◀", Width = 48, Height = 32, Focusable = false };
+    private readonly Button _play = new() { Content = "▶", Width = 48, Height = 32, Focusable = false, Classes = { "accent" } };
+    private readonly Button _nextFrame = new() { Content = "▶|", Width = 48, Height = 32, Focusable = false };
+    private readonly TextBlock _time = new()
+    {
+        VerticalAlignment = VerticalAlignment.Center, Text = "00:00:00.000 / 00:00:00.000", Margin = new Thickness(8, 0, 0, 0),
+        FontFamily = new FontFamily("Consolas, Cascadia Mono, monospace"),
+    };
+    private readonly StackPanel _playbar = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly Button _markIn = new() { Content = "起点", Padding = new Thickness(16, 5), Focusable = false };
+    private readonly Button _markOut = new() { Content = "终点", Padding = new Thickness(16, 5), Focusable = false };
+    private readonly Button _add = new() { Content = "删除这段", Padding = new Thickness(16, 5), Focusable = false };
+    private readonly TextBlock _markText = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7 };
+    private readonly ToggleButton _skip = new() { Content = "跳过已删除", Padding = new Thickness(16, 5), Focusable = false, IsChecked = true };
+    private readonly StackPanel _markRow = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 1, Height = 4, IsVisible = false };
+    private readonly Button _output = new() { Content = "输出", Classes = { "accent" }, Padding = new Thickness(16, 5) };
+    private readonly Button _cancel = new() { Content = "取消", Padding = new Thickness(16, 5), IsVisible = false };
+    private readonly ToggleButton _original = new() { Content = "原片", Padding = new Thickness(16, 5) };
+    private readonly ToggleButton _cutShown = new() { Content = "剪辑后", Padding = new Thickness(16, 5) };
+    private readonly Button _back = new() { Content = "继续调整", Padding = new Thickness(16, 5) };
+    private readonly Button _replace = new() { Content = "替换", Classes = { "accent" }, Padding = new Thickness(16, 5) };
+
+    private List<(double Start, double End)> _removed = [];
+    private double? _in, _out;
+    private bool _review;
+    private bool _showCut;
+    private string? _cutFile;
+    private List<(double Start, double End)> _cutRemoved = [];
+    private CancellationTokenSource? _runCts;
+    private (string Path, double At)? _pendingSeek;
+    private long _lastSkip;
+    private bool _opened;
+    private bool _closed;
+    private TopLevel? _top;
+
+    private EditService Svc => App.Current.Edit;
+    private double Duration => _geometry.Duration;
+
+    public CutPage(TranscodeJobRecord job, string source, MediaGeometry geometry, Action<TranscodeJobRecord> replaced, Action close)
+    {
+        _job = job;
+        _source = source;
+        _geometry = geometry;
+        _replaced = replaced;
+        _close = close;
+        // Editing never plays sound.
+        _player.SetMuted(true);
+        Content = Build();
+        Wire();
+        Refresh();
+    }
+
+    // ---- layout ----
+
+    private Control Build()
+    {
+        var video = new Panel
+        {
+            Background = Brushes.Black, ClipToBounds = true,
+            Children = { new VideoView { Player = _player, IsHitTestVisible = false } },
+        };
+        foreach (var b in new[] { _prevFrame, _play, _nextFrame })
+        {
+            b.HorizontalContentAlignment = HorizontalAlignment.Center;
+            b.VerticalContentAlignment = VerticalAlignment.Center;
+            _playbar.Children.Add(b);
+        }
+        _playbar.Children.Add(_time);
+        foreach (var c in new Control[] { _markIn, _markOut, _add, _markText, _skip })
+            _markRow.Children.Add(c);
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center,
+            Children = { _cancel, _output, _original, _cutShown, _back, _replace },
+        };
+        var info = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { _status, _bar } };
+        var bottom = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 4, 0, 0) };
+        Grid.SetColumn(buttons, 1);
+        bottom.Children.Add(info);
+        bottom.Children.Add(buttons);
+
+        var center = new Grid { RowDefinitions = new RowDefinitions("*,Auto,Auto,Auto,Auto"), RowSpacing = 8, Margin = new Thickness(0, 0, 12, 0) };
+        center.Children.Add(video);
+        foreach (var (control, row) in new (Control, int)[] { (_playbar, 1), (_timeline, 2), (_markRow, 3), (bottom, 4) })
+        {
+            Grid.SetRow(control, row);
+            center.Children.Add(control);
+        }
+
+        _list.ItemTemplate = new FuncDataTemplate<Item>((item, _) => item == null ? null : Row(item));
+        _list.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
+        {
+            Setters = { new Setter(PaddingProperty, new Thickness(0)) },
+        });
+        var header = new TextBlock { Text = "删除的时间段", FontWeight = FontWeight.SemiBold, Margin = new Thickness(2, 0, 0, 6) };
+        DockPanel.SetDock(header, Avalonia.Controls.Dock.Top);
+        DockPanel.SetDock(_summary, Avalonia.Controls.Dock.Bottom);
+        var right = new DockPanel { Children = { header, _summary, new Panel { Children = { _list, _empty } } } };
+        Grid.SetColumn(right, 1);
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,260"), Margin = new Thickness(12, 8, 0, 0) };
+        grid.Children.Add(center);
+        grid.Children.Add(right);
+        return grid;
+    }
+
+    private Control Row(Item item)
+    {
+        var title = new TextBlock { Text = $"{Short(item.Start)} – {Short(item.End)}" };
+        var detail = new TextBlock { Text = Short(item.End - item.Start), FontSize = 11, Opacity = 0.7 };
+        var close = new Button
+        {
+            Content = "✕", FontSize = 11, Padding = new Thickness(4, 0), MinHeight = 0, MinWidth = 0,
+            Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center,
+        };
+        close.Click += (_, _) => RemoveRange(item);
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"), Background = Brushes.Transparent, Margin = new Thickness(10, 6),
+            Children = { new StackPanel { Children = { title, detail } }, close },
+        };
+        Grid.SetColumn(close, 1);
+        grid.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(grid).Properties.IsLeftButtonPressed || _review)
+                return;
+            _list.SelectedItem = item;
+            _player.Pause();
+            SeekTo(item.Start);
+        };
+        return grid;
+    }
+
+    // ---- wiring ----
+
+    private void Wire()
+    {
+        _player.StateChanged += state => Dispatcher.UIThread.Post(() => Apply(state));
+        _play.Click += (_, _) =>
+        {
+            if (_player.State.IsLoaded)
+                _player.TogglePause();
+        };
+        _prevFrame.Click += (_, _) =>
+        {
+            if (_player.State.IsLoaded)
+                _player.SeekFrame(forward: false);
+        };
+        _nextFrame.Click += (_, _) =>
+        {
+            if (_player.State.IsLoaded)
+                _player.SeekFrame(forward: true);
+        };
+        _timeline.SeekRequested += t => SeekTo(t);
+        _markIn.Click += (_, _) => MarkIn();
+        _markOut.Click += (_, _) => MarkOut();
+        _add.Click += (_, _) => AddRange();
+        _output.Click += (_, _) => _ = OutputAsync();
+        _cancel.Click += (_, _) => _runCts?.Cancel();
+        _original.Click += (_, _) => SwitchTo(cut: false);
+        _cutShown.Click += (_, _) => SwitchTo(cut: true);
+        _back.Click += (_, _) => BackToMarking();
+        _replace.Click += (_, _) => _ = ReplaceAsync();
+
+        AttachedToVisualTree += (_, e) =>
+        {
+            _top = TopLevel.GetTopLevel(this);
+            _top?.AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
+            if (_opened || _closed)
+                return;
+            _opened = true;
+            _player.Pause();
+            _player.Open(_source);
+        };
+        DetachedFromVisualTree += (_, _) => _top?.RemoveHandler(KeyDownEvent, OnKeyDown);
+    }
+
+    private void OnKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_closed || e.KeyModifiers != KeyModifiers.None || _top?.FocusManager?.GetFocusedElement() is TextBox)
+            return;
+        switch (e.Key)
+        {
+            case Key.I when !_review && _runCts == null:
+                MarkIn();
+                break;
+            case Key.O when !_review && _runCts == null:
+                MarkOut();
+                break;
+            case Key.Space:
+                if (_player.State.IsLoaded)
+                    _player.TogglePause();
+                break;
+            default:
+                return;
+        }
+        e.Handled = true;
+    }
+
+    /// <summary>Stops the player and the running work; called when the window closes.</summary>
+    public void Shutdown()
+    {
+        if (_closed)
+            return;
+        _closed = true;
+        _lifetime.Cancel();
+        _runCts?.Cancel();
+        _top?.RemoveHandler(KeyDownEvent, OnKeyDown);
+        _player.Dispose();
+    }
+
+    // ---- playback ----
+
+    private static string Format(double seconds)
+    {
+        var t = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}.{t.Milliseconds:000}";
+    }
+
+    private static string Short(double seconds)
+    {
+        var t = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}.{t.Milliseconds / 100}"
+            : $"{t.Minutes}:{t.Seconds:00}.{t.Milliseconds / 100}";
+    }
+
+    /// <summary>Position in the original, whichever file plays.</summary>
+    private double OriginalPosition()
+    {
+        var p = _player.State.Position.TotalSeconds;
+        return _review && _showCut ? CutRanges.FromCut(_cutRemoved, p) : p;
+    }
+
+    /// <summary>Seeks in the timeline of the file that plays now.</summary>
+    private void SeekTo(double seconds)
+    {
+        var length = _player.State.Duration.TotalSeconds;
+        var max = length > 0 ? length : _showCut ? CutRanges.KeptDuration(_cutRemoved, Duration) : Duration;
+        _player.Seek(TimeSpan.FromSeconds(Math.Clamp(seconds, 0, Math.Max(0, max))));
+    }
+
+    private void Apply(PlaybackState state)
+    {
+        if (_closed)
+            return;
+        if (_pendingSeek is { } p && state.IsLoaded && SamePath(state.Path, p.Path))
+        {
+            _pendingSeek = null;
+            _player.Seek(TimeSpan.FromSeconds(p.At));
+        }
+        _play.Content = state.IsLoaded && !state.IsPaused ? "⏸" : "▶";
+        var position = state.Position.TotalSeconds;
+        _time.Text = $"{Format(position)} / {Format(state.Duration.TotalSeconds)}";
+        _timeline.Position = position;
+        // Playing into a removed range jumps to its end (not more than a few times a second while mpv catches up).
+        if (_skip.IsChecked == true && !_review && state.IsLoaded && !state.IsPaused
+            && CutRanges.SkipTarget(_removed, position) is { } target
+            && Environment.TickCount64 - _lastSkip > 300)
+        {
+            _lastSkip = Environment.TickCount64;
+            _player.Seek(TimeSpan.FromSeconds(Math.Min(target, Duration)));
+        }
+    }
+
+    private static bool SamePath(string? a, string? b) =>
+        a != null && b != null && string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Opens a file paused, and goes to <paramref name="at"/> once it has loaded.</summary>
+    private void OpenAt(string path, double at)
+    {
+        _player.Pause();
+        if (_player.State.IsLoaded && SamePath(_player.State.Path, path))
+        {
+            _player.Seek(TimeSpan.FromSeconds(at));
+            return;
+        }
+        _pendingSeek = (path, at);
+        _player.Open(path);
+    }
+
+    // ---- marking ----
+
+    private void MarkIn()
+    {
+        if (_review || _runCts != null || !_player.State.IsLoaded)
+            return;
+        _in = _player.State.Position.TotalSeconds;
+        Refresh();
+    }
+
+    private void MarkOut()
+    {
+        if (_review || _runCts != null || !_player.State.IsLoaded)
+            return;
+        _out = _player.State.Position.TotalSeconds;
+        Refresh();
+    }
+
+    private void AddRange()
+    {
+        if (_review || _runCts != null || _in is not { } a || _out is not { } b || a >= b)
+            return;
+        _removed = CutRanges.Normalize(_removed.Append((a, b)), Duration).ToList();
+        _in = _out = null;
+        Refresh();
+    }
+
+    private void RemoveRange(Item item)
+    {
+        if (_review || _runCts != null)
+            return;
+        _removed.RemoveAll(r => r.Start == item.Start && r.End == item.End);
+        Refresh();
+    }
+
+    // ---- output, review, replacing ----
+
+    private Progress<EngineProgress> RunProgress() => new(p =>
+    {
+        _bar.IsIndeterminate = p.Done == null;
+        _bar.Value = p.Done ?? 0;
+        _status.Text = p.Done is { } done ? $"{p.Text}  {done:P0}" : p.Text;
+    });
+
+    private void BeginRun()
+    {
+        _runCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _bar.IsVisible = true;
+        _bar.IsIndeterminate = true;
+        Refresh();
+    }
+
+    private void EndRun()
+    {
+        _runCts?.Dispose();
+        _runCts = null;
+        _bar.IsVisible = false;
+        if (!_closed)
+            Refresh();
+    }
+
+    private async Task OutputAsync()
+    {
+        if (_review || _runCts != null || _removed.Count == 0)
+            return;
+        var removed = _removed.ToList();
+        var at = OriginalPosition();
+        _player.Pause();
+        BeginRun();
+        _status.Text = "";
+        try
+        {
+            var file = await Svc.CutAsync(_job.Sha256, _source, removed, RunProgress(), _runCts!.Token);
+            if (_closed)
+                return;
+            _cutFile = file;
+            _cutRemoved = removed;
+            _review = true;
+            _showCut = true;
+            _status.Text = "已生成";
+            OpenAt(file, Math.Max(0, CutRanges.ToCut(removed, at)));
+        }
+        catch (OperationCanceledException)
+        {
+            if (!_closed)
+                _status.Text = "已取消";
+        }
+        catch (Exception e)
+        {
+            Log.Error("Edit", $"剪辑 {_job.FileName} 失败：{e.Message}");
+            if (!_closed)
+                _status.Text = $"失败：{e.Message}";
+        }
+        finally
+        {
+            EndRun();
+        }
+    }
+
+    private void SwitchTo(bool cut)
+    {
+        if (!_review || _runCts != null || _cutFile == null)
+            return;
+        if (cut != _showCut)
+        {
+            var original = OriginalPosition();
+            _showCut = cut;
+            OpenAt(cut ? _cutFile : _source, cut ? CutRanges.ToCut(_cutRemoved, original) : original);
+        }
+        Refresh();
+    }
+
+    /// <summary>Back to marking on the original, at the moment being looked at; the cut file is deleted.</summary>
+    private void BackToMarking()
+    {
+        if (!_review || _runCts != null)
+            return;
+        var original = OriginalPosition();
+        var file = _cutFile;
+        _review = false;
+        _showCut = false;
+        _cutFile = null;
+        _status.Text = "";
+        OpenAt(_source, original);
+        if (file != null)
+            DeleteLater(file);
+        Refresh();
+    }
+
+    private async Task ReplaceAsync()
+    {
+        if (!_review || _cutFile == null || _runCts != null)
+            return;
+        var transcode = App.Current.Transcode;
+        if (transcode.ReplaceBlockedReason(_job.Sha256) is { } blocked)
+        {
+            _status.Text = $"{blocked}。剪辑文件已保留，可稍后再替换";
+            return;
+        }
+        var file = _cutFile;
+        var sha = _job.Sha256;
+        var at = OriginalPosition();
+        // The player holds the files open; the replacement has to be able to delete the old one.
+        _player.Stop();
+        BeginRun();
+        var progress = new Progress<(double Done, string Text)>(p =>
+        {
+            _bar.IsIndeterminate = false;
+            _bar.Value = p.Done;
+            _status.Text = $"{p.Text}  {p.Done:P0}";
+        });
+        try
+        {
+            var token = _runCts!.Token;
+            await Task.Run(() => transcode.ReplaceWithFileAsync(sha, file, remeasure: true, token, progress));
+            Svc.Sessions.Delete(sha);
+            if (transcode.Store.Get(_job.Id) is { } updated)
+                _replaced(updated);
+            _close();
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            if (!_closed)
+                _status.Text = "已取消";
+        }
+        catch (Exception e)
+        {
+            Log.Error("Edit", $"替换 {_job.FileName} 失败：{e.Message}");
+            if (!_closed)
+                _status.Text = $"替换失败：{e.Message}";
+        }
+        EndRun();
+        if (!_closed)
+            OpenAt(_showCut ? file : _source, _showCut ? CutRanges.ToCut(_cutRemoved, at) : at);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception e)
+        {
+            Log.Warning("Edit", $"删除 {path} 失败：{e.Message}");
+        }
+    }
+
+    /// <summary>The player may still hold the file for a moment after it was switched away.</summary>
+    private static void DeleteLater(string path) => _ = Task.Run(async () =>
+    {
+        await Task.Delay(1500);
+        TryDelete(path);
+    });
+
+    // ---- view state ----
+
+    private void Refresh()
+    {
+        var running = _runCts != null;
+        var marking = !_review;
+        var removedLength = _removed.Sum(r => r.End - r.Start);
+
+        _list.ItemsSource = _removed.Select(r => new Item(r.Start, r.End)).ToList();
+        _empty.IsVisible = _removed.Count == 0;
+        _summary.Text = _removed.Count == 0 ? "" : $"删除 {Short(removedLength)}，剩余 {Short(Math.Max(0, Duration - removedLength))}";
+
+        // The timeline shows the original with the removed ranges (and the pending in/out faintly), or the cut file alone.
+        if (_review && _showCut)
+            _timeline.Set([new TimelineTrack("cut", Mark, [], false)], CutRanges.KeptDuration(_cutRemoved, Duration));
+        else
+        {
+            (double Start, double End)[] pending = _in is { } a && _out is { } b && a < b ? [(a, b)] : [];
+            _timeline.Set([new TimelineTrack("cut", Mark, (_review ? _cutRemoved : _removed), true, pending)], Duration);
+        }
+
+        _markText.Text = (_in, _out) switch
+        {
+            ({ } a, { } b) => $"{Short(a)} – {Short(b)}",
+            ({ } a, null) => $"起点 {Short(a)}",
+            (null, { } b) => $"终点 {Short(b)}",
+            _ => "",
+        };
+        _markRow.IsVisible = marking;
+        _markIn.IsEnabled = _markOut.IsEnabled = _skip.IsEnabled = !running;
+        _add.IsEnabled = !running && _in is { } i && _out is { } o && i < o;
+        _list.IsEnabled = !running && marking;
+        _timeline.IsEnabled = !running;
+        _playbar.IsEnabled = !running;
+        _output.IsVisible = marking;
+        _output.IsEnabled = !running && _removed.Count > 0;
+        _cancel.IsVisible = running;
+        _original.IsVisible = _cutShown.IsVisible = _back.IsVisible = _replace.IsVisible = _review;
+        _original.IsEnabled = _cutShown.IsEnabled = _back.IsEnabled = _replace.IsEnabled = !running;
+        _original.IsChecked = !_showCut;
+        _cutShown.IsChecked = _showCut;
+    }
+}
