@@ -95,6 +95,11 @@ def cmd_cut(a):
     cut.run(a)
 
 
+def cmd_cutgrid(a):
+    import cut
+    cut.grid(a)
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -121,6 +126,7 @@ def main():
         engine=dict(default="ltx", choices=["ltx", "opencv"]), model=dict(), dilate=dict(type=int, default=8),
         prompt=dict(), seed=dict(type=int, default=0), start=dict(type=float), end=dict(type=float))
     add("cut", cmd_cut, input=dict(required=True), output=dict(required=True), remove=dict(required=True))
+    add("cutgrid", cmd_cutgrid, input=dict(required=True), out=dict(required=True))
     a = p.parse_args()
     try:
         a.fn(a)

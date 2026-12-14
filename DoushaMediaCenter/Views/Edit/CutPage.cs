@@ -80,6 +80,10 @@ public sealed class CutPage : UserControl
     private bool _closed;
     private TopLevel? _top;
 
+    // Allowed cut points (audio and video cut at the same moment); null = any frame. Marks wait until it is known.
+    private IReadOnlyList<double>? _grid;
+    private bool _gridReady;
+
     private EditService Svc => App.Current.Edit;
     private double Duration => _geometry.Duration;
 
@@ -219,6 +223,7 @@ public sealed class CutPage : UserControl
             _opened = true;
             _player.Pause();
             _player.Open(_source);
+            _ = LoadGridAsync();
         };
         DetachedFromVisualTree += (_, _) => _top?.RemoveHandler(KeyDownEvent, OnKeyDown);
     }
@@ -328,19 +333,57 @@ public sealed class CutPage : UserControl
 
     // ---- marking ----
 
+    private async Task LoadGridAsync()
+    {
+        _status.Text = "正在分析音频";
+        try
+        {
+            _grid = await Svc.CutGridAsync(_job.Sha256, _source, _lifetime.Token);
+            _status.Text = "";
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception e)
+        {
+            // Any frame then; audio may be cut up to one packet off.
+            Log.Warning("Edit", $"分析 {_job.FileName} 的剪切点失败：{e.Message}");
+            _grid = null;
+            _status.Text = "";
+        }
+        if (_closed)
+            return;
+        _gridReady = true;
+        var tip = $"吸附到音画同时可切的位置（约每 {CutRanges.Spacing(_grid, _geometry.Fps):0.##} 秒）";
+        ToolTip.SetTip(_markIn, tip);
+        ToolTip.SetTip(_markOut, tip);
+        Refresh();
+    }
+
+    /// <summary>The playhead moved to the nearest allowed cut point, so the marked frame is the one shown.</summary>
+    private double? SnapHere()
+    {
+        if (_review || _runCts != null || !_gridReady || !_player.State.IsLoaded)
+            return null;
+        var t = CutRanges.Snap(_grid, _player.State.Position.TotalSeconds, _geometry.Fps);
+        SeekTo(t);
+        return t;
+    }
+
     private void MarkIn()
     {
-        if (_review || _runCts != null || !_player.State.IsLoaded)
+        if (SnapHere() is not { } t)
             return;
-        _in = _player.State.Position.TotalSeconds;
+        _in = t;
         Refresh();
     }
 
     private void MarkOut()
     {
-        if (_review || _runCts != null || !_player.State.IsLoaded)
+        if (SnapHere() is not { } t)
             return;
-        _out = _player.State.Position.TotalSeconds;
+        _out = t;
         Refresh();
     }
 
@@ -551,7 +594,8 @@ public sealed class CutPage : UserControl
             _ => "",
         };
         _markRow.IsVisible = marking;
-        _markIn.IsEnabled = _markOut.IsEnabled = _skip.IsEnabled = !running;
+        _markIn.IsEnabled = _markOut.IsEnabled = !running && _gridReady;
+        _skip.IsEnabled = !running;
         _add.IsEnabled = !running && _in is { } i && _out is { } o && i < o;
         _list.IsEnabled = !running && marking;
         _timeline.IsEnabled = !running;

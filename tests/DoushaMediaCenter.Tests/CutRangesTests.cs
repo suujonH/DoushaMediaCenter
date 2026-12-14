@@ -58,4 +58,17 @@ public sealed class CutRangesTests
         Assert.Null(CutRanges.SkipTarget(removed, 5));
         Assert.Equal(60.0, CutRanges.SkipTarget(removed, 55));
     }
+
+    [Fact]
+    public void Snap_picks_the_nearest_allowed_point_or_frame()
+    {
+        double[] points = [0, 0.5333, 0.7667, 1.3];
+        Assert.Equal(0.5333, CutRanges.Snap(points, 0.6, 30));
+        Assert.Equal(0.7667, CutRanges.Snap(points, 0.7, 30));
+        Assert.Equal(0, CutRanges.Snap(points, -1, 30));
+        Assert.Equal(1.3, CutRanges.Snap(points, 9, 30));
+        Assert.Equal(1.0, CutRanges.Snap(null, 1.01, 30), 6);
+        Assert.Equal(0.5333, CutRanges.Spacing(points, 30), 4);
+        Assert.Equal(1 / 30.0, CutRanges.Spacing(null, 30), 6);
+    }
 }

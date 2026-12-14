@@ -3,6 +3,32 @@ namespace DoushaMediaCenter.Edit;
 /// <summary>Time-range arithmetic of 剪辑: the removed ranges and what is left of the file.</summary>
 public static class CutRanges
 {
+    /// <summary>The allowed cut point nearest to t: one of the sorted points, or the nearest frame when points is null.</summary>
+    public static double Snap(IReadOnlyList<double>? points, double t, double fps)
+    {
+        if (points == null || points.Count == 0)
+            return fps > 0 ? Math.Round(t * fps) / fps : t;
+        int lo = 0, hi = points.Count - 1;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) / 2;
+            if (points[mid] < t)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo > 0 && t - points[lo - 1] <= points[lo] - t ? points[lo - 1] : points[lo];
+    }
+
+    /// <summary>Typical distance between allowed cut points (median), or one frame when any frame is allowed.</summary>
+    public static double Spacing(IReadOnlyList<double>? points, double fps)
+    {
+        if (points == null || points.Count < 2)
+            return fps > 0 ? 1 / fps : 0;
+        var gaps = points.Zip(points.Skip(1), (a, b) => b - a).Order().ToList();
+        return gaps[gaps.Count / 2];
+    }
+
     /// <summary>Sorted, clamped to [0, duration], overlapping or touching ranges merged, empty ones dropped.</summary>
     public static IReadOnlyList<(double Start, double End)> Normalize(IEnumerable<(double Start, double End)> ranges, double duration)
     {

@@ -207,6 +207,24 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
         return output;
     }
 
+    /// <summary>
+    /// Times (seconds) where a cut lands on a video frame and an audio packet boundary at once, so both are cut at the
+    /// same moment; null = any frame (no audio). Cached per file.
+    /// </summary>
+    public async Task<IReadOnlyList<double>?> CutGridAsync(string sha256, string source, CancellationToken ct)
+    {
+        var dir = Sessions.DirectoryOf(sha256);
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "cutgrid.json");
+        if (!File.Exists(file))
+            await RunAsync(["cutgrid", "--input", source, "--out", file], _ => { }, ct);
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(file, ct));
+        var root = doc.RootElement;
+        if (root.TryGetProperty("every_frame", out var every) && every.ValueKind == JsonValueKind.True)
+            return null;
+        return root.GetProperty("points").EnumerateArray().Select(p => p.GetDouble()).ToList();
+    }
+
     private Task<JsonElement> RunAsync(IReadOnlyList<string> args, Action<JsonElement> onEvent, CancellationToken ct) =>
         EditEngine.RunAsync(Edit.Python, EditEngine.Script, args, onEvent, ct);
 
