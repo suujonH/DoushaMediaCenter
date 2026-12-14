@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using DoushaMediaCenter.Logging;
 
@@ -22,7 +23,14 @@ public sealed class EditSessionStore(Func<string> workingDirectory)
         {
             var path = Path.Combine(DirectoryOf(sha256), "session.json");
             if (File.Exists(path))
-                return JsonSerializer.Deserialize<EditSessionFile>(File.ReadAllText(path), Json) ?? new EditSessionFile();
+            {
+                var node = JsonNode.Parse(File.ReadAllText(path));
+                // Mosaic selections are no longer supported: dropped from old sessions.
+                if (node?["selections"] is JsonArray selections)
+                    foreach (var s in selections.Where(s => string.Equals((string?)s?["mode"], "mosaic", StringComparison.OrdinalIgnoreCase)).ToList())
+                        selections.Remove(s);
+                return node.Deserialize<EditSessionFile>(Json) ?? new EditSessionFile();
+            }
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {

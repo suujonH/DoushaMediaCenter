@@ -1,4 +1,4 @@
-"""Instance-segmentation detectors used for scanning: RF-DETR mosaic model (ONNX) and per-selection fine-tuned weights (torch)."""
+"""Instance-segmentation detectors used for scanning: per-selection fine-tuned weights (torch, or an ONNX export)."""
 from typing import TypedDict
 
 import cv2
@@ -143,10 +143,6 @@ class TorchSegDetector:
                 poly = _polygon(masks[q][y0:y1, x0:x1], x0, y0)
             found.append(Detection(x=x0, y=y0, w=x1 - x0, h=y1 - y0, score=float(conf[q]), poly=poly))
         return found
-
-
-def load_mosaic(path, providers) -> OnnxSegDetector:
-    return OnnxSegDetector(path, providers, class_ids=[1])   # class 0 is Background
 
 
 def load_finetuned(path, providers):

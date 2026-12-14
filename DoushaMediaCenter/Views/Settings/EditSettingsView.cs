@@ -28,7 +28,6 @@ public sealed class EditSettingsView : UserControl
         var advanced = form.Advanced();
         advanced.Text("Python", () => edit.Python, v => edit.Python = string.IsNullOrWhiteSpace(v) ? "python" : v.Trim());
         advanced.Folder("LTX 模型目录", () => edit.LtxModel, v => edit.LtxModel = v ?? "");
-        advanced.Text("马赛克模型", () => edit.MosaicModel, v => edit.MosaicModel = v ?? "");
         advanced.Text("基础检测模型", () => edit.BaseModel, v => edit.BaseModel = v ?? "");
         advanced.Number("训练轮数", () => edit.TrainEpochs, v => edit.TrainEpochs = (int)v, 1, 100);
         advanced.Number("遮罩扩展 (像素)", () => edit.MaskDilate, v => edit.MaskDilate = (int)v, 0, 64);

@@ -61,7 +61,7 @@ public sealed class BoxList : UserControl
         var d = _slot?.Definition;
         var boxes = d?.Boxes.ToList() ?? [];
         _list.ItemsSource = boxes;
-        _empty.Text = d == null ? "" : d.Mode == SelectionMode.Mosaic ? "马赛克作用于整个画面" : "在画面上拖动添加区域";
+        _empty.Text = d == null ? "" : "在画面上拖动添加区域";
         _empty.IsVisible = boxes.Count == 0;
     }
 

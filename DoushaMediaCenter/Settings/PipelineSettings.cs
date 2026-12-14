@@ -161,8 +161,6 @@ public sealed class EditSettings
     /// <summary>First LTX seed; the retries against invented lettering use the next ones.</summary>
     public int LtxSeed { get; set; }
 
-    public string MosaicModel { get; set; } = "E:/models/rfdetr/rfdetr-v6.onnx";
-
     public string BaseModel { get; set; } = "E:/models/rfdetr/rf-detr-seg-medium.pt";
 
     public double ScanInterval { get; set; } = 0.5;

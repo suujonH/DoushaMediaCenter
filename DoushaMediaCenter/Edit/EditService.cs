@@ -85,7 +85,6 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
         string? model = selection.Mode switch
         {
             SelectionMode.Detector => selection.Weights ?? throw new InvalidOperationException("还没有检测模型"),
-            SelectionMode.Mosaic => edit.MosaicModel,
             _ => null,
         };
         var boxes = selection.Mode == SelectionMode.Area ? selection.Boxes : [];

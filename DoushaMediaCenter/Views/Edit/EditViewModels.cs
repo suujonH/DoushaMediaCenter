@@ -96,8 +96,8 @@ public sealed class SelectionSlot : INotifyPropertyChanged
         }
     }
 
-    /// <summary>Kept when the selection is deselected: it has a box, was renamed, or is a mosaic one.</summary>
-    public bool IsKept => Definition is { } d && (d.Boxes.Count > 0 || d.Renamed || d.Mode == SelectionMode.Mosaic);
+    /// <summary>Kept when the selection is deselected: it has a box or was renamed.</summary>
+    public bool IsKept => Definition is { } d && (d.Boxes.Count > 0 || d.Renamed);
 
     /// <summary>Raises the derived properties; call after changing the definition in place (boxes included).</summary>
     public void Refresh()

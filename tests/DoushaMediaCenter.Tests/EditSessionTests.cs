@@ -23,7 +23,7 @@ public sealed class EditSessionTests
                     Boxes = [new BoxAt(12.5, 1, 2, 30, 40), new BoxAt(20, 5, 6, 7, 8)], Interval = 0.5, Threshold = 0.6, Weights = "w.onnx", ScanFile = "x.jsonl",
                     Excluded = [[1, 2], [5.5, 6.5]],
                 },
-                new SelectionDefinition { Id = "s2", Name = "马赛克", Mode = SelectionMode.Mosaic },
+                new SelectionDefinition { Id = "s2", Name = "目标", Mode = SelectionMode.Detector },
             ],
         };
         store.Save(Sha, session);
@@ -38,7 +38,7 @@ public sealed class EditSessionTests
         Assert.Equal([new BoxAt(12.5, 1, 2, 30, 40), new BoxAt(20, 5, 6, 7, 8)], a.Boxes);
         Assert.Equal((0.5, 0.6, "w.onnx", "x.jsonl"), (a.Interval, a.Threshold, a.Weights, a.ScanFile));
         Assert.Equal([[1.0, 2.0], [5.5, 6.5]], a.Excluded);
-        Assert.Equal(SelectionMode.Mosaic, loaded.Selections[1].Mode);
+        Assert.Equal(SelectionMode.Detector, loaded.Selections[1].Mode);
         Assert.Empty(loaded.Selections[1].Boxes);
         Assert.DoesNotContain("\"box\"", File.ReadAllText(Path.Combine(store.DirectoryOf(Sha), "session.json")));
     }
@@ -52,6 +52,17 @@ public sealed class EditSessionTests
         File.WriteAllText(Path.Combine(store.DirectoryOf(Sha), "session.json"),
             """{"version":1,"selections":[{"id":"s1","mode":"Area","box":{"at":3.5,"x":1,"y":2,"w":30,"h":40}}]}""");
         Assert.Equal([new BoxAt(3.5, 1, 2, 30, 40)], store.Load(Sha).Selections[0].Boxes);
+    }
+
+    [Fact]
+    public void Mosaic_selections_of_old_sessions_are_dropped()
+    {
+        using var db = new TestDatabase();
+        var store = new EditSessionStore(() => db.Directory);
+        Directory.CreateDirectory(store.DirectoryOf(Sha));
+        File.WriteAllText(Path.Combine(store.DirectoryOf(Sha), "session.json"),
+            """{"selections":[{"id":"m","mode":"Mosaic"},{"id":"s1","mode":"Area"}]}""");
+        Assert.Equal(["s1"], store.Load(Sha).Selections.Select(s => s.Id));
     }
 
     [Fact]

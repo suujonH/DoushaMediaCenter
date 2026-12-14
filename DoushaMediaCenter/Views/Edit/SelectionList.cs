@@ -26,7 +26,7 @@ public sealed class SelectionList : UserControl
     private const double ThumbHeight = 63;
 
     private static readonly (SelectionMode Mode, string Text)[] Modes =
-        [(SelectionMode.Detector, "目标"), (SelectionMode.Area, "区域"), (SelectionMode.Mosaic, "马赛克")];
+        [(SelectionMode.Detector, "目标"), (SelectionMode.Area, "区域")];
 
     private readonly ListBox _list;
 
@@ -246,8 +246,8 @@ public sealed class SelectionList : UserControl
                     panel.Children.Add(new Image { Source = slot.Thumbnail, Stretch = Stretch.Uniform });
                 return panel;
             }
-            // The region in source pixels: the drawn box, or the whole frame for a mosaic.
-            var region = d.Mode != SelectionMode.Mosaic && d.Boxes.FirstOrDefault() is { } b ? new Rect(b.X, b.Y, b.W, b.H).Intersect(new Rect(size)) : new Rect(size);
+            // The region in source pixels: the first drawn box.
+            var region = d.Boxes.FirstOrDefault() is { } b ? new Rect(b.X, b.Y, b.W, b.H).Intersect(new Rect(size)) : new Rect(size);
             if (region.Width < 1 || region.Height < 1)
                 region = new Rect(size);
             if (slot.Thumbnail is { } bitmap)

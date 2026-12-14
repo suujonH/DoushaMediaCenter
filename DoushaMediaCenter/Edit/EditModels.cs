@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace DoushaMediaCenter.Edit;
 
-public enum SelectionMode { Detector, Area, Mosaic }
+public enum SelectionMode { Detector, Area }
 
 public sealed record BoxAt(double At, int X, int Y, int W, int H);
 
@@ -46,9 +46,9 @@ public sealed class SelectionDefinition
     /// <summary>What the last finished 训练 / 扫描 ran on (see <see cref="CurrentRunKey"/>); differs = needs a new run.</summary>
     public string? RunKey { get; set; }
 
-    /// <summary>Everything a run depends on: the type, the interval and the boxes (none for a mosaic).</summary>
+    /// <summary>Everything a run depends on: the type, the interval and the boxes.</summary>
     public string CurrentRunKey() => FormattableString.Invariant(
-        $"{Mode}|{Interval}|{(Mode == SelectionMode.Mosaic ? "" : string.Join(";", Boxes.Select(b => $"{b.At},{b.X},{b.Y},{b.W},{b.H}")))}");
+        $"{Mode}|{Interval}|{string.Join(";", Boxes.Select(b => $"{b.At},{b.X},{b.Y},{b.W},{b.H}"))}");
     /// <summary>[start, end] spans the user deleted (sessions from before <see cref="Accepted"/>).</summary>
     public List<double[]> Excluded { get; set; } = [];
     /// <summary>[start, end] spans the user added from the matches; a detected range overlapping one is used.

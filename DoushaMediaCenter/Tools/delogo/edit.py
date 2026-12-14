@@ -78,9 +78,9 @@ def cmd_scan(a):
         n = scan.scan_area(a.input, info, [(int(b["x"]), int(b["y"]), int(b["w"]), int(b["h"])) for b in parse_boxes(a.boxes)],
                            a.interval, a.floor, a.out)
     else:
-        import detectors   # the mosaic session must never share a process with torch: torch is only imported for fine-tuned weights
+        import detectors
         progress("load", None, "加载检测模型")
-        det = (detectors.load_mosaic if a.mode == "mosaic" else detectors.load_finetuned)(a.model, providers)
+        det = detectors.load_finetuned(a.model, providers)
         n = scan.scan(a.input, info, lambda frames: det.detect(frames, a.floor), a.interval, a.floor, a.out)
     say("result", samples=n)
 
@@ -109,7 +109,7 @@ def main():
     add("train", cmd_train, input=dict(required=True), boxes=dict(required=True),
         base=dict(required=True), out=dict(required=True), epochs=dict(type=int, default=10),
         interval=dict(default=0.5, **f), providers=dict(default="cuda,cpu"))
-    add("scan", cmd_scan, input=dict(required=True), mode=dict(required=True, choices=["detector", "mosaic", "area"]),
+    add("scan", cmd_scan, input=dict(required=True), mode=dict(required=True, choices=["detector", "area"]),
         model=dict(), boxes=dict(), interval=dict(required=True, **f), floor=dict(default=0.05, **f),
         out=dict(required=True), providers=dict(default="cuda,cpu"))
     add("remove", cmd_remove, input=dict(required=True), output=dict(required=True), plan=dict(required=True),

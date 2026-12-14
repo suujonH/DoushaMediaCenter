@@ -17,7 +17,7 @@ using SelectionMode = DoushaMediaCenter.Edit.SelectionMode;
 namespace DoushaMediaCenter.Views;
 
 /// <summary>
-/// Editing of one video (from the transcode list's menu). 视频: selections (target / area / mosaic) are detected over the
+/// Editing of one video (from the transcode list's menu). 视频: selections (target / area) are detected over the
 /// whole file, fine-tuned and scanned; 试看 shows a short processed clip against the original, 预览去除 writes the whole
 /// file to a temporary place and the result can then replace the file (new hash). 音频: nothing yet.
 /// </summary>
@@ -606,7 +606,7 @@ public sealed class EditWindow : ChromeWindow
         {
             Color = SelectionSlot.NextColor(),
             SourceSize = new Size(geometry.Width, geometry.Height),
-            State = d.Boxes.Count == 0 && d.Mode != SelectionMode.Mosaic ? SlotState.Fresh : SlotState.Drawn,
+            State = d.Boxes.Count == 0 ? SlotState.Fresh : SlotState.Drawn,
         };
         // Sessions from before RunKey: a finished scan counts as up to date.
         if (d.RunKey == null && d.ScanFile != null)
@@ -783,15 +783,7 @@ public sealed class EditWindow : ChromeWindow
         d.RunKey = null;   // the results are cleared, so even switching back needs a run (cached by the engine, so quick)
         slot.Samples = [];
         ClearRanges(slot);
-        if (mode == SelectionMode.Mosaic)
-        {
-            if (!d.Renamed)
-                d.Name = "马赛克";
-            slot.State = SlotState.Drawn;
-            if (slot.Thumbnail == null)
-                _ = LoadThumbnailAsync(slot, Position);
-        }
-        else if (d.Boxes.Count > 0)
+        if (d.Boxes.Count > 0)
         {
             slot.State = SlotState.Drawn;
             _ = LoadThumbnailAsync(slot, d.Boxes[0].At);
@@ -811,7 +803,7 @@ public sealed class EditWindow : ChromeWindow
 
     private async Task OnBoxDrawnAsync(Rect rect)
     {
-        if (_mode != Mode.Edit || _list.Selected is not { Definition: { } d } slot || d.Mode == SelectionMode.Mosaic)
+        if (_mode != Mode.Edit || _list.Selected is not { Definition: { } d } slot)
             return;
         var at = Position;
         var first = d.Boxes.Count == 0;
@@ -864,7 +856,7 @@ public sealed class EditWindow : ChromeWindow
         if (index < 0)
             return;
         d.Boxes.RemoveAt(index);
-        if (d.Boxes.Count == 0 && d.Mode != SelectionMode.Mosaic)
+        if (d.Boxes.Count == 0)
         {
             // Nothing left to train or scan from.
             CancelRun(slot);
@@ -880,7 +872,7 @@ public sealed class EditWindow : ChromeWindow
             slot.BusyText = null;
             slot.State = SlotState.Fresh;
         }
-        else if (index == 0 && d.Mode != SelectionMode.Mosaic)
+        else if (index == 0)
             _ = LoadThumbnailAsync(slot, d.Boxes[0].At);
         slot.Refresh();
         Save();
@@ -905,7 +897,7 @@ public sealed class EditWindow : ChromeWindow
     /// <summary>Drawn, has what it needs, and its last run was on different input (or never ran).</summary>
     private static bool NeedsRun(SelectionSlot slot) =>
         slot is { State: SlotState.Drawn, Definition: { } d }
-        && (d.Mode == SelectionMode.Mosaic || d.Boxes.Count > 0)
+        && d.Boxes.Count > 0
         && d.RunKey != d.CurrentRunKey();
 
     private void UpdateRun()
@@ -979,7 +971,7 @@ public sealed class EditWindow : ChromeWindow
         var live = true;
         try
         {
-            if (d.Mode != SelectionMode.Mosaic && d.Boxes.Count == 0)
+            if (d.Boxes.Count == 0)
                 return;
             if (d.Mode == SelectionMode.Detector)
                 d.Weights = await Svc.TrainAsync(sha, source, d.Boxes.ToList(), d.Interval, progress, ct);
@@ -1083,7 +1075,7 @@ public sealed class EditWindow : ChromeWindow
                     shapes.Add(new OverlayShape(slot.Color, new Rect(det.X, det.Y, det.W, det.H),
                         det.Polygon?.Select(p => new Point(p.X, p.Y)).ToList(), false, true));
             // The user's boxes: always for an area, only near the moment each was drawn for a target.
-            if (_list.Selected is { Definition: { Mode: not SelectionMode.Mosaic } sd } sel)
+            if (_list.Selected is { Definition: { } sd } sel)
                 foreach (var box in sd.Boxes.Where(b => sd.Mode == SelectionMode.Area || Math.Abs(t - b.At) <= 0.5))
                     shapes.Add(new OverlayShape(sel.Color, new Rect(box.X, box.Y, box.W, box.H), null, true, true));
         }
@@ -1100,7 +1092,7 @@ public sealed class EditWindow : ChromeWindow
         // The timeline is the only seek bar, so it also works while comparing.
         _timeline.IsEnabled = ready && !running;
         _toolbar.IsEnabled = free && _list.Selected is { State: SlotState.Drawn };
-        _overlay.CanDraw = free && _list.Selected is { Definition: { } d } && d.Mode != SelectionMode.Mosaic;
+        _overlay.CanDraw = free && _list.Selected is { Definition: not null };
         _playbar.IsEnabled = ready && !running;
         _trialButton.IsVisible = _previewButton.IsVisible = edit;
         _ltxButton.IsVisible = edit && App.Current.Pipeline.Value.Edit.Engine == "ltx";
