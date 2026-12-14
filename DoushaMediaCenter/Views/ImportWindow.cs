@@ -347,6 +347,14 @@ public sealed class ImportWindow : ChromeWindow
                 _panel.Placeholder = group.Hash is { IsActive: true } ? "正在计算 SHA-256，随后统计帧大小" : "等待统计帧大小…";
             return;
         }
+        if (row.Backfill is { IsActive: true } backfill)
+        {
+            if (backfill.Live.Build() is { } live)
+                _panel.Show(live, row.Duration, live: true);
+            else
+                _panel.Placeholder = "正在统计帧大小…";
+            return;
+        }
         if (row is { Settled: true, Sha256: { } sha })
         {
             if (_packets.TryGetValue(row, out var data))
@@ -380,8 +388,44 @@ public sealed class ImportWindow : ChromeWindow
         }
         if (_closed)
             return;
-        _packets[row] = data;
         _loadingPackets.Remove(row);
+        // Read before frame sizes were kept (the hash was known, so nothing was read again): count them now.
+        if (data == null && row.Backfill == null && !row.Missing)
+        {
+            StartBackfill(row, sha);
+            return;
+        }
+        _packets[row] = data;
+        if (row == _shown)
+            RefreshChart();
+    }
+
+    private async void StartBackfill(ImportRow row, string sha)
+    {
+        var task = PacketSizesTask.Start(App.Current.Tasks, sha, row.Path, row.Name);
+        row.Backfill = task;
+        void OnChanged(object? s, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(TrackedTask.Progress) or nameof(TrackedTask.Message))
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!_closed && task.IsActive)
+                        row.SetProgress(true, task.Progress ?? 0, task.Progress == null, "统计帧大小 · " + (task.Message ?? ""));
+                });
+        }
+        task.PropertyChanged += OnChanged;
+        row.SetProgress(true, 0, true, "统计帧大小…");
+        var state = await task.Completion;
+        task.PropertyChanged -= OnChanged;
+        if (_closed)
+            return;
+        _packets[row] = state == TaskState.Completed ? task.Result : null;
+        row.SetProgress(false, 0, false, state switch
+        {
+            TaskState.Completed => "已读取",
+            TaskState.Canceled => "已读取（帧统计已取消）",
+            _ => $"已读取（帧统计失败：{task.Error}）",
+        });
         if (row == _shown)
             RefreshChart();
     }
@@ -576,6 +620,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     // State driven by the window.
     internal bool Missing { get; }
     internal bool Unreadable { get; set; }
+    internal PacketSizesTask? Backfill { get; set; }
     internal bool SeenGroup { get; set; }
     internal bool Resolving { get; set; }
     internal bool Settled { get; set; }
