@@ -396,7 +396,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             {
                 try
                 {
-                    Store.SetPlan(job.Id, job.Preset, CreatePlan(newSha, settings.Value.FindPreset(job.Preset)));
+                    // Manual CRFs (encode page) survive the re-plan.
+                    Store.SetPlan(job.Id, job.Preset, KeepCrfs(job.Plan, CreatePlan(newSha, settings.Value.FindPreset(job.Preset))));
                 }
                 catch (InvalidOperationException e)
                 {

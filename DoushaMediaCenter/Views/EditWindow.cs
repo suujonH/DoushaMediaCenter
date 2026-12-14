@@ -21,6 +21,7 @@ namespace DoushaMediaCenter.Views;
 /// first. 剪辑 is <see cref="CutPage"/> (delete time ranges). 修复: selections (target / area) are detected over the
 /// whole file, fine-tuned and scanned; 试看 shows a short processed clip against the original, 预览去除 writes the whole
 /// file to a temporary place and the result can then replace the file (new hash). The session directory is deleted on close.
+/// 编码 is <see cref="EncodePage"/> (test encodes to pick the CRF of each rung).
 /// </summary>
 public sealed class EditWindow : ChromeWindow
 {
@@ -43,8 +44,10 @@ public sealed class EditWindow : ChromeWindow
     private readonly ContentControl _page = new() { Margin = new Thickness(12, 4, 12, 12) };
     private readonly Button _cutChoice = new() { IsEnabled = false };
     private readonly Button _fixChoice = new() { IsEnabled = false };
+    private readonly Button _encodeChoice = new() { IsEnabled = false };
     private readonly TextBlock _choiceStatus = new() { Text = "正在查找文件", Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private CutPage? _cutPage;
+    private EncodePage? _encodePage;
     private readonly TextBlock _message = new()
     {
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7,
@@ -175,14 +178,16 @@ public sealed class EditWindow : ChromeWindow
     {
         FillChoice(_cutChoice, "剪辑", "删除选定的时间段");
         FillChoice(_fixChoice, "修复", "去除台标、文字等画面区域");
+        FillChoice(_encodeChoice, "编码", "试编码，比较画质选 CRF");
         _cutChoice.Click += (_, _) => StartCut();
         _fixChoice.Click += (_, _) => StartFix();
+        _encodeChoice.Click += (_, _) => StartEncode();
         _page.Content = new StackPanel
         {
             Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { _cutChoice, _fixChoice } },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { _cutChoice, _fixChoice, _encodeChoice } },
                 _choiceStatus,
             },
         };
@@ -597,7 +602,7 @@ public sealed class EditWindow : ChromeWindow
             _source = source;
             _geometry = geometry;
             _choiceStatus.Text = "";
-            _cutChoice.IsEnabled = _fixChoice.IsEnabled = true;
+            _cutChoice.IsEnabled = _fixChoice.IsEnabled = _encodeChoice.IsEnabled = true;
         }
         catch (OperationCanceledException)
         {
@@ -616,6 +621,14 @@ public sealed class EditWindow : ChromeWindow
             return;
         _cutPage = new CutPage(_job, _source, _geometry, _replaced, Close);
         _page.Content = _cutPage;
+    }
+
+    private void StartEncode()
+    {
+        if (_source == null || _geometry == null)
+            return;
+        _encodePage = new EncodePage(_job, _source, _geometry);
+        _page.Content = _encodePage;
     }
 
     /// <summary>修复: the video page with an empty selection list; the player is opened only now.</summary>
@@ -1297,6 +1310,7 @@ public sealed class EditWindow : ChromeWindow
         _closed = true;
         CancelAll();
         _cutPage?.Shutdown();
+        _encodePage?.Shutdown();
         _player.Dispose();
         // Trial files, models and scans of this one-shot edit go away (replacing has deleted them already).
         var (svc, sha) = (Svc, _job.Sha256);

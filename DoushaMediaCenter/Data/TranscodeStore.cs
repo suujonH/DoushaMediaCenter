@@ -145,6 +145,16 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
         Execute("UPDATE TranscodeJob SET Preset = $preset, Plan = $plan, UpdatedAt = $now WHERE Id = $id AND State IN ('Pending', 'Failed', 'Canceled')",
             ("$preset", preset), ("$plan", plan), ("$now", Now()), ("$id", id));
 
+    /// <summary>Replaces the plan (not the preset) only while the job is unconfirmed and not handed to a worker.</summary>
+    public bool SetUnconfirmedPlan(string id, string plan) =>
+        Transact(c =>
+        {
+            EnsureStages(c, id);
+            return Run(c, "UPDATE TranscodeJob SET Plan = $plan, UpdatedAt = $now WHERE Id = $id AND State IN ('Pending', 'Failed', 'Canceled') " +
+                          "AND NOT EXISTS (SELECT 1 FROM JobStage WHERE JobId = $id AND Stage = 'Confirm' AND State = 'Done')",
+                ("$plan", plan), ("$now", Now()), ("$id", id));
+        }) > 0;
+
     public void Delete(string id) => Execute("DELETE FROM TranscodeJob WHERE Id = $id", ("$id", id));
 
     /// <summary>Hands the oldest queued job to <paramref name="workerId"/>; null if none is queued.</summary>

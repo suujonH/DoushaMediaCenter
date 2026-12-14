@@ -1,4 +1,4 @@
-"""Entry point of the edit tools: info / frame / analyze / train / scan / remove / cut. stdout carries JSON-line events only."""
+"""Entry point of the edit tools: info / frame / analyze / train / scan / remove / cut / encodetest. stdout carries JSON-line events only."""
 import argparse
 import json
 import os
@@ -100,6 +100,11 @@ def cmd_cutgrid(a):
     cut.grid(a)
 
 
+def cmd_encodetest(a):
+    import encode
+    encode.run(a)
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -127,6 +132,9 @@ def main():
         prompt=dict(), seed=dict(type=int, default=0), start=dict(type=float), end=dict(type=float))
     add("cut", cmd_cut, input=dict(required=True), output=dict(required=True), remove=dict(required=True))
     add("cutgrid", cmd_cutgrid, input=dict(required=True), out=dict(required=True))
+    add("encodetest", cmd_encodetest, input=dict(required=True), out=dict(required=True), clips=dict(required=True),
+        rung=dict(required=True), crfs=dict(required=True), spans=dict(required=True),
+        frames=dict(type=int, default=12), dark=dict(type=int, default=2), seed=dict(type=int))
     a = p.parse_args()
     try:
         a.fn(a)

@@ -225,6 +225,40 @@ public sealed class EditService(JsonSettings<PipelineSettings> settings)
         return root.GetProperty("points").EnumerateArray().Select(p => p.GetDouble()).ToList();
     }
 
+    /// <summary>Test-encodes short spans at several CRFs and extracts sample frames; CPU only, cached per parameters.</summary>
+    public async Task<EncodeTestResult> EncodeTestAsync(string sha256, string source, EncodeTestRequest request,
+        IProgress<EngineProgress> progress, CancellationToken ct)
+    {
+        if (request.Crfs.Count == 0)
+            throw new InvalidOperationException("没有 CRF");
+        if (request.Spans.Count == 0)
+            throw new InvalidOperationException("没有测试片段");
+        var crfs = request.Crfs.Select(c => Num(c)).ToList();
+        var spans = string.Join(";", request.Spans.Select(s => $"{s.Start.ToString("F3", Inv)}-{s.End.ToString("F3", Inv)}"));
+        var key = Hash($"{sha256}|{request.Codec}|{request.Width}x{request.Height}|{request.MaxKbps}|{request.Preset}|" +
+                       $"{request.SegmentSeconds}|{request.Deinterlace}|{request.Tonemap}|{string.Join(",", crfs)}|{spans}|" +
+                       $"{request.Frames}|{request.Dark}|{EncodeTest.Version}");
+        var root = Path.Combine(Sessions.DirectoryOf(sha256), "encode");
+        var dir = Path.Combine(root, key);
+        var file = Path.Combine(dir, "result.json");
+        if (File.Exists(file))
+            return EncodeTestResult.Parse(await File.ReadAllTextAsync(file, ct), dir);
+        Directory.CreateDirectory(dir);
+        var clips = Path.Combine(root, "clips");
+        Directory.CreateDirectory(clips);
+        var rung = JsonSerializer.Serialize(new
+        {
+            codec = request.Codec, width = request.Width, height = request.Height, maxKbps = request.MaxKbps,
+            preset = request.Preset, segmentSeconds = request.SegmentSeconds, deinterlace = request.Deinterlace,
+            tonemap = request.Tonemap
+        });
+        await RunAsync(["encodetest", "--input", source, "--out", dir, "--clips", clips, "--rung", rung,
+            "--crfs", JsonSerializer.Serialize(request.Crfs),
+            "--spans", JsonSerializer.Serialize(request.Spans.Select(s => new[] { s.Start, s.End })),
+            "--frames", request.Frames.ToString(Inv), "--dark", request.Dark.ToString(Inv)], e => Report(e, progress), ct);
+        return EncodeTestResult.Parse(await File.ReadAllTextAsync(file, ct), dir);
+    }
+
     private Task<JsonElement> RunAsync(IReadOnlyList<string> args, Action<JsonElement> onEvent, CancellationToken ct) =>
         EditEngine.RunAsync(Edit.Python, EditEngine.Script, args, onEvent, ct);
 
