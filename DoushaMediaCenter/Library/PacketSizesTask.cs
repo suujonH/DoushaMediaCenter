@@ -31,6 +31,10 @@ public sealed class PacketSizesTask : TrackedTask
         return task;
     }
 
+    /// <summary>The count still running for this hash, if any.</summary>
+    public static PacketSizesTask? Find(string sha256) =>
+        Running.TryGetValue(sha256, out var task) && task.IsActive ? task : null;
+
     public string Sha256 { get; }
 
     /// <summary>Set when the task completed.</summary>

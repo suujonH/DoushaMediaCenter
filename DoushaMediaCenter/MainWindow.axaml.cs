@@ -28,6 +28,7 @@ public partial class MainWindow : ChromeWindow
     private PlayerPanel _playerPanel = null!;
     private MetadataPanel _metadataPanel = null!;
     private TranscodePanel _transcodePanel = null!;
+    private BitrateView _bitrateView = null!;
 
     public MainWindow() : this(null)
     {
@@ -47,6 +48,7 @@ public partial class MainWindow : ChromeWindow
         var transcodePanel = _transcodePanel = new TranscodePanel(App.Current.Transcode);
         var metadataPanel = _metadataPanel = new MetadataPanel(_player);
         var libraryPanel = new LibraryPanel(App.Current.Libraries);
+        var bitrateView = _bitrateView = new BitrateView();
         // Choosing in 媒体库 selects, in the transcode list, just the files added under that choice.
         libraryPanel.SelectedFilesChanged += transcodePanel.SelectFiles;
         var panels = new[]
@@ -58,6 +60,7 @@ public partial class MainWindow : ChromeWindow
             MainDockLayout.CreatePanel(MainDockLayout.TranscodeId, "转码", transcodePanel),
             MainDockLayout.CreatePanel(MainDockLayout.WorkersId, "Worker", new WorkersPanel(App.Current.Transcode)),
             MainDockLayout.CreatePanel(MainDockLayout.LibraryId, "媒体库", libraryPanel),
+            MainDockLayout.CreatePanel(MainDockLayout.BitrateId, "码率图", bitrateView),
         }.ToDictionary(d => d.Id);
 
         var saved = App.Current.Layout.Value;
@@ -71,6 +74,7 @@ public partial class MainWindow : ChromeWindow
         var layoutController = new LayoutController(factory, layout);
         layoutController.Register(playerDockable, "媒体", "播放器");
         layoutController.Register(panels[MainDockLayout.MetadataId], "媒体", "元数据");
+        layoutController.Register(panels[MainDockLayout.BitrateId], "媒体", "码率图");
         layoutController.Register(panels[MainDockLayout.TasksId], "工具", "任务中心");
         layoutController.Register(panels[MainDockLayout.LogId], "工具", "日志");
         layoutController.Register(panels[MainDockLayout.TranscodeId], "转码", "转码列表");
@@ -102,6 +106,7 @@ public partial class MainWindow : ChromeWindow
                     _shownJob = null;
                     _metadataPanel.ShowRecorded(null);
                     _playerPanel.Clear();
+                    _bitrateView.Show(null, null);
                 }
                 return;
             }
@@ -129,6 +134,7 @@ public partial class MainWindow : ChromeWindow
         if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
         {
             _shownJob = null;
+            _bitrateView.Show(null, null);
             _metadataPanel.ShowRecorded(null);
             _playerPanel.OpenDirect(path);
         }
@@ -206,6 +212,7 @@ public partial class MainWindow : ChromeWindow
     private void ShowJob(TranscodeJobRecord job)
     {
         _shownJob = job;
+        _bitrateView.Show(job.Sha256, job.FileName);
         // View only; output settings are edited in 转码设置 (list menu).
         _metadataPanel.ShowFile(job.Sha256, () => App.Current.Transcode.DescribeFile(job.Sha256, job.FileName), () => DeleteTagsAsync(job),
             _playerPanel.ShowAt, _player.SelectTracks);

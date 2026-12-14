@@ -112,11 +112,6 @@ public partial class TranscodePanel : UserControl
             if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
                 new CrfWindow(row.Record).Show(owner);
         };
-        BitrateItem.Click += (_, _) =>
-        {
-            if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
-                BitrateWindow.Open(row.Record.Sha256, row.FileName, owner);
-        };
         LibraryItem.Click += (_, _) =>
         {
             var shas = SelectedRows().Select(r => r.Record.Sha256).ToHashSet();
@@ -193,7 +188,6 @@ public partial class TranscodePanel : UserControl
         LibraryItem.IsEnabled = SelectedRows().Count > 0;
         // Any job state; the window locates the file itself and is read-only once the encode is confirmed.
         CrfItem.IsEnabled = SelectedRows().LastOrDefault() != null;
-        BitrateItem.IsEnabled = SelectedRows().LastOrDefault() != null;
         UploadItem.IsEnabled = SelectedRows().Any(CanUpload);
     }
 

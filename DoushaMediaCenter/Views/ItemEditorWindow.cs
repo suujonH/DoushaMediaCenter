@@ -35,7 +35,7 @@ public sealed class ItemEditorWindow : ChromeWindow
         _service = service;
         _itemId = itemId;
         _item = service.Store.GetItem(itemId) ?? throw new InvalidOperationException("项目不存在");
-        Title = $"编辑 · {_item.Name}";
+        Title = $"属性 · {_item.Name}";
         Width = 820;
         Height = 760;
         MinWidth = 600;
@@ -98,6 +98,10 @@ public sealed class ItemEditorWindow : ChromeWindow
         var buttons = Line(cancel, save);
         DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Right);
         bottom.Children.Add(buttons);
+        var delete = new Button { Content = "删除…", Padding = new Thickness(12, 5), Margin = new Thickness(0, 0, 12, 0) };
+        delete.Click += async (_, _) => await DeleteAsync();
+        DockPanel.SetDock(delete, Avalonia.Controls.Dock.Left);
+        bottom.Children.Add(delete);
         bottom.Children.Add(_status);
         var root = new DockPanel();
         DockPanel.SetDock(bottom, Avalonia.Controls.Dock.Bottom);
@@ -106,6 +110,23 @@ public sealed class ItemEditorWindow : ChromeWindow
         Content = root;
 
         Reload();
+    }
+
+    /// <summary>Deletes this item (and what is under it) after asking; files and transcodes stay.</summary>
+    private async Task DeleteAsync()
+    {
+        var what = $"“{_item.Name}”" + (_item.IsContainer ? "及其子项目" : "");
+        if (!await new ConfirmDialog("删除", $"删除{what}？文件本身和转码结果不会被删除。").ShowDialog<bool>(this))
+            return;
+        try
+        {
+            _service.Store.DeleteItem(_itemId);
+            Close();
+        }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException)
+        {
+            _status.Text = "删除失败：" + e.Message;
+        }
     }
 
     /// <summary>Shows the editor unless the item was deleted meanwhile.</summary>

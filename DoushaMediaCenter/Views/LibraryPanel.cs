@@ -267,24 +267,14 @@ public sealed class LibraryPanel : UserControl
         var streaming = new MenuItem { Header = "流媒体存储" };
         menu.Items.Add(streaming);
         var itemLine1 = Line();
-        var edit = Item("编辑…", n =>
+        var edit = Item("属性…", n =>
         {
             if (n != null)
                 Edit(n);
         });
-        var bitrate = Item("码率图…", n =>
-        {
-            if (n?.Item is { Kind: ItemKind.Video } item && _service.Store.GetSource(item.Id) is { } sha && TopLevel.GetTopLevel(this) is Window owner)
-                BitrateWindow.Open(sha, item.Name, owner);
-        });
-        var rename = Item("重命名…", n => _ = RenameAsync(n));
-        var up = Item("上移", n => Shift(n, -1));
-        var down = Item("下移", n => Shift(n, 1));
-        var itemLine2 = Line();
-        var delete = Item("删除", n => _ = DeleteAsync(n));
         Control[] blankItems = [newLibrary, blankLine, publish];
         Control[] libraryItems = [addToLibrary, properties];
-        Control[] itemItems = [add, newSession, streaming, itemLine1, edit, bitrate, rename, up, down, itemLine2, delete];
+        Control[] itemItems = [add, newSession, streaming, itemLine1, edit];
         menu.Opening += (_, _) =>
         {
             var n = Selected;
@@ -305,7 +295,6 @@ public sealed class LibraryPanel : UserControl
             }
             add.IsEnabled = n.Item!.IsContainer && !unsorted;
             newSession.IsEnabled = n.Item.Kind == ItemKind.Collection;
-            bitrate.IsEnabled = n.Item.Kind == ItemKind.Video;
             // Streaming storage applies to a media (Collection) or a top-level Video.
             streaming.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null };
             if (streaming.IsEnabled)
@@ -387,19 +376,6 @@ public sealed class LibraryPanel : UserControl
         Run(() => _service.Store.CreateItem(ItemRecord.New(libraryId, parentId, kind, dialog.NameText) with { SortOrder = -1 }));
     }
 
-    private async Task RenameAsync(LibraryNode? node)
-    {
-        if (node == null || (node.Library != null && IsUnsorted(node)) || TopLevel.GetTopLevel(this) is not Window owner)
-            return;
-        var dialog = new NamePromptDialog("重命名", node.Title, node.Library?.Category);
-        if (!await dialog.ShowDialog<bool>(owner))
-            return;
-        if (node.Library is { } library)
-            Run(() => _service.Store.UpdateLibrary(library.Id, dialog.NameText, dialog.Category));
-        else if (node.Item is { } item)
-            Run(() => _service.Store.UpdateItem(item with { Name = dialog.NameText }));
-    }
-
     private async Task DeleteAsync(LibraryNode? node)
     {
         if (node == null || (node.Library != null && IsUnsorted(node)) || TopLevel.GetTopLevel(this) is not Window owner)
@@ -413,27 +389,6 @@ public sealed class LibraryPanel : UserControl
                 _service.Store.DeleteLibrary(library.Id);
             else if (node.Item is { } item)
                 _service.Store.DeleteItem(item.Id);
-        });
-    }
-
-    private void Shift(LibraryNode? node, int delta)
-    {
-        if (node == null || (node.Library != null && IsUnsorted(node)))
-            return;
-        var siblings = SiblingsOf(node);
-        var index = siblings.IndexOf(node);
-        var target = index + delta;
-        if (index < 0 || target < 0 || target >= siblings.Count || (node.Library != null && IsUnsorted(siblings[target])))
-            return;
-        var ids = siblings.Select(s => s.Key).ToList();
-        ids.RemoveAt(index);
-        ids.Insert(target, node.Key);
-        Run(() =>
-        {
-            if (node.Library != null)
-                _service.Store.ReorderLibraries(ids);
-            else
-                _service.Store.ReorderItems(ids);
         });
     }
 

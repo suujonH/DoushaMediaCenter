@@ -17,6 +17,7 @@ public static class MainDockLayout
     public const string TranscodeId = "Transcode";
     public const string WorkersId = "Workers";
     public const string LibraryId = "Library";
+    public const string BitrateId = "Bitrate";
 
     /// <summary>A closable panel; the Layout menu can bring it back.</summary>
     public static IDockable CreatePanel(string id, string title, object content) => new Document
