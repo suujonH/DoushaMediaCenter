@@ -1,6 +1,6 @@
 using DoushaMediaCenter.Edit;
 
-namespace DoushaMediaCenter.Tests;
+namespace DoushaMediaEditor.Tests;
 
 public sealed class EditRangesTests
 {

@@ -5,23 +5,22 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using DoushaMediaCenter.Controls;
-using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Edit;
-using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Playback;
 using DoushaMediaCenter.Playback.Mpv;
+using DoushaMediaEditor;
 using SelectionMode = DoushaMediaCenter.Edit.SelectionMode;
 
 namespace DoushaMediaCenter.Views;
 
 /// <summary>
-/// Editing of one video (from the transcode list's menu), one-shot: nothing is saved or restored. A choice page comes
-/// first. 剪辑 is <see cref="CutPage"/> (delete time ranges). 修复: selections (target / area) are detected over the
-/// whole file, fine-tuned and scanned; 试看 shows a short processed clip against the original, 预览去除 writes the whole
-/// file to a temporary place and the result can then replace the file (new hash). The session directory is deleted on close.
-/// 编码 is <see cref="EncodePage"/> (test encodes to pick the CRF of each rung).
+/// The editor's window for one video file, one-shot: nothing is saved or restored. A choice page first: 剪辑 is
+/// <see cref="CutPage"/> (delete time ranges); 修复: selections (target / area) are detected over the whole file,
+/// fine-tuned and scanned; 试看 shows a short processed clip against the original, 预览去除 processes the whole file,
+/// which is then saved as a new file (EditorOutput). The original is never changed; the session directory is deleted on close.
 /// </summary>
 public sealed class EditWindow : ChromeWindow
 {
@@ -30,8 +29,6 @@ public sealed class EditWindow : ChromeWindow
     private static readonly (string Text, double Value)[] Intervals =
         [("每帧", 0), ("0.25 秒", 0.25), ("0.5 秒", 0.5), ("1 秒", 1), ("2 秒", 2)];
 
-    private readonly TranscodeJobRecord _job;
-    private readonly Action<TranscodeJobRecord> _replaced;
     private readonly MpvPlayer _player = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<SelectionSlot, CancellationTokenSource> _runs = [];
@@ -44,10 +41,9 @@ public sealed class EditWindow : ChromeWindow
     private readonly ContentControl _page = new() { Margin = new Thickness(12, 4, 12, 12) };
     private readonly Button _cutChoice = new() { IsEnabled = false };
     private readonly Button _fixChoice = new() { IsEnabled = false };
-    private readonly Button _encodeChoice = new() { IsEnabled = false };
-    private readonly TextBlock _choiceStatus = new() { Text = "正在查找文件", Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _choiceStatus = new() { Text = "打开或拖入一个视频文件", Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private CutPage? _cutPage;
-    private EncodePage? _encodePage;
+    private readonly Button _openButton = new() { Content = "打开视频…", Classes = { "accent" }, Padding = new Thickness(16, 5), HorizontalAlignment = HorizontalAlignment.Center };
     private readonly TextBlock _message = new()
     {
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7,
@@ -110,9 +106,14 @@ public sealed class EditWindow : ChromeWindow
     private readonly ToggleButton _processed = new() { Content = "处理后", Padding = new Thickness(16, 5) };
     private readonly Button _back = new() { Content = "继续调整", Padding = new Thickness(16, 5) };
     private readonly Button _discard = new() { Content = "放弃", Padding = new Thickness(16, 5) };
-    private readonly Button _replace = new() { Content = "替换", Classes = { "accent" }, Padding = new Thickness(16, 5) };
+    private readonly Button _save = new() { Content = "保存", Classes = { "accent" }, Padding = new Thickness(16, 5) };
+    private readonly Button _saveAs = new() { Content = "另存为…", Padding = new Thickness(16, 5) };
+    private readonly Button _reveal = new() { Content = "在文件夹中显示", Padding = new Thickness(16, 5) };
 
     private string? _source;
+    private string? _key;
+    private bool _opening;
+    private string? _savedPath;
     private MediaGeometry? _geometry;
     private EditSessionFile? _session;
     private bool _loading = true;
@@ -132,30 +133,58 @@ public sealed class EditWindow : ChromeWindow
     private double Position => _player.State.Position.TotalSeconds;
     private double Duration => _geometry?.Duration ?? _player.State.Duration.TotalSeconds;
 
-    public EditWindow(TranscodeJobRecord job, Action<TranscodeJobRecord> replaced)
+    public EditWindow(string? path)
     {
-        _job = job;
-        _replaced = replaced;
         // The edit window never plays sound (audio editing has its own tab).
         _player.SetMuted(true);
-        Title = $"编辑 · {job.FileName}";
+        Title = path == null ? "编辑器" : $"编辑器 · {Path.GetFileName(path)}";
         Width = 1280;
         Height = 800;
         MinWidth = 960;
         MinHeight = 600;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        TitleBarContent = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center,
+            Children = { Bar("打开…", OpenPickerAsync), Bar("设置", ShowSettingsAsync) },
+        };
 
         BuildChoicePage();
         Content = _page;
         BuildVideoPage();
         Wire();
-        Opened += (_, _) => _ = OpenAsync();
+        DragDrop.SetAllowDrop(this, true);
+        AddHandler(DragDrop.DragOverEvent, (_, e) =>
+            e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None);
+        AddHandler(DragDrop.DropEvent, (_, e) =>
+        {
+            if (e.DataTransfer.TryGetFiles() is not { } items)
+                return;
+            if (items.Select(f => f.TryGetLocalPath()).OfType<string>().FirstOrDefault(File.Exists) is { } dropped)
+                OpenOrNew(dropped);
+        });
+        Opened += (_, _) =>
+        {
+            if (path != null)
+                _ = OpenAsync(path);
+        };
         Closing += (_, _) => CancelAll();
     }
 
     // ---- layout ----
 
     private Control _video = null!;
+
+    private static Button Bar(string text, Func<Task> click)
+    {
+        var button = new Button
+        {
+            Content = text, Background = Brushes.Transparent, Padding = new Thickness(10, 4), Focusable = false,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        button.Click += (_, _) => _ = click();
+        return button;
+    }
 
     private static void FillChoice(Button button, string title, string hint)
     {
@@ -178,16 +207,16 @@ public sealed class EditWindow : ChromeWindow
     {
         FillChoice(_cutChoice, "剪辑", "删除选定的时间段");
         FillChoice(_fixChoice, "修复", "去除台标、文字等画面区域");
-        FillChoice(_encodeChoice, "编码", "试编码，比较画质选 CRF");
         _cutChoice.Click += (_, _) => StartCut();
         _fixChoice.Click += (_, _) => StartFix();
-        _encodeChoice.Click += (_, _) => StartEncode();
+        _openButton.Click += (_, _) => _ = OpenPickerAsync();
         _page.Content = new StackPanel
         {
             Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { _cutChoice, _fixChoice, _encodeChoice } },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { _cutChoice, _fixChoice } },
+                _openButton,
                 _choiceStatus,
             },
         };
@@ -253,7 +282,7 @@ public sealed class EditWindow : ChromeWindow
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center,
-            Children = { _cancel, _ltxButton, _trialButton, _previewButton, _original, _processed, _discard, _back, _replace },
+            Children = { _cancel, _ltxButton, _trialButton, _previewButton, _original, _processed, _discard, _back, _reveal, _saveAs, _save },
         };
         var info = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { _status, _bar } };
         var bottom = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 4, 0, 0) };
@@ -286,7 +315,7 @@ public sealed class EditWindow : ChromeWindow
 
     private void BuildLtxFlyout()
     {
-        var settings = App.Current.Pipeline;
+        var settings = App.Current.Settings;
         var panel = new StackPanel
         {
             Spacing = 6,
@@ -484,7 +513,9 @@ public sealed class EditWindow : ChromeWindow
         _processed.Click += (_, _) => SwitchTo(processed: true);
         _back.Click += (_, _) => BackToEdit();
         _discard.Click += (_, _) => Discard();
-        _replace.Click += (_, _) => _ = ReplaceAsync();
+        _save.Click += (_, _) => _ = SaveAsync(null);
+        _saveAs.Click += (_, _) => _ = SaveAsAsync();
+        _reveal.Click += (_, _) => { if (_savedPath != null) EditorOutput.Reveal(_savedPath); };
     }
 
     private Point Center() => new(_videoArea.Bounds.Width / 2, _videoArea.Bounds.Height / 2);
@@ -585,50 +616,79 @@ public sealed class EditWindow : ChromeWindow
 
     // ---- opening ----
 
-    private async Task OpenAsync()
+    private async Task OpenPickerAsync()
     {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "打开视频", AllowMultiple = false });
+        if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
+            OpenOrNew(path);
+    }
+
+    /// <summary>This window takes the file when it is still empty; otherwise a new window does.</summary>
+    private void OpenOrNew(string path)
+    {
+        if (_source == null && !_opening)
+            _ = OpenAsync(path);
+        else
+            new EditWindow(path).Show();
+    }
+
+    private async Task ShowSettingsAsync()
+    {
+        await new EditorSettingsWindow().ShowDialog(this);
+        if (!_closed)
+        {
+            UpdateUi();
+            SyncToolbar();
+        }
+    }
+
+    private async Task OpenAsync(string path)
+    {
+        _opening = true;
+        _openButton.IsEnabled = false;
+        _choiceStatus.Text = "正在读取";
         try
         {
-            // The NAS may be slow: never look for the file on the UI thread.
-            var source = await Task.Run(() => App.Current.Transcode.LocateOrFetchAsync(_job, null, CancellationToken.None));
-            if (_closed)
-                return;
-            if (source == null)
+            if (!File.Exists(path))
             {
-                _choiceStatus.Text = "找不到本地文件或 NAS 归档";
+                _choiceStatus.Text = $"找不到文件：{path}";
                 return;
             }
-            var geometry = await Svc.InfoAsync(source, _lifetime.Token);
-            _source = source;
+            var full = Path.GetFullPath(path);
+            var geometry = await Svc.InfoAsync(full, _lifetime.Token);
+            if (_closed)
+                return;
+            _source = full;
+            _key = EditorPaths.SessionKey(full);
             _geometry = geometry;
+            Title = $"编辑器 · {Path.GetFileName(full)}";
             _choiceStatus.Text = "";
-            _cutChoice.IsEnabled = _fixChoice.IsEnabled = _encodeChoice.IsEnabled = true;
+            _openButton.IsVisible = false;
+            _cutChoice.IsEnabled = _fixChoice.IsEnabled = true;
         }
         catch (OperationCanceledException)
         {
         }
         catch (Exception e)
         {
-            Log.Error("Edit", $"打开 {_job.FileName} 的编辑窗口失败：{e.Message}");
+            Log.Error("Edit", $"打开 {Path.GetFileName(path)} 失败：{e.Message}");
             if (!_closed)
                 _choiceStatus.Text = $"打开失败：{e.Message}";
+        }
+        finally
+        {
+            _opening = false;
+            if (_source == null)
+                _openButton.IsEnabled = true;
         }
     }
 
     private void StartCut()
     {
-        if (_source == null || _geometry == null)
+        if (_source == null || _geometry == null || _key == null)
             return;
-        _cutPage = new CutPage(_job, _source, _geometry, _replaced, Close);
+        _cutPage = new CutPage(_source, _key, _geometry);
         _page.Content = _cutPage;
-    }
-
-    private void StartEncode()
-    {
-        if (_source == null || _geometry == null)
-            return;
-        _encodePage = new EncodePage(_job, _source, _geometry);
-        _page.Content = _encodePage;
     }
 
     /// <summary>修复: the video page with an empty selection list; the player is opened only now.</summary>
@@ -739,7 +799,7 @@ public sealed class EditWindow : ChromeWindow
         }
         if (current is { State: SlotState.Empty } && _geometry is { } g)
         {
-            var edit = App.Current.Pipeline.Value.Edit;
+            var edit = App.Current.Settings.Value.Edit;
             // The lowest number not in use, so clicking through empty slots does not count up.
             var names = _list.Slots.Where(s => s != current && s.Definition != null).Select(s => s.Name).ToHashSet();
             var number = 1;
@@ -941,7 +1001,7 @@ public sealed class EditWindow : ChromeWindow
             return;
         try
         {
-            var path = await Svc.ThumbnailAsync(_job.Sha256, _source, d.Id, at, _lifetime.Token);
+            var path = await Svc.ThumbnailAsync(_key!, _source, d.Id, at, _lifetime.Token);
             if (slot.Definition != d)
                 return;
             var bitmap = await Task.Run(() => LoadBitmap(path));
@@ -972,7 +1032,7 @@ public sealed class EditWindow : ChromeWindow
         _runs[slot] = cts;
         var ct = cts.Token;
         var source = _source;
-        var sha = _job.Sha256;
+        var sha = _key!;
         var runKey = d.CurrentRunKey();
         slot.Busy = double.NaN;
         slot.BusyText = "";
@@ -1050,7 +1110,7 @@ public sealed class EditWindow : ChromeWindow
     {
         _syncing = true;
         // Without a selection show the Settings defaults (the controls are disabled then).
-        var defaults = App.Current.Pipeline.Value.Edit;
+        var defaults = App.Current.Settings.Value.Edit;
         var (interval, threshold) = _list.Selected is { Definition: { } d }
             ? (d.Interval, d.Threshold)
             : (defaults.EffectiveInterval, defaults.Threshold);
@@ -1110,19 +1170,20 @@ public sealed class EditWindow : ChromeWindow
         _overlay.CanDraw = free && _list.Selected is { Definition: not null };
         _playbar.IsEnabled = ready && !running;
         _trialButton.IsVisible = _previewButton.IsVisible = edit;
-        _ltxButton.IsVisible = edit && App.Current.Pipeline.Value.Edit.Engine == "ltx";
+        _ltxButton.IsVisible = edit && App.Current.Settings.Value.Edit.Engine == "ltx";
         _ltxButton.IsEnabled = free;
         _trialButton.IsEnabled = _previewButton.IsEnabled = free && _list.Slots.Any(s => s.Ranges.Count > 0);
         _cancel.IsVisible = running;
         _original.IsVisible = _processed.IsVisible = _back.IsVisible = !edit;
-        _discard.IsVisible = _replace.IsVisible = _mode == Mode.Trial;
-        _original.IsEnabled = _processed.IsEnabled = _back.IsEnabled = _discard.IsEnabled = _replace.IsEnabled = !running;
+        _discard.IsVisible = _save.IsVisible = _saveAs.IsVisible = _mode == Mode.Trial;
+        _reveal.IsVisible = _mode == Mode.Trial && _savedPath != null;
+        _original.IsEnabled = _processed.IsEnabled = _back.IsEnabled = _discard.IsEnabled = _save.IsEnabled = _saveAs.IsEnabled = _reveal.IsEnabled = !running;
         _original.IsChecked = !_showProcessed;
         _processed.IsChecked = _showProcessed;
         UpdateRun();
     }
 
-    // ---- trial and replacing ----
+    // ---- trial and saving ----
 
     private void BeginRun()
     {
@@ -1165,7 +1226,7 @@ public sealed class EditWindow : ChromeWindow
         _status.Text = "";
         try
         {
-            var file = await Svc.RemoveAsync(_job.Sha256, _source, used, span, RunProgress(), _runCts!.Token);
+            var file = await Svc.RemoveAsync(_key!, _source, used, span, RunProgress(), _runCts!.Token);
             if (_closed)
                 return;
             if (clip)
@@ -1179,6 +1240,7 @@ public sealed class EditWindow : ChromeWindow
                 if (_trialFile != null)
                     TryDelete(_trialFile);
                 _trialFile = _compareFile = file;
+                _savedPath = null;
                 _offset = 0;
             }
             _mode = clip ? Mode.Clip : Mode.Trial;
@@ -1194,7 +1256,7 @@ public sealed class EditWindow : ChromeWindow
         }
         catch (Exception e)
         {
-            Log.Error("Edit", $"去除 {_job.FileName} 失败：{e.Message}");
+            Log.Error("Edit", $"去除 {Path.GetFileName(_source)} 失败：{e.Message}");
             _status.Text = $"失败：{e.Message}";
         }
         finally
@@ -1236,62 +1298,65 @@ public sealed class EditWindow : ChromeWindow
         RefreshViews();
     }
 
+    /// <summary>Drops the preview of the whole file and goes back to editing.</summary>
     private void Discard()
     {
-        if (_trialFile != null)
-        {
-            _player.Stop();
-            DeleteLater(_trialFile);
-            _trialFile = null;
-        }
-        Close();
+        if (_runCts != null)
+            return;
+        var trial = _trialFile;
+        _trialFile = null;
+        _savedPath = null;
+        BackToEdit();
+        if (trial != null)
+            DeleteLater(trial);
     }
 
-    private async Task ReplaceAsync()
+    private async Task SaveAsync(string? target)
     {
-        if (_mode != Mode.Trial || _trialFile == null || _runCts != null)
+        if (_mode != Mode.Trial || _trialFile == null || _runCts != null || _source == null)
             return;
-        var transcode = App.Current.Transcode;
-        if (transcode.ReplaceBlockedReason(_job.Sha256) is { } blocked)
-        {
-            _status.Text = $"{blocked}。试看文件已保留，可稍后再替换";
-            return;
-        }
-        var trial = _trialFile;
-        var sha = _job.Sha256;
-        var at = Position;
-        // The player holds the original (and the trial) open; the replacement has to be able to delete the old file.
-        _player.Stop();
+        var overwrite = target != null;
+        var file = _trialFile;
+        target ??= EditorOutput.NextFree(_source, "fixed", Path.GetExtension(file));
         BeginRun();
-        var progress = new Progress<(double Done, string Text)>(p =>
+        _status.Text = "正在保存";
+        var progress = new Progress<double>(p =>
         {
             _bar.IsIndeterminate = false;
-            _bar.Value = p.Done;
-            _status.Text = $"{p.Text}  {p.Done:P0}";
+            _bar.Value = p;
+            _status.Text = $"正在保存  {p:P0}";
         });
         try
         {
-            var token = _runCts!.Token;
-            await Task.Run(() => transcode.ReplaceWithFileAsync(sha, trial, remeasure: true, token, progress));
-            Svc.Sessions.Delete(sha);
-            _closed = true;
-            if (transcode.Store.Get(_job.Id) is { } updated)
-                _replaced(updated);
-            Close();
-            return;
+            await EditorOutput.SaveCopyAsync(file, target, _source, overwrite, progress, _runCts!.Token);
+            _savedPath = target;
+            _status.Text = $"已保存：{target}";
+            Log.Info("Edit", $"已保存 {target}");
         }
         catch (OperationCanceledException)
         {
-            _status.Text = "已取消";
+            if (!_closed)
+                _status.Text = "已取消";
         }
-        catch (Exception e)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            Log.Error("Edit", $"替换 {_job.FileName} 失败：{e.Message}");
-            _status.Text = $"替换失败：{e.Message}";
+            Log.Error("Edit", $"保存 {target} 失败：{e.Message}");
+            if (!_closed)
+                _status.Text = $"保存失败：{e.Message}（可用「另存为…」换个位置）";
         }
-        // Still in the review: show the trial again.
-        EndRun();
-        OpenAt(_showProcessed ? trial : _source!, at);
+        finally
+        {
+            EndRun();
+        }
+    }
+
+    private async Task SaveAsAsync()
+    {
+        if (_mode != Mode.Trial || _trialFile == null || _runCts != null || _source == null)
+            return;
+        var path = await EditorOutput.PickSaveAsAsync(this, _source, "fixed", Path.GetExtension(_trialFile));
+        if (path != null)
+            await SaveAsync(path);
     }
 
     // ---- closing ----
@@ -1310,22 +1375,22 @@ public sealed class EditWindow : ChromeWindow
         _closed = true;
         CancelAll();
         _cutPage?.Shutdown();
-        _encodePage?.Shutdown();
         _player.Dispose();
-        // Trial files, models and scans of this one-shot edit go away (replacing has deleted them already).
-        var (svc, sha) = (Svc, _job.Sha256);
-        _ = Task.Run(async () =>
-        {
-            await Task.Delay(1500);
-            try
+        // Trial files, models and scans of this one-shot edit go away.
+        var (svc, key) = (Svc, _key);
+        if (key != null)
+            _ = Task.Run(async () =>
             {
-                svc.Sessions.Delete(sha);
-            }
-            catch (Exception ex)
-            {
-                Log.Warning("Edit", $"删除编辑会话失败：{ex.Message}");
-            }
-        });
+                await Task.Delay(1500);
+                try
+                {
+                    svc.Sessions.Delete(key);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning("Edit", $"删除编辑会话失败：{ex.Message}");
+                }
+            });
         // A clip is only a comparison; the preview of the whole file stays with the session.
         if (_mode == Mode.Clip && _compareFile != null)
             TryDelete(_compareFile);

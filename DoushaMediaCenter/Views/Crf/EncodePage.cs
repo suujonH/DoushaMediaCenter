@@ -14,7 +14,7 @@ namespace DoushaMediaCenter.Views;
 
 /// <summary>
 /// 编码: edit the CRF of each video rung of the job's plan (written at once), test-encode short spans with the worker's
-/// exact arguments and compare the frames. Locked once the encode is confirmed. The window calls <see cref="Shutdown"/> on close.
+/// exact arguments and compare the frames. Locked once the encode is confirmed. CrfWindow calls <see cref="Shutdown"/> on close.
 /// </summary>
 public sealed class EncodePage : UserControl
 {
@@ -333,7 +333,7 @@ public sealed class EncodePage : UserControl
             _status.Text = "没有测试片段";
             return;
         }
-        var request = EncodeTestRequest.For(_plan, rung with { Crf = _crfs.GetValueOrDefault(rung.Id, rung.Crf) }, crfs, _spans.ToList());
+        var request = PlanCrf.TestRequest(_plan, rung with { Crf = _crfs.GetValueOrDefault(rung.Id, rung.Crf) }, crfs, _spans.ToList());
         BeginRun();
         _status.Text = "";
         try

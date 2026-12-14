@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\DoushaMediaCenter\DoushaMediaCenter.csproj" />
+    <ProjectReference Include="..\..\DoushaMedia.Shared\DoushaMedia.Shared.csproj" />
   </ItemGroup>
 
 </Project>

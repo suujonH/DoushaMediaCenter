@@ -30,3 +30,7 @@ MediaCenter 内置 MCP 服务，供 AI Agent 查询文件与媒体信息、推�
 
 工具：`list_files`、`get_file`、`find_orphans`、`add_files`、`list_tasks`、`get_task`、`list_presets`、`plan_transcode`、`queue_transcode`、`list_jobs`、`get_job`、`retry_job`、`cancel_job`、`list_workers`、`export_catalog`、`publish_catalog`、`get_settings`；媒体库：`list_libraries`、`list_library_items`、`search_metadata`、`add_to_library`、`delete_library_item`。
 资源：`doushamedia://architecture`（设计文档）、`doushamedia://schema`（resource.db 结构）。
+
+## 编辑器
+
+`DoushaMediaEditor`（同一仓库）是独立的视频编辑程序：打开视频文件 → 剪辑 / 修复 → 在原文件旁写出 `<名>.cut.mkv` / `<名>.fixed.mkv`（或另存为），再拖进 MediaCenter 导入。设置在 `%LOCALAPPDATA%\DoushaMediaEditor\settings.json`，需要 PATH 上的 ffmpeg/ffprobe 和装好 Tools/delogo 依赖的 Python。

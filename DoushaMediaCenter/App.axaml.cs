@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using DoushaMedia.Shared;
 using DoushaMediaCenter.Catalog;
 using DoushaMediaCenter.Cloudflare;
 using DoushaMediaCenter.Data;
@@ -31,6 +32,14 @@ public partial class App : Application
     public App()
     {
         Log.CaptureTrace();
+        // Shared code (mpv player, edit engine) logs through SharedLog.
+        SharedLog.Sink = (level, source, message) => Log.Write(level switch
+        {
+            SharedLogLevel.Debug => LogLevel.Debug,
+            SharedLogLevel.Info => LogLevel.Info,
+            SharedLogLevel.Warning => LogLevel.Warning,
+            _ => LogLevel.Error,
+        }, source, message);
         AppDatabase = AppDatabase.Prepare(AppContext.BaseDirectory);
         Database = ResourceDatabase.Prepare(AppContext.BaseDirectory);
         LegacyMigration.Run(AppDatabase, Database);
@@ -88,7 +97,7 @@ public partial class App : Application
         // Not Changed: progress reports would keep restarting the debounce while any job runs.
         Transcode.Store.ContentChanged += Publishing.Kick;
         Libraries.Store.Changed += Publishing.Kick;
-        Edit = new EditService(Pipeline);
+        Edit = new EditService(() => new EditSettings { Python = Pipeline.Value.Tools.Python }, () => Pipeline.Value.Storage.EffectiveWorkingDirectory);
         Mcp = new McpHost(this);
     }
 

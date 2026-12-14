@@ -1,9 +1,10 @@
 using Avalonia.Controls;
-using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Edit;
+using DoushaMediaEditor;
 
 namespace DoushaMediaCenter.Views.Settings;
 
-/// <summary>编辑: defaults for selection scanning, plus engine and model paths.</summary>
+/// <summary>The editor's settings: defaults for selection scanning, the working folder, engine and model paths.</summary>
 public sealed class EditSettingsView : UserControl
 {
     private sealed record IntervalOption(string Text, double Value)
@@ -13,7 +14,7 @@ public sealed class EditSettingsView : UserControl
 
     public EditSettingsView()
     {
-        var settings = App.Current.Pipeline;
+        var settings = App.Current.Settings;
         var edit = settings.Value.Edit;
         var form = new SettingsForm(settings.Save);
 
@@ -22,10 +23,13 @@ public sealed class EditSettingsView : UserControl
             .Select(v => new IntervalOption(v == 0 ? "每帧" : $"{v:0.##} 秒", v)).ToList();
         form.Choice("扫描间隔", intervals, () => intervals.First(o => o.Value == edit.EffectiveInterval),
             v => edit.ScanInterval = v.Value);
-        form.Tip("新选区的默认间隔，可在编辑窗口里逐个修改");
+        form.Tip("新选区的默认间隔，可在窗口里逐个修改");
         form.Slider("检测阈值", () => edit.Threshold, v => edit.Threshold = v, 0.05, 0.95, 0.05, "0.00");
 
         var advanced = form.Advanced();
+        advanced.Folder("工作目录", () => settings.Value.WorkingDirectory, v => settings.Value.WorkingDirectory = v,
+            EditorPaths.DefaultWorkingDirectory);
+        advanced.Tip("试看文件、模型和扫描结果放在这里，窗口关闭时删除");
         advanced.Text("Python", () => edit.Python, v => edit.Python = string.IsNullOrWhiteSpace(v) ? "python" : v.Trim());
         advanced.Folder("LTX 模型目录", () => edit.LtxModel, v => edit.LtxModel = v ?? "");
         advanced.Text("基础检测模型", () => edit.BaseModel, v => edit.BaseModel = v ?? "");

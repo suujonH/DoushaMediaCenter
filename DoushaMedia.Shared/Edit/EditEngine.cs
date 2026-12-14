@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
-using DoushaMediaCenter.Logging;
+using DoushaMedia.Shared;
 
 namespace DoushaMediaCenter.Edit;
 
@@ -36,11 +36,11 @@ public static class EditEngine
         Process process;
         try
         {
-            process = Process.Start(start) ?? throw new EditEngineException("无法启动 Python（设置 › 编辑 › 高级）");
+            process = Process.Start(start) ?? throw new EditEngineException("无法启动 Python，请在设置里检查 Python 路径");
         }
         catch (Win32Exception)
         {
-            throw new EditEngineException("无法启动 Python（设置 › 编辑 › 高级）");
+            throw new EditEngineException("无法启动 Python，请在设置里检查 Python 路径");
         }
 
         using (process)
@@ -97,7 +97,7 @@ public static class EditEngine
             cancellationToken.ThrowIfCancellationRequested();
             if (process.ExitCode != 0 || error != null)
             {
-                Log.Warning("Edit", string.Join("\n", errors));
+                SharedLog.Warning("Edit", string.Join("\n", errors));
                 throw new EditEngineException(error ?? $"处理失败（退出码 {process.ExitCode}）");
             }
             return result ?? throw new EditEngineException("没有得到结果");

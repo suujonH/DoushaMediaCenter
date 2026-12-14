@@ -1,5 +1,4 @@
 using System.Text.Json;
-using DoushaMediaCenter.Transcode;
 
 namespace DoushaMediaCenter.Edit;
 
@@ -12,13 +11,7 @@ public static class EncodeTest
 /// <summary>One test encode: a rung's exact video arguments at several CRFs over several source spans (seconds).</summary>
 public sealed record EncodeTestRequest(
     string Codec, int Width, int Height, int MaxKbps, string Preset, int SegmentSeconds, bool Deinterlace, bool Tonemap,
-    IReadOnlyList<double> Crfs, IReadOnlyList<(double Start, double End)> Spans, int Frames = 12, int Dark = 2)
-{
-    public static EncodeTestRequest For(TranscodePlan plan, VideoRung rung, IReadOnlyList<double> crfs,
-        IReadOnlyList<(double Start, double End)> spans) =>
-        new(rung.Codec, rung.Width, rung.Height, rung.MaxKbps, plan.Preset, plan.SegmentSeconds, plan.Deinterlace, plan.TonemapHdr,
-            crfs, spans);
-}
+    IReadOnlyList<double> Crfs, IReadOnlyList<(double Start, double End)> Spans, int Frames = 12, int Dark = 2);
 
 public sealed record EncodeSpanInfo(double Start, double End, int Frames);
 

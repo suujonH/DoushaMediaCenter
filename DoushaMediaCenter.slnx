@@ -1,4 +1,7 @@
 <Solution>
+  <Project Path="DoushaMedia.Shared/DoushaMedia.Shared.csproj" />
   <Project Path="DoushaMediaCenter/DoushaMediaCenter.csproj" />
+  <Project Path="DoushaMediaEditor/DoushaMediaEditor.csproj" />
   <Project Path="tests/DoushaMediaCenter.Tests/DoushaMediaCenter.Tests.csproj" />
+  <Project Path="tests/DoushaMediaEditor.Tests/DoushaMediaEditor.Tests.csproj" />
 </Solution>

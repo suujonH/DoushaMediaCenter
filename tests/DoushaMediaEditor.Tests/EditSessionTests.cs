@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using DoushaMediaCenter.Edit;
 
-namespace DoushaMediaCenter.Tests;
+namespace DoushaMediaEditor.Tests;
 
 public sealed class EditSessionTests
 {
@@ -10,7 +10,7 @@ public sealed class EditSessionTests
     [Fact]
     public void Session_survives_a_save_and_load()
     {
-        using var db = new TestDatabase();
+        using var db = new TempDirectory();
         var store = new EditSessionStore(() => db.Directory);
         var session = new EditSessionFile
         {
@@ -46,7 +46,7 @@ public sealed class EditSessionTests
     [Fact]
     public void A_single_box_session_loads_as_one_box()
     {
-        using var db = new TestDatabase();
+        using var db = new TempDirectory();
         var store = new EditSessionStore(() => db.Directory);
         Directory.CreateDirectory(store.DirectoryOf(Sha));
         File.WriteAllText(Path.Combine(store.DirectoryOf(Sha), "session.json"),
@@ -57,7 +57,7 @@ public sealed class EditSessionTests
     [Fact]
     public void Mosaic_selections_of_old_sessions_are_dropped()
     {
-        using var db = new TestDatabase();
+        using var db = new TempDirectory();
         var store = new EditSessionStore(() => db.Directory);
         Directory.CreateDirectory(store.DirectoryOf(Sha));
         File.WriteAllText(Path.Combine(store.DirectoryOf(Sha), "session.json"),
@@ -68,7 +68,7 @@ public sealed class EditSessionTests
     [Fact]
     public void Missing_or_corrupt_session_gives_an_empty_one()
     {
-        using var db = new TestDatabase();
+        using var db = new TempDirectory();
         var store = new EditSessionStore(() => db.Directory);
         Assert.Empty(store.Load(Sha).Selections);
 
@@ -82,7 +82,7 @@ public sealed class EditSessionTests
     [Fact]
     public void Delete_removes_the_whole_directory()
     {
-        using var db = new TestDatabase();
+        using var db = new TempDirectory();
         var store = new EditSessionStore(() => db.Directory);
         store.Save(Sha, new EditSessionFile());
         Directory.CreateDirectory(Path.Combine(store.DirectoryOf(Sha), "trial"));
@@ -109,7 +109,7 @@ public sealed class EditSessionTests
         }
     }
 
-    private static string Script(TestDatabase db, string name, string code)
+    private static string Script(TempDirectory db, string name, string code)
     {
         var path = Path.Combine(db.Directory, name);
         File.WriteAllText(path, code);
@@ -121,7 +121,7 @@ public sealed class EditSessionTests
     {
         if (!HasPython(out var python))
             return;
-        using var db = new TestDatabase();
+        using var db = new TempDirectory();
         var script = Script(db, "ok.py", """
             import json, sys
             print("not json noise", flush=True)
@@ -142,7 +142,7 @@ public sealed class EditSessionTests
     {
         if (!HasPython(out var python))
             return;
-        using var db = new TestDatabase();
+        using var db = new TempDirectory();
         var script = Script(db, "fail.py", """
             import json, sys
             print(json.dumps({"event": "progress", "stage": "load", "done": None, "text": "t"}), flush=True)
@@ -161,7 +161,7 @@ public sealed class EditSessionTests
     {
         if (!HasPython(out var python))
             return;
-        using var db = new TestDatabase();
+        using var db = new TempDirectory();
         var empty = Script(db, "empty.py", "print('{\"event\": \"progress\"}', flush=True)\n");
         var e1 = await Assert.ThrowsAsync<EditEngineException>(() => EditEngine.RunAsync(python, empty, [], _ => { }, CancellationToken.None));
         Assert.Equal("没有得到结果", e1.Message);
@@ -174,7 +174,7 @@ public sealed class EditSessionTests
     [Fact]
     public async Task Missing_python_is_reported()
     {
-        using var db = new TestDatabase();
+        using var db = new TempDirectory();
         var e = await Assert.ThrowsAsync<EditEngineException>(() =>
             EditEngine.RunAsync(Path.Combine(db.Directory, "no-such-python.exe"), "x.py", [], _ => { }, CancellationToken.None));
         Assert.Contains("Python", e.Message);
@@ -185,7 +185,7 @@ public sealed class EditSessionTests
     {
         if (!HasPython(out var python))
             return;
-        using var db = new TestDatabase();
+        using var db = new TempDirectory();
         var pidFile = Path.Combine(db.Directory, "pid.txt");
         var script = Script(db, "slow.py", """
             import json, os, sys, time

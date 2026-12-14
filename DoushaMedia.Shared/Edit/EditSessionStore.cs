@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using DoushaMediaCenter.Logging;
+using DoushaMedia.Shared;
 
 namespace DoushaMediaCenter.Edit;
 
@@ -34,7 +34,7 @@ public sealed class EditSessionStore(Func<string> workingDirectory)
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
-            Log.Warning("Edit", $"读取编辑会话失败：{e.Message}");
+            SharedLog.Warning("Edit", $"读取编辑会话失败：{e.Message}");
         }
         return new EditSessionFile();
     }
@@ -61,7 +61,7 @@ public sealed class EditSessionStore(Func<string> workingDirectory)
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Log.Warning("Edit", $"删除编辑会话失败：{e.Message}");
+            SharedLog.Warning("Edit", $"删除编辑会话失败：{e.Message}");
         }
     }
 }

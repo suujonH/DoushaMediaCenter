@@ -9,17 +9,16 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using DoushaMediaCenter.Controls;
-using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Edit;
-using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Playback;
 using DoushaMediaCenter.Playback.Mpv;
+using DoushaMediaEditor;
 
 namespace DoushaMediaCenter.Views;
 
 /// <summary>
 /// 剪辑: mark time ranges on the original, delete them with a smart cut (EditService.CutAsync), review the result
-/// against the original and replace the file. Owns its player; the window calls <see cref="Shutdown"/> when it closes.
+/// against the original and save it as a new file (EditorOutput). Owns its player; the window calls <see cref="Shutdown"/> when it closes.
 /// </summary>
 public sealed class CutPage : UserControl
 {
@@ -27,11 +26,9 @@ public sealed class CutPage : UserControl
 
     private static readonly Color Mark = Color.Parse("#E5484D");
 
-    private readonly TranscodeJobRecord _job;
+    private readonly string _key;
     private readonly string _source;
     private readonly MediaGeometry _geometry;
-    private readonly Action<TranscodeJobRecord> _replaced;
-    private readonly Action _close;
     private readonly MpvPlayer _player = new();
     private readonly CancellationTokenSource _lifetime = new();
 
@@ -65,13 +62,16 @@ public sealed class CutPage : UserControl
     private readonly ToggleButton _original = new() { Content = "原片", Padding = new Thickness(16, 5) };
     private readonly ToggleButton _cutShown = new() { Content = "剪辑后", Padding = new Thickness(16, 5) };
     private readonly Button _back = new() { Content = "继续调整", Padding = new Thickness(16, 5) };
-    private readonly Button _replace = new() { Content = "替换", Classes = { "accent" }, Padding = new Thickness(16, 5) };
+    private readonly Button _save = new() { Content = "保存", Classes = { "accent" }, Padding = new Thickness(16, 5) };
+    private readonly Button _saveAs = new() { Content = "另存为…", Padding = new Thickness(16, 5) };
+    private readonly Button _reveal = new() { Content = "在文件夹中显示", Padding = new Thickness(16, 5) };
 
     private List<(double Start, double End)> _removed = [];
     private double? _in, _out;
     private bool _review;
     private bool _showCut;
     private string? _cutFile;
+    private string? _savedPath;
     private List<(double Start, double End)> _cutRemoved = [];
     private CancellationTokenSource? _runCts;
     private (string Path, double At)? _pendingSeek;
@@ -87,13 +87,11 @@ public sealed class CutPage : UserControl
     private EditService Svc => App.Current.Edit;
     private double Duration => _geometry.Duration;
 
-    public CutPage(TranscodeJobRecord job, string source, MediaGeometry geometry, Action<TranscodeJobRecord> replaced, Action close)
+    public CutPage(string source, string sessionKey, MediaGeometry geometry)
     {
-        _job = job;
         _source = source;
+        _key = sessionKey;
         _geometry = geometry;
-        _replaced = replaced;
-        _close = close;
         // Editing never plays sound.
         _player.SetMuted(true);
         Content = Build();
@@ -123,7 +121,7 @@ public sealed class CutPage : UserControl
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center,
-            Children = { _cancel, _output, _original, _cutShown, _back, _replace },
+            Children = { _cancel, _output, _original, _cutShown, _back, _reveal, _saveAs, _save },
         };
         var info = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { _status, _bar } };
         var bottom = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 4, 0, 0) };
@@ -212,7 +210,9 @@ public sealed class CutPage : UserControl
         _original.Click += (_, _) => SwitchTo(cut: false);
         _cutShown.Click += (_, _) => SwitchTo(cut: true);
         _back.Click += (_, _) => BackToMarking();
-        _replace.Click += (_, _) => _ = ReplaceAsync();
+        _save.Click += (_, _) => _ = SaveAsync(null);
+        _saveAs.Click += (_, _) => _ = SaveAsAsync();
+        _reveal.Click += (_, _) => { if (_savedPath != null) EditorOutput.Reveal(_savedPath); };
 
         AttachedToVisualTree += (_, e) =>
         {
@@ -338,7 +338,7 @@ public sealed class CutPage : UserControl
         _status.Text = "正在分析音频";
         try
         {
-            _grid = await Svc.CutGridAsync(_job.Sha256, _source, _lifetime.Token);
+            _grid = await Svc.CutGridAsync(_key, _source, _lifetime.Token);
             _status.Text = "";
         }
         catch (OperationCanceledException)
@@ -348,7 +348,7 @@ public sealed class CutPage : UserControl
         catch (Exception e)
         {
             // Any frame then; audio may be cut up to one packet off.
-            Log.Warning("Edit", $"分析 {_job.FileName} 的剪切点失败：{e.Message}");
+            Log.Warning("Edit", $"分析 {Path.GetFileName(_source)} 的剪切点失败：{e.Message}");
             _grid = null;
             _status.Text = "";
         }
@@ -404,7 +404,7 @@ public sealed class CutPage : UserControl
         Refresh();
     }
 
-    // ---- output, review, replacing ----
+    // ---- output, review, saving ----
 
     private Progress<EngineProgress> RunProgress() => new(p =>
     {
@@ -441,10 +441,11 @@ public sealed class CutPage : UserControl
         _status.Text = "";
         try
         {
-            var file = await Svc.CutAsync(_job.Sha256, _source, removed, RunProgress(), _runCts!.Token);
+            var file = await Svc.CutAsync(_key, _source, removed, RunProgress(), _runCts!.Token);
             if (_closed)
                 return;
             _cutFile = file;
+            _savedPath = null;
             _cutRemoved = removed;
             _review = true;
             _showCut = true;
@@ -458,7 +459,7 @@ public sealed class CutPage : UserControl
         }
         catch (Exception e)
         {
-            Log.Error("Edit", $"剪辑 {_job.FileName} 失败：{e.Message}");
+            Log.Error("Edit", $"剪辑 {Path.GetFileName(_source)} 失败：{e.Message}");
             if (!_closed)
                 _status.Text = $"失败：{e.Message}";
         }
@@ -491,6 +492,7 @@ public sealed class CutPage : UserControl
         _review = false;
         _showCut = false;
         _cutFile = null;
+        _savedPath = null;
         _status.Text = "";
         OpenAt(_source, original);
         if (file != null)
@@ -498,52 +500,55 @@ public sealed class CutPage : UserControl
         Refresh();
     }
 
-    private async Task ReplaceAsync()
+    private async Task SaveAsync(string? target)
     {
         if (!_review || _cutFile == null || _runCts != null)
             return;
-        var transcode = App.Current.Transcode;
-        if (transcode.ReplaceBlockedReason(_job.Sha256) is { } blocked)
-        {
-            _status.Text = $"{blocked}。剪辑文件已保留，可稍后再替换";
-            return;
-        }
+        var overwrite = target != null;
         var file = _cutFile;
-        var sha = _job.Sha256;
-        var at = OriginalPosition();
-        // The player holds the files open; the replacement has to be able to delete the old one.
-        _player.Stop();
+        target ??= EditorOutput.NextFree(_source, "cut", Path.GetExtension(file));
         BeginRun();
-        var progress = new Progress<(double Done, string Text)>(p =>
+        _status.Text = "正在保存";
+        var progress = new Progress<double>(p =>
         {
+            if (_closed)
+                return;
             _bar.IsIndeterminate = false;
-            _bar.Value = p.Done;
-            _status.Text = $"{p.Text}  {p.Done:P0}";
+            _bar.Value = p;
+            _status.Text = $"正在保存  {p:P0}";
         });
         try
         {
-            var token = _runCts!.Token;
-            await Task.Run(() => transcode.ReplaceWithFileAsync(sha, file, remeasure: true, token, progress));
-            Svc.Sessions.Delete(sha);
-            if (transcode.Store.Get(_job.Id) is { } updated)
-                _replaced(updated);
-            _close();
-            return;
+            await EditorOutput.SaveCopyAsync(file, target, _source, overwrite, progress, _runCts!.Token);
+            _savedPath = target;
+            if (!_closed)
+                _status.Text = $"已保存：{target}";
+            Log.Info("Edit", $"已保存 {target}");
         }
         catch (OperationCanceledException)
         {
             if (!_closed)
                 _status.Text = "已取消";
         }
-        catch (Exception e)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            Log.Error("Edit", $"替换 {_job.FileName} 失败：{e.Message}");
+            Log.Error("Edit", $"保存 {target} 失败：{e.Message}");
             if (!_closed)
-                _status.Text = $"替换失败：{e.Message}";
+                _status.Text = $"保存失败：{e.Message}（可用「另存为…」换个位置）";
         }
-        EndRun();
-        if (!_closed)
-            OpenAt(_showCut ? file : _source, _showCut ? CutRanges.ToCut(_cutRemoved, at) : at);
+        finally
+        {
+            EndRun();
+        }
+    }
+
+    private async Task SaveAsAsync()
+    {
+        if (!_review || _cutFile == null || _runCts != null || TopLevel.GetTopLevel(this) is not { } top)
+            return;
+        var path = await EditorOutput.PickSaveAsAsync(top, _source, "cut", Path.GetExtension(_cutFile));
+        if (path != null)
+            await SaveAsync(path);
     }
 
     private static void TryDelete(string path)
@@ -603,8 +608,9 @@ public sealed class CutPage : UserControl
         _output.IsVisible = marking;
         _output.IsEnabled = !running && _removed.Count > 0;
         _cancel.IsVisible = running;
-        _original.IsVisible = _cutShown.IsVisible = _back.IsVisible = _replace.IsVisible = _review;
-        _original.IsEnabled = _cutShown.IsEnabled = _back.IsEnabled = _replace.IsEnabled = !running;
+        _original.IsVisible = _cutShown.IsVisible = _back.IsVisible = _save.IsVisible = _saveAs.IsVisible = _review;
+        _reveal.IsVisible = _review && _savedPath != null;
+        _original.IsEnabled = _cutShown.IsEnabled = _back.IsEnabled = _save.IsEnabled = _saveAs.IsEnabled = _reveal.IsEnabled = !running;
         _original.IsChecked = !_showCut;
         _cutShown.IsChecked = _showCut;
     }

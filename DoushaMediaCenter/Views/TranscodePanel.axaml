@@ -14,6 +14,7 @@
                 <ListBox.ContextMenu>
                     <ContextMenu x:Name="JobMenu">
                         <MenuItem x:Name="SettingsItem" Header="转码设置…" />
+                        <MenuItem x:Name="CrfItem" Header="选择 CRF…" />
                         <Separator />
                         <MenuItem x:Name="ConfirmItem" Header="确认编码" />
                         <MenuItem x:Name="PresetItem" Header="更改预设" />
@@ -21,7 +22,6 @@
                         <MenuItem x:Name="CancelItem" Header="取消" />
                         <MenuItem x:Name="UploadItem" Header="上传到分发桶" />
                         <MenuItem x:Name="LibraryItem" Header="加入媒体库…" />
-                        <MenuItem x:Name="ProcessItem" Header="编辑…" />
                         <Separator />
                         <MenuItem x:Name="CopyErrorItem" Header="复制错误信息" />
                         <MenuItem x:Name="RemoveItem" Header="从列表移除" />

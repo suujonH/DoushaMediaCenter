@@ -3,21 +3,20 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using DoushaMediaCenter.Settings;
 
 namespace DoushaMediaCenter.Edit;
 
-/// <summary>The edit window's work through EditEngine, cached per file.</summary>
-public sealed class EditService(JsonSettings<PipelineSettings> settings)
+/// <summary>Edit work through EditEngine, cached per session key (sha256 parameters: any stable per-file key).</summary>
+public sealed class EditService(Func<EditSettings> settings, Func<string> workingDirectory)
 {
     /// <summary>One GPU job at a time (training, scanning, removing).</summary>
     private static readonly SemaphoreSlim Gpu = new(1, 1);
     private static readonly ConcurrentDictionary<string, MediaGeometry> InfoCache = new();
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-    public EditSessionStore Sessions { get; } = new(() => settings.Value.Storage.EffectiveWorkingDirectory);
+    public EditSessionStore Sessions { get; } = new(workingDirectory);
 
-    private EditSettings Edit => settings.Value.Edit;
+    private EditSettings Edit => settings();
 
     public async Task<MediaGeometry> InfoAsync(string source, CancellationToken ct)
     {

@@ -8,6 +8,7 @@
 | 项目 | 技术 | 职责 |
 | --- | --- | --- |
 | DoushaMediaCenter | .NET 10 + Avalonia，Windows 桌面 | 管理端全部：拖入、分析、编辑、码率选择、归档上传、**转码任务分发服务器**、结果登记、缩略图、VMAF、媒体库与刮削、把同步表推送给 Backend（§10）、一键部署 Cloudflare Worker（§12）、MCP 服务 |
+| DoushaMediaEditor | .NET 10 + Avalonia，Windows 桌面 | 独立视频编辑器：打开视频文件 → 剪辑（删除时间段，智能剪切）或修复（去台标/文字：选区检测、微调、LTX 重绘）→ 在原文件旁写出新文件（`<名>.cut.mkv` / `<名>.fixed.mkv`），由用户拖入 MediaCenter 作为新文件导入；不读写 MediaCenter 的数据库与设置。脚本 `Tools/delogo`（在 DoushaMedia.Shared 里，两个程序共用）。 |
 | DoushaMediaWorker | .NET 10 控制台，win-x64 / linux-x64 | 只做转码：轮询 MediaCenter 领任务 → 从预签名 URL 下载源（归档对象或暂存 `source/<sha256>`）→ 转码 → 上传产物到 MediaCenter 指定的流媒体存储 → 上报文件清单；MediaCenter 不可达时把结果交给 Backend（§11）。自更新（GitHub Release 轮询） |
 | DoushaMediaBackend | `server/`：TypeScript（零依赖，自写路由），Cloudflare Worker + D1 + KV，或 Node + SQLite（`node:sqlite`） | 播放服务：读 MediaCenter 同步来的表（§3、§10），提供 **Jellyfin 兼容 API（只到播放为止，不含管理端）**、Web 用的扩展 API `/dousha/v1`、同步 `/sync/v1`、远端报告 `/report/v1`、用户管理 `/admin/v1/users`、存储代理 `/media/…`，并托管 Web（`/web/`）。不刮削、不实时转码。**遗留**：旧的 .NET 10 版本（读 `catalog.db`，§6）暂留在仓库中，是否退役待用户决定 |
 | DoushaMediaWeb | jellyfin-vue 分支（Vue 3 + Vite） | Web 客户端：Jellyfin 能力 + Dousha 扩展（Session 内图片/音乐、分类与子资源排序） |
@@ -17,7 +18,7 @@
 ## 2. 文件级流程（视频）
 
 1. **拖入**：MediaCenter 计算 SHA-256（大小+修改时间相同则跳过）、ffprobe、读包分析（码率、可变帧率、**每秒码率**）、隔行检测（声明隔行时用 idet 抽样 500 帧，隔行帧 ≥2% 记为隔行 → plan.deinterlace）、HDR（color_transfer 为 PQ/HLG → plan.tonemapHdr）、提取内嵌图片。已登记文件缺少后加的检测项（Interlaced 为空）时，再次添加会重新分析。信息写本地 `resource.db`，拖入文件的本地路径记在 `File.LocalPath`（不显示，供之后优先使用本地资源）。读取时本地有原片用本地，没有直接读 NAS 归档；工作目录只放编辑时需要完整下载的文件。
-2. **编辑（可选，流程化）**：编辑元数据（MediaCenter 元数据面板是选中视频的预览，按 文件/视频/章节/音频/字幕/额外数据 分组，只读查看（单选播放用的音轨与字幕，强制字幕始终显示；点章节时间跳转并暂停）；唯一的修改是「额外数据」的「删除属性和个人信息」：弹窗列出 ffprobe 读到的文件标签，确认后显示进度，无损重封装去掉这些标签（只写标准标签、不写 ffmpeg 自己的 encoder/创建时间，TS 转 MKV），同时更新本地原片（旧文件进回收站）与 NAS 归档，不上传分发桶；文件因此得到新 Sha256，resource.db 各表改指新 Sha256，未完成的任务回到待确认。需要重新编码的输出设置（编码、码率、保留/丢弃轨道等）在「转码设置」窗口编辑，存 `MediaEdit`，随文件改名保留。发布 catalog 时文件标题用作未分类条目名，发行商和其他标签写进 Item.Extra）、删除音轨、去广告（无损剪切）、去水印（任务列表右键「编辑…」窗口，任何任务状态、本地或 NAS 有文件即可打开）：左侧「选区」，每个选区可切换类型——目标（框选一次后自动标注并现场微调 RF-DETR 分割模型，按间隔扫描全片）、区域（框选区域本身为遮罩，按检测到的出现时段生效，用于跑马灯、固定或轮换的广告字）、马赛克（内置 rfdetr-v6，无需框选）；时间轴每个选区一行显示检测到的时段，右侧「范围」可跳转或删除；扫描间隔与阈值默认值在设置「编辑」。去除用 LTX-Video 13B distilled 按逐帧遮罩（采样间插值、扩展）重绘：「试看」只处理选中范围（或当前位置前后 10 秒）对比原片，「预览去除」输出整片到临时目录，确认后替换（与「删除属性和个人信息」一样替换本地原片与 NAS 归档、得到新 Sha256；文件正在归档、上传或转码时不能替换）。脚本 `Tools/delogo/edit.py`（JSON 行协议），模型路径在设置「编辑 › 高级」。）、字幕处理（校对、生成、时间轴对齐）。编辑产生新文件 = 新 Sha256，旧记录删旧插新（见 resource.db 约定）。
+2. **编辑（可选，流程化）**：编辑元数据（MediaCenter 元数据面板是选中视频的预览，按 文件/视频/章节/音频/字幕/额外数据 分组，只读查看（单选播放用的音轨与字幕，强制字幕始终显示；点章节时间跳转并暂停）；唯一的修改是「额外数据」的「删除属性和个人信息」：弹窗列出 ffprobe 读到的文件标签，确认后显示进度，无损重封装去掉这些标签（只写标准标签、不写 ffmpeg 自己的 encoder/创建时间，TS 转 MKV），同时更新本地原片（旧文件进回收站）与 NAS 归档，不上传分发桶；文件因此得到新 Sha256，resource.db 各表改指新 Sha256，未完成的任务回到待确认。需要重新编码的输出设置（编码、码率、保留/丢弃轨道等）在「转码设置」窗口编辑，存 `MediaEdit`，随文件改名保留。发布 catalog 时文件标题用作未分类条目名，发行商和其他标签写进 Item.Extra）、删除音轨、去广告、去水印（在独立程序 DoushaMediaEditor 里完成：打开视频文件 → 剪辑或修复 → 在原文件旁写出新文件，再拖入 MediaCenter 作为新文件导入）。转码列表右键「选择 CRF…」对计划中的档位做本地试编码（与 Worker 参数一致），比较画面后写回该任务的 CRF（确认编码前可改）、字幕处理（校对、生成、时间轴对齐）。编辑产生新文件 = 新 Sha256，旧记录删旧插新（见 resource.db 约定）。
 3. **选择码率**：用户选定阶梯（分辨率×编码×CRF/上限）后，加入转码列表。允许先转码，之后再分类、归档、入库。
 4. **任务阶段**：每个转码任务分五个阶段，各自记录状态（未开始/进行中/暂停/完成/失败）与进度（`JobStage` 表）。失败不自动重试，由用户点该阶段重试；进行中的阶段可暂停、继续。任务状态在 MediaCenter 内另有 Pending（未确认或已暂停）、Queued（等待领取）。
 5. **目标流程**：全部以本地 DB 为准——归档完成后只信 `File.ArchivePath`，不再检查 NAS；不考虑多个 MediaCenter 同时更新，也不考虑归档目录被外部修改（所有修改都经过 MediaCenter）。
@@ -33,7 +34,7 @@
 | 完成 | MediaCenter | 一个事务：任务 Completed；新增 `TranscodeOutput`（Id = `<jobId>-<attempt>`）；`File.OutputId` 指向新产物，旧产物 Retired 并排入清理（1 小时后删前缀）；释放等待该 sha 的旧归档回收站；文件不在任何条目 → 在「未分类」库建 Video 条目（真实 uuid，替换后不变）。删除 `source/<sha256>`。触发发布。 |
 | 失败 / 失联 / 暂停 / 取消 | MediaCenter | 状态同 §4 约定；本次领取的输出前缀排入清理（10 分钟后删除，等 Worker 收到 409 停手）。 |
 | 整理 | 用户 | 媒体库面板：「未分类」只含已转码条目；拖入媒体后归档按固定格式重命名（`ArchiveOrganizer`，只按 DB 计算，移动后改 DB，规则见 §5）。 |
-| 替换（编辑窗口 / 删除属性） | MediaCenter | 任何状态都可以：停掉本地归档/上传，运行中的任务收回（409）并清理部分产物；旧归档移到 `.replaced/` 回收站，新内容写到同一命名位置；`FileRekey` 迁到新 sha（`Uid`、`OutputId`、条目都跟着走）；旧产物继续提供播放；没有未完成任务时自动加一个 Pending 任务（仍需用户确认编码）。新产物完成 → 旧产物与回收站清理。 |
+| 替换（删除属性） | MediaCenter | 任何状态都可以：停掉本地归档/上传，运行中的任务收回（409）并清理部分产物；旧归档移到 `.replaced/` 回收站，新内容写到同一命名位置；`FileRekey` 迁到新 sha（`Uid`、`OutputId`、条目都跟着走）；旧产物继续提供播放；没有未完成任务时自动加一个 Pending 任务（仍需用户确认编码）。新产物完成 → 旧产物与回收站清理。 |
 | 缩略图（用户手动开始） | MediaCenter | 通过 HTTP Range 拉取 HLS 产物截取原图，原图存本地 `resource.db`，按设置缩小后存进 catalog.db。 |
 | VMAF（按需） | MediaCenter | 下载产物自行计算，永久保存在本地 `resource.db`。 |
 | 发布 | MediaCenter | 媒体库、刮削信息、产物信息变更后，由 `SyncService` 按同步协议（§10）把同步表推送给 Backend（图片先上传到默认流媒体存储，§5）。旧 C# Backend 的「生成 catalog.db 并上传」（§6）为遗留。 |
