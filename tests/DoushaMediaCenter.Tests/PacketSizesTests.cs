@@ -372,22 +372,7 @@ public sealed class PacketSizesTests : IDisposable
         Assert.Equal(analysis.VideoPackets.DurationMs, read.DurationMs);
     }
 
-    [Fact]
-    public async Task Cancelling_stops_the_read_and_leaves_no_ffprobe()
-    {
-        var path = Path.Combine(_dir, "long.mkv");
-        if (!await TryRunFfmpeg("-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=60",
-                "-c:v", "libx264", "-preset", "ultrafast", path))
-            return;
-        var before = Process.GetProcessesByName("ffprobe").Length;
-        using var cts = new CancellationTokenSource();
-        var task = Ffprobe.ReadVideoPacketsAsync(path, 0, 60, p => cts.Cancel(), cts.Token);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
-        await Task.Delay(300);
-        Assert.True(Process.GetProcessesByName("ffprobe").Length <= before);
-    }
-
-    private static async Task<bool> TryRunFfmpeg(params string[] args)
+    internal static async Task<bool> TryRunFfmpeg(params string[] args)
     {
         try
         {
@@ -404,5 +389,46 @@ public sealed class PacketSizesTests : IDisposable
         {
             return false;
         }
+    }
+}
+
+/// <summary>Counts ffprobe processes machine-wide, so it runs alone: other tests start ffprobe too.</summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class ProcessCountCollection
+{
+    public const string Name = "Process count";
+}
+
+[Collection(ProcessCountCollection.Name)]
+public sealed class PacketReadCancelTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "dousha-test-" + Guid.NewGuid().ToString("N"));
+
+    public PacketReadCancelTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_dir, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    [Fact]
+    public async Task Cancelling_stops_the_read_and_leaves_no_ffprobe()
+    {
+        var path = Path.Combine(_dir, "long.mkv");
+        if (!await PacketSizesTests.TryRunFfmpeg("-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=60",
+                "-c:v", "libx264", "-preset", "ultrafast", path))
+            return;
+        var before = Process.GetProcessesByName("ffprobe").Length;
+        using var cts = new CancellationTokenSource();
+        var task = Ffprobe.ReadVideoPacketsAsync(path, 0, 60, p => cts.Cancel(), cts.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        await Task.Delay(300);
+        Assert.True(Process.GetProcessesByName("ffprobe").Length <= before);
     }
 }
