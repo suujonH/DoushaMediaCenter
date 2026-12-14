@@ -265,6 +265,9 @@ public partial class TranscodePanel : UserControl
         }
         foreach (var gone in byId.Values)
             _rows.Remove(gone);
+        // The shown job went away (selected or not): let the player and metadata let go of it.
+        if (_shown != null && byId.ContainsKey(_shown.Id))
+            Show(SelectedRows().LastOrDefault());
 
         EmptyText.IsVisible = _rows.Count == 0;
         if (!Summary.Text?.StartsWith("正在") ?? true)

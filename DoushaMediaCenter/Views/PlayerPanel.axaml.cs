@@ -217,6 +217,18 @@ public partial class PlayerPanel : UserControl
         Apply(_player.State);
     }
 
+    /// <summary>Drops the cued (or loaded) video: an empty player, as at startup.</summary>
+    public void Clear()
+    {
+        _cue = null;
+        _loadedKey = null;
+        _cueSeek = null;
+        _cueError = false;
+        if (_player.State.IsLoaded)
+            _player.Stop();
+        SetPoster(null);
+    }
+
     /// <summary>Opens a file directly (just for viewing, not from the transcode list), paused on its first frame.</summary>
     public void OpenDirect(string path)
     {

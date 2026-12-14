@@ -91,7 +91,18 @@ public partial class MainWindow : ChromeWindow
         playerPanel.FilesDropped += paths => _ = transcodePanel.AddDroppedAsync(paths);
         transcodePanel.JobSelected += job =>
         {
-            if (job == null || job.Id == _shownJob?.Id && job.Sha256 == _shownJob.Sha256)
+            if (job == null)
+            {
+                // Deselecting keeps the video shown; removing it from the list clears the player and metadata.
+                if (_shownJob != null && transcodePanel.AllJobs.All(j => j.Id != _shownJob.Id))
+                {
+                    _shownJob = null;
+                    _metadataPanel.ShowRecorded(null);
+                    _playerPanel.Clear();
+                }
+                return;
+            }
+            if (job.Id == _shownJob?.Id && job.Sha256 == _shownJob.Sha256)
                 return;
             ShowJob(job);
         };
@@ -114,6 +125,7 @@ public partial class MainWindow : ChromeWindow
         });
         if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
         {
+            _shownJob = null;
             _metadataPanel.ShowRecorded(null);
             _playerPanel.OpenDirect(path);
         }
