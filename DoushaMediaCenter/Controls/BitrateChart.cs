@@ -277,14 +277,16 @@ public sealed class BitrateChart : Control
         var vMin = series.SelectMany(sr => sr.Vmaf).Where(v => !double.IsNaN(v)).DefaultIfEmpty(0).Min();
         var vLow = Math.Clamp(Math.Floor((vMin - 2) / 5) * 5, 0, 90);
         var vRange = 100 - vLow;
-        double VmafY(double v) => plot.Bottom - Math.Clamp((v - vLow) / vRange, 0, 1) * plot.Height;
+        var bottom = plot.Bottom;
+        var height = plot.Height;
+        Func<double, double> vmafY = v => bottom - Math.Clamp((v - vLow) / vRange, 0, 1) * height;
         if (_hasVmaf)
         {
             var vStep = vRange <= 10 ? 2 : vRange <= 25 ? 5 : vRange <= 50 ? 10 : 20;
             for (var v = vLow; v <= 100 + 1e-9; v += vStep)
             {
                 var label = Text(v.ToString("0", CultureInfo.InvariantCulture), 11, TextBrush);
-                context.DrawText(label, new Point(plot.Right + 6, VmafY(v) - label.Height / 2));
+                context.DrawText(label, new Point(plot.Right + 6, vmafY(v) - label.Height / 2));
             }
             var title = Text("VMAF", 11, TextBrush);
             context.DrawText(title, new Point(plot.Right - title.Width - 4, plot.Top + 2));
@@ -394,7 +396,7 @@ public sealed class BitrateChart : Control
                 if (_hasVmaf)
                 {
                     var dashed = new Pen(brush, 1.5, new DashStyle([4, 3], 0));
-                    DrawSeries(context, dashed, plot.Left, series[k].Vmaf, VmafY);
+                    DrawSeries(context, dashed, plot.Left, series[k].Vmaf, vmafY);
                 }
             }
         }
