@@ -57,6 +57,7 @@ public sealed class LibraryPanel : UserControl
                 Edit(node);
         };
         _tree.ContextMenu = BuildContextMenu();
+        _tree.SelectionChanged += (_, _) => RaiseSelectedFiles();
         DragDrop.SetAllowDrop(_tree, true);
         _tree.AddHandler(PointerPressedEvent, OnPointerPressed, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         _tree.AddHandler(PointerMovedEvent, OnPointerMoved, handledEventsToo: true);
@@ -64,56 +65,15 @@ public sealed class LibraryPanel : UserControl
         _tree.AddHandler(DragDrop.DragOverEvent, OnDragOver);
         _tree.AddHandler(DragDrop.DropEvent, OnDrop);
 
-        var newLibrary = ToolButton("新建库", "新建媒体库");
-        newLibrary.Click += async (_, _) => await NewLibraryAsync();
-        var add = ToolButton("添加媒体…", "选择文件并刮削信息，加入所选位置（也可以把文件拖到这里）");
-        add.Click += (_, _) => AddMedia(Selected, null);
-        var edit = ToolButton("编辑…", "编辑所选项目的信息、图片和子项目顺序");
-        edit.Click += (_, _) =>
-        {
-            if (Selected is { } node)
-                Edit(node);
-        };
-        var delete = ToolButton("删除", "删除所选库或项目（文件本身保留）");
-        delete.Click += async (_, _) => await DeleteAsync(Selected);
-
-        var publish = ToolButton("发布", "立即发布到线上");
-        publish.Click += async (_, _) =>
-        {
-            publish.IsEnabled = false;
-            try
-            {
-                SetSummary(await App.Current.Publishing.PublishNowAsync());
-            }
-            catch (Exception e) when (e is not OperationCanceledException)
-            {
-                SetSummary("发布失败：" + e.Message);
-                Log.Error("Library", e.Message);
-            }
-            finally
-            {
-                publish.IsEnabled = true;
-            }
-        };
-
         _empty = new TextBlock
         {
-            Text = "还没有媒体库。点“新建库”开始。", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Text = "还没有媒体库。右键添加媒体库。", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Opacity = 0.6,
         };
         _summary = new TextBlock { Margin = new Thickness(10, 4), FontSize = 11, Opacity = 0.7 };
 
-        var toolbar = new Border
-        {
-            Padding = new Thickness(8, 6),
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Child = new WrapPanel { ItemSpacing = 6, LineSpacing = 6, Children = { newLibrary, add, edit, delete, publish } },
-        };
-        toolbar.Bind(Border.BorderBrushProperty, toolbar.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
         var root = new DockPanel();
-        DockPanel.SetDock(toolbar, Avalonia.Controls.Dock.Top);
         DockPanel.SetDock(_summary, Avalonia.Controls.Dock.Bottom);
-        root.Children.Add(toolbar);
         root.Children.Add(_summary);
         root.Children.Add(new Panel { Children = { _empty, _tree } });
         Content = root;
@@ -154,11 +114,38 @@ public sealed class LibraryPanel : UserControl
 
     private LibraryNode? Selected => _tree.SelectedItem as LibraryNode;
 
-    private static Button ToolButton(string text, string tip)
+    /// <summary>Files (SHA-256) of the selected library or item and everything under it; empty when nothing is selected.</summary>
+    public event Action<IReadOnlySet<string>>? SelectedFilesChanged;
+
+    private string? _raisedKey;
+    private bool _reloading;
+
+    private void RaiseSelectedFiles()
     {
-        var button = new Button { Content = text, Padding = new Thickness(10, 3), FontSize = 12 };
-        ToolTip.SetTip(button, tip);
-        return button;
+        if (_reloading)
+            return;
+        var node = Selected;
+        // Reload re-selects the same node; that is no new choice.
+        if (node?.Key == _raisedKey)
+            return;
+        _raisedKey = node?.Key;
+        if (node == null)
+        {
+            SelectedFilesChanged?.Invoke(new HashSet<string>());
+            return;
+        }
+        var ids = Flatten([node]).Where(n => n.Item != null).Select(n => n.Item!.Id).ToHashSet();
+        HashSet<string> shas;
+        try
+        {
+            shas = _service.Store.ListFiles().Where(f => ids.Contains(f.ItemId)).Select(f => f.Sha256).ToHashSet();
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException e)
+        {
+            Log.Error("Library", e.Message);
+            return;
+        }
+        SelectedFilesChanged?.Invoke(shas);
     }
 
     private static Control NodeView(LibraryNode node)
@@ -206,6 +193,8 @@ public sealed class LibraryPanel : UserControl
         }
 
         var byParent = items.ToLookup(i => (i.LibraryId, i.ParentId));
+        // Rebuilding drops and restores the selection; only a different result counts as a new choice.
+        _reloading = true;
         _roots.Clear();
         // 未分类 always comes first.
         foreach (var library in libraries.OrderBy(l => l.Id == LibraryStore.UnsortedId ? 0 : 1))
@@ -221,6 +210,8 @@ public sealed class LibraryPanel : UserControl
         SetSummary($"{libraries.Count} 个库 · {items.Count} 个项目 · {videos} 个视频" + (pending > 0 ? $"（{pending} 个未转码，发布时跳过）" : ""));
         if (selectedKey != null && Flatten(_roots).FirstOrDefault(n => n.Key == selectedKey) is { } again)
             _tree.SelectedItem = again;
+        _reloading = false;
+        RaiseSelectedFiles();
     }
 
     private void AddChildren(LibraryNode parent, string libraryId, string? parentId, ILookup<(string, string?), ItemRecord> byParent,
@@ -257,12 +248,25 @@ public sealed class LibraryPanel : UserControl
             menu.Items.Add(item);
             return item;
         }
+        Separator Line()
+        {
+            var line = new Separator();
+            menu.Items.Add(line);
+            return line;
+        }
+        // Empty space.
+        var newLibrary = Item("添加媒体库…", n => _ = NewLibraryAsync());
+        var blankLine = Line();
+        var publish = Item("立即发布", n => _ = PublishAsync());
+        // A library.
+        var addToLibrary = Item("添加媒体…", n => AddMedia(n, null));
+        var properties = Item("属性…", n => _ = PropertiesAsync(n));
+        // An item.
         var add = Item("添加媒体到此处…", n => AddMedia(n, null));
-        var newCollection = Item("新建媒体…", n => _ = NewContainerAsync(n, ItemKind.Collection));
         var newSession = Item("新建分组…", n => _ = NewContainerAsync(n, ItemKind.Session));
         var streaming = new MenuItem { Header = "流媒体存储" };
         menu.Items.Add(streaming);
-        menu.Items.Add(new Separator());
+        var itemLine1 = Line();
         var edit = Item("编辑…", n =>
         {
             if (n != null)
@@ -276,25 +280,68 @@ public sealed class LibraryPanel : UserControl
         var rename = Item("重命名…", n => _ = RenameAsync(n));
         var up = Item("上移", n => Shift(n, -1));
         var down = Item("下移", n => Shift(n, 1));
-        menu.Items.Add(new Separator());
+        var itemLine2 = Line();
         var delete = Item("删除", n => _ = DeleteAsync(n));
+        Control[] blankItems = [newLibrary, blankLine, publish];
+        Control[] libraryItems = [addToLibrary, properties];
+        Control[] itemItems = [add, newSession, streaming, itemLine1, edit, bitrate, rename, up, down, itemLine2, delete];
         menu.Opening += (_, _) =>
         {
             var n = Selected;
-            var container = n?.Library != null || n?.Item?.IsContainer == true;
-            var unsorted = n != null && IsUnsorted(n);
-            add.IsEnabled = (container || n == null) && !unsorted;
-            newCollection.IsEnabled = n?.Library != null && !unsorted;
-            newSession.IsEnabled = n?.Item?.Kind == ItemKind.Collection;
-            edit.IsEnabled = n != null && !(unsorted && n.Library != null);
-            bitrate.IsEnabled = n?.Item?.Kind == ItemKind.Video;
-            up.IsEnabled = down.IsEnabled = rename.IsEnabled = delete.IsEnabled = n != null && !(unsorted && n.Library != null);
+            foreach (var c in blankItems)
+                c.IsVisible = n == null;
+            foreach (var c in libraryItems)
+                c.IsVisible = n?.Library != null;
+            foreach (var c in itemItems)
+                c.IsVisible = n?.Item != null;
+            if (n == null)
+                return;
+            var unsorted = IsUnsorted(n);
+            if (n.Library != null)
+            {
+                // Nothing is added into 未分类 directly, and it cannot be renamed or deleted.
+                addToLibrary.IsEnabled = properties.IsEnabled = !unsorted;
+                return;
+            }
+            add.IsEnabled = n.Item!.IsContainer && !unsorted;
+            newSession.IsEnabled = n.Item.Kind == ItemKind.Collection;
+            bitrate.IsEnabled = n.Item.Kind == ItemKind.Video;
             // Streaming storage applies to a media (Collection) or a top-level Video.
-            streaming.IsEnabled = n?.Item is { } it && (it.Kind == ItemKind.Collection || it is { Kind: ItemKind.Video, ParentId: null });
+            streaming.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null };
             if (streaming.IsEnabled)
-                FillStreamingMenu(streaming, n!.Item!);
+                FillStreamingMenu(streaming, n.Item);
         };
         return menu;
+    }
+
+    private async Task PublishAsync()
+    {
+        try
+        {
+            SetSummary(await App.Current.Publishing.PublishNowAsync());
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            SetSummary("发布失败：" + e.Message);
+            Log.Error("Library", e.Message);
+        }
+    }
+
+    /// <summary>属性 of a library: name and category; deleting it is offered there too.</summary>
+    private async Task PropertiesAsync(LibraryNode? node)
+    {
+        if (node?.Library is not { } library || IsUnsorted(node) || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        var dialog = new LibraryPropertiesDialog(library, Flatten(node.Children).Count());
+        switch (await dialog.ShowDialog<LibraryPropertiesDialog.Outcome>(owner))
+        {
+            case LibraryPropertiesDialog.Outcome.Saved:
+                Run(() => _service.Store.UpdateLibrary(library.Id, dialog.NameText, dialog.Category));
+                break;
+            case LibraryPropertiesDialog.Outcome.Delete:
+                await DeleteAsync(node);
+                break;
+        }
     }
 
     private void FillStreamingMenu(MenuItem parent, ItemRecord item)
@@ -415,8 +462,7 @@ public sealed class LibraryPanel : UserControl
             else
                 (libraryId, parentId) = (at.Item.LibraryId, at.Item.ParentId);
         }
-        var window = new AddMediaWindow(_service, libraryId, parentId, paths);
-        window.Show(owner);
+        await AddMediaChooser.StartAsync(owner, _service, libraryId, parentId, paths);
     }
 
     private void Edit(LibraryNode node)
@@ -425,8 +471,7 @@ public sealed class LibraryPanel : UserControl
             return;
         if (node.Library != null)
         {
-            if (!IsUnsorted(node))
-                _ = RenameAsync(node);
+            _ = PropertiesAsync(node);
             return;
         }
         ItemEditorWindow.Open(_service, node.Item!.Id, owner);
@@ -450,7 +495,11 @@ public sealed class LibraryPanel : UserControl
 
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(_tree).Properties.IsLeftButtonPressed)
+        var point = e.GetCurrentPoint(_tree).Properties;
+        // Right click on empty space: the menu is about the whole panel (添加媒体库), not the last selection.
+        if (point.IsRightButtonPressed && NodeAt(e.Source) == null)
+            _tree.SelectedItem = null;
+        if (!point.IsLeftButtonPressed)
             return;
         _pressed = e;
         _pressedAt = e.GetPosition(_tree);

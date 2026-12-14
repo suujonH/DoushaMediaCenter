@@ -15,8 +15,8 @@ using DoushaMediaCenter.Scraping;
 namespace DoushaMediaCenter.Views;
 
 /// <summary>
-/// 添加媒体: pick files (left), then scrape (自动: site + search pre-filled from the file name, or an id) or type the
-/// metadata (手动), check the preview, and save. Series files are matched to episodes by their SxxEyy.
+/// 添加媒体 input: pick files (left), check or type the metadata (filled from <see cref="AddMediaChooser"/>'s scrape,
+/// else from the first file's name), and save. Series files are matched to episodes by their SxxEyy.
 /// </summary>
 public sealed class AddMediaWindow : ChromeWindow
 {
@@ -25,36 +25,28 @@ public sealed class AddMediaWindow : ChromeWindow
     private readonly ListBox _fileList;
     private readonly CheckBox _showAdded = new() { Content = "显示已入库的文件", FontSize = 12 };
     private readonly ComboBox _target = new() { MinWidth = 320 };
-    private readonly RadioButton _auto = new() { Content = "自动", GroupName = "mode", IsChecked = true };
-    private readonly RadioButton _manual = new() { Content = "手动", GroupName = "mode" };
-    private readonly ComboBox _site = new() { MinWidth = 180 };
-    private readonly TextBox _query = new() { PlaceholderText = "搜索名称", MinWidth = 220 };
-    private readonly TextBox _year = new() { PlaceholderText = "年份", Width = 70 };
-    private readonly TextBox _id = new() { PlaceholderText = "或输入 ID / 网址", Width = 160 };
     private readonly ComboBox _shape = new() { MinWidth = 160 };
-    private readonly ListBox _results = new() { Height = 190 };
     private readonly MetadataEditor _editor = new();
     private readonly WrapPanel _images = new() { ItemSpacing = 8, LineSpacing = 8 };
     private readonly StackPanel _episodes = new() { Spacing = 4 };
     private readonly Control _episodeSection;
-    private readonly Control _autoSection;
-    private readonly Control _manualSection;
     private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Opacity = 0.8 };
     private readonly Button _save = new() { Content = "保存", IsDefault = true, Padding = new Thickness(18, 5), Classes = { "accent" } };
     private readonly List<(ScrapedImage Image, CheckBox Use)> _imageChoices = [];
     private readonly List<(FileRow Row, NumericUpDown Season, NumericUpDown Episode, TextBlock Title)> _episodeRows = [];
-    private ScrapedMetadata? _scraped;
-    private CancellationTokenSource? _busy;
+    // What 刮削 fetched and from where; null when typed by hand.
+    private readonly ScrapedMetadata? _scraped;
+    private readonly IMetadataProvider? _provider;
     private bool _prefilled;
-    private bool _loadingSites;
-    private bool _siteChosen;
 
     /// <param name="paths">Files to add and preselect (e.g. dropped on the library panel).</param>
     /// <param name="preselect">SHA-256 of listed files to select, e.g. jobs chosen in the transcode list.</param>
     public AddMediaWindow(LibraryService service, string? libraryId, string? parentId, IReadOnlyList<string>? paths = null,
-        IReadOnlyCollection<string>? preselect = null)
+        IReadOnlyCollection<string>? preselect = null, ScrapedMetadata? scraped = null, IMetadataProvider? provider = null)
     {
         _service = service;
+        _scraped = scraped;
+        _provider = scraped != null ? provider : null;
         Title = "添加媒体";
         Width = 1180;
         Height = 760;
@@ -89,51 +81,13 @@ public sealed class AddMediaWindow : ChromeWindow
                 await AddPathsAsync(items.Select(f => f.TryGetLocalPath()).OfType<string>().ToList());
         });
 
-        // Right: target, mode, search, results, editor.
-        _auto.IsCheckedChanged += (_, _) => UpdateMode();
-        _site.SelectionChanged += (_, _) => OnSiteChanged();
-        _site.DropDownClosed += (_, _) => _siteChosen = true;
         _shape.ItemsSource = ShapeChoice.All;
         _shape.SelectedIndex = 0;
         _shape.SelectionChanged += (_, _) => UpdateEpisodes();
-        var search = new Button { Content = "搜索", Padding = new Thickness(12, 4) };
-        search.Click += async (_, _) => await SearchAsync();
-        _query.KeyDown += async (_, e) =>
-        {
-            if (e.Key == Key.Enter)
-            {
-                e.Handled = true;
-                await SearchAsync();
-            }
-        };
-        var fetch = new Button { Content = "获取", Padding = new Thickness(12, 4) };
-        fetch.Click += async (_, _) => await FetchAsync(_id.Text?.Trim());
-        _id.KeyDown += async (_, e) =>
-        {
-            if (e.Key == Key.Enter)
-            {
-                e.Handled = true;
-                await FetchAsync(_id.Text?.Trim());
-            }
-        };
-        _results.ItemTemplate = new FuncDataTemplate<ScrapeSearchResult>((r, _) => ResultView(r));
-        _results.SelectionChanged += async (_, _) =>
-        {
-            if (_results.SelectedItem is ScrapeSearchResult r)
-                await FetchAsync(r.Id);
-        };
-
-        _autoSection = new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                Line(new TextBlock { Text = "站点", VerticalAlignment = VerticalAlignment.Center, Width = 40 }, _site, _id, fetch),
-                Line(new TextBlock { Text = "搜索", VerticalAlignment = VerticalAlignment.Center, Width = 40 }, _query, _year, search),
-                _results,
-            },
-        };
-        _manualSection = Line(new TextBlock { Text = "保存为", VerticalAlignment = VerticalAlignment.Center }, _shape);
+        var source = _scraped != null
+            ? Line(new TextBlock { Text = "来源", VerticalAlignment = VerticalAlignment.Center },
+                new TextBlock { Text = $"{_provider?.Name} · {_scraped.Id}", VerticalAlignment = VerticalAlignment.Center, Opacity = 0.8 })
+            : Line(new TextBlock { Text = "保存为", VerticalAlignment = VerticalAlignment.Center }, _shape);
         _episodeSection = new StackPanel
         {
             Spacing = 6,
@@ -146,9 +100,7 @@ public sealed class AddMediaWindow : ChromeWindow
 
         var right = new StackPanel { Spacing = 10, Margin = new Thickness(12, 10, 16, 10) };
         right.Children.Add(Line(new TextBlock { Text = "添加到", VerticalAlignment = VerticalAlignment.Center }, _target));
-        right.Children.Add(Line(_auto, _manual));
-        right.Children.Add(_autoSection);
-        right.Children.Add(_manualSection);
+        right.Children.Add(source);
         right.Children.Add(new TextBlock { Text = "信息", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
         right.Children.Add(_editor);
         right.Children.Add(_images);
@@ -177,17 +129,19 @@ public sealed class AddMediaWindow : ChromeWindow
         Content = grid;
 
         LoadTargets(libraryId, parentId);
-        LoadSites();
+        if (_scraped != null)
+        {
+            _editor.Load(_scraped);
+            ShowImages(_scraped.ImageList);
+        }
         if (preselect is { Count: > 0 })
             _showAdded.IsChecked = true;
         LoadCandidates();
         foreach (var row in _files.Where(r => preselect?.Contains(r.File.Sha256) == true))
             _fileList.SelectedItems?.Add(row);
-        UpdateMode();
-        Closed += (_, _) => _busy?.Cancel();
+        UpdateEpisodes();
         if (paths is { Count: > 0 })
             Opened += async (_, _) => await AddPathsAsync(paths);
-        _ = LoadMetaTubeSitesAsync();
     }
 
     // Files
@@ -263,164 +217,22 @@ public sealed class AddMediaWindow : ChromeWindow
         var first = SelectedFiles().FirstOrDefault(f => f.File.Kind == ItemKind.Video) ?? SelectedFiles().FirstOrDefault();
         if (first != null && !_prefilled)
         {
-            // Infer from the first file: search text, year, and whether it is a series or has a product code.
+            // Typed by hand: start from the first file's name, and a series when it has SxxEyy.
             _prefilled = true;
             var parsed = first.Parsed;
-            _query.Text = parsed.Code ?? parsed.Title;
-            _year.Text = parsed.Year?.ToString() ?? "";
             if (_scraped == null)
-                _editor.Load(new ScrapedMetadata("", parsed.Code ?? parsed.Title, Year: parsed.Year));
-            if (parsed.Season != null || parsed.Episode != null)
-                SelectSite("TmdbSeries");
-            else if (parsed.Code != null && _site.ItemsSource is IEnumerable<SiteChoice> sites && sites.FirstOrDefault(s => s.Key.StartsWith("MetaTube:")) is { } mt)
-                SelectSite(_service.Settings.LastProvider?.StartsWith("MetaTube:") == true ? _service.Settings.LastProvider : mt.Key);
-            if (_auto.IsChecked == true && CanSearch())
-                _ = SearchAsync();
-            else if (_auto.IsChecked == true && string.IsNullOrWhiteSpace(_service.Settings.TmdbApiKey) && string.IsNullOrWhiteSpace(_service.Settings.MetaTubeUrl))
             {
-                // No site can be searched: start in manual mode instead of an empty result list.
-                _manual.IsChecked = true;
-                _status.Text = "未设置刮削站点（设置 › 刮削），已改为手动填写";
+                _editor.Load(new ScrapedMetadata("", parsed.Code ?? parsed.Title, Year: parsed.Year));
+                if (parsed.Season != null || parsed.Episode != null)
+                    _shape.SelectedItem = ShapeChoice.All.First(c => c.Series);
             }
-            else if (_auto.IsChecked == true)
-                _status.Text = "该站点未设置 API Key（设置 › 刮削）";
         }
         UpdateEpisodes();
     }
 
-    // Sites
-
-    private sealed record SiteChoice(string Key, string Name)
-    {
-        public override string ToString() => Name;
-    }
-
-    private void LoadSites()
-    {
-        var current = (_site.SelectedItem as SiteChoice)?.Key;
-        // Until the user picks a site, the last used one wins once it is available (MetaTube loads later).
-        var wanted = _siteChosen ? current : _service.Settings.LastProvider ?? current;
-        var sites = _service.Providers.Select(p => new SiteChoice(p.Key, p.Name)).ToList();
-        var next = sites.FirstOrDefault(s => s.Key == wanted) ?? sites.FirstOrDefault(s => s.Key == current) ?? sites.FirstOrDefault();
-        _loadingSites = true;
-        try
-        {
-            _site.ItemsSource = sites;
-            _site.SelectedItem = next;
-        }
-        finally
-        {
-            _loadingSites = false;
-        }
-        if (next?.Key != current)
-            OnSiteChanged();
-    }
-
-    private async Task LoadMetaTubeSitesAsync()
-    {
-        await _service.LoadProvidersAsync();
-        LoadSites();
-    }
-
-    private void SelectSite(string key)
-    {
-        if (_site.ItemsSource is IEnumerable<SiteChoice> sites && sites.FirstOrDefault(s => s.Key == key) is { } site)
-            _site.SelectedItem = site;
-    }
-
-    private IMetadataProvider? Provider => _site.SelectedItem is SiteChoice s ? _service.FindProvider(s.Key) : null;
-
-    private bool IsSeries => _auto.IsChecked == true
-        ? Provider?.Kind == ScrapeKind.Series
+    private bool IsSeries => _provider != null
+        ? _provider.Kind == ScrapeKind.Series
         : (_shape.SelectedItem as ShapeChoice)?.Series == true;
-
-    private bool CanSearch() => Provider is { } p && (!p.Key.StartsWith("Tmdb") || !string.IsNullOrWhiteSpace(_service.Settings.TmdbApiKey));
-
-    private void OnSiteChanged()
-    {
-        if (_loadingSites)
-            return;
-        _results.ItemsSource = null;
-        UpdateEpisodes();
-        if (Provider is { } p && p.Key.StartsWith("MetaTube:") && SelectedFiles().FirstOrDefault()?.Parsed.Code is { } code)
-            _query.Text = code;
-    }
-
-    private void UpdateMode()
-    {
-        var auto = _auto.IsChecked == true;
-        _autoSection.IsVisible = auto;
-        _manualSection.IsVisible = !auto;
-        if (!auto)
-        {
-            _scraped = null;
-            ShowImages([]);
-            var parsed = SelectedFiles().FirstOrDefault()?.Parsed;
-            _editor.Load(new ScrapedMetadata("", parsed?.Code ?? parsed?.Title ?? "", Year: parsed?.Year));
-        }
-        UpdateEpisodes();
-    }
-
-    // Search and fetch
-
-    private async Task SearchAsync()
-    {
-        if (Provider is not { } provider || string.IsNullOrWhiteSpace(_query.Text))
-            return;
-        var token = Restart();
-        _status.Text = $"正在搜索 {provider.Name}…";
-        try
-        {
-            int? year = int.TryParse(_year.Text, out var y) ? y : null;
-            var results = await provider.SearchAsync(_query.Text.Trim(), year, token);
-            if (token.IsCancellationRequested)
-                return;
-            _results.ItemsSource = results;
-            _status.Text = results.Count == 0 ? "没有找到结果，可修改搜索词，或输入 ID，或改用手动" : $"找到 {results.Count} 个结果";
-            if (results.Count > 0)
-                _results.SelectedIndex = 0;
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-        }
-        catch (Exception e)
-        {
-            _status.Text = "搜索失败：" + e.Message;
-        }
-    }
-
-    private async Task FetchAsync(string? id)
-    {
-        if (Provider is not { } provider || string.IsNullOrWhiteSpace(id))
-            return;
-        var token = Restart();
-        _status.Text = "正在获取信息…";
-        try
-        {
-            var metadata = await provider.GetByIdAsync(id, token);
-            if (token.IsCancellationRequested)
-                return;
-            _scraped = metadata;
-            _editor.Load(metadata);
-            ShowImages(metadata.ImageList);
-            UpdateEpisodes();
-            _status.Text = $"{provider.Name}：{metadata.Title}" + (metadata.Seasons is { Count: > 0 } s ? $"（{s.Count} 季）" : "");
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-        }
-        catch (Exception e)
-        {
-            _status.Text = "获取失败：" + e.Message;
-        }
-    }
-
-    private CancellationToken Restart()
-    {
-        _busy?.Cancel();
-        _busy = new CancellationTokenSource();
-        return _busy.Token;
-    }
 
     private void ShowImages(IReadOnlyList<ScrapedImage> images)
     {
@@ -525,17 +337,12 @@ public sealed class AddMediaWindow : ChromeWindow
             return;
         }
         metadata = metadata with { Images = _imageChoices.Where(c => c.Use.IsChecked == true).Select(c => c.Image).ToList() };
-        if (_auto.IsChecked == true && Provider is { } provider)
-        {
-            _service.Settings.LastProvider = provider.Key;
-            App.Current.Pipeline.Save();
-        }
         var target = (TargetChoice)_target.SelectedItem!;
         var series = IsSeries;
         var episodes = _episodeRows.Select(r => new EpisodeFile(r.Row.File, (int)(r.Season.Value ?? 1), (int)(r.Episode.Value ?? 1)))
             .Concat(files.Where(f => f.Kind != ItemKind.Video).Select(f => new EpisodeFile(f, 0, 0))).ToList();
         var shape = (_shape.SelectedItem as ShapeChoice)?.Shape ?? WorkShape.Auto;
-        var manual = _manual.IsChecked == true;
+        var manual = _provider == null;
         var sortName = _editor.SortName;
 
         _save.IsEnabled = false;
@@ -586,23 +393,6 @@ public sealed class AddMediaWindow : ChromeWindow
             parts.Add($"S{row.Parsed.Season ?? 1:00}E{row.Parsed.Episode ?? 0:00}");
         var detail = new TextBlock { Text = string.Join(" · ", parts), FontSize = 11, Opacity = 0.6 };
         return new StackPanel { Margin = new Thickness(0, 2), Children = { name, detail } };
-    }
-
-    private static Control ResultView(ScrapeSearchResult result)
-    {
-        var poster = new Image { Width = 46, Height = 69, Stretch = Stretch.UniformToFill };
-        _ = LoadInto(poster, result.PosterUrl ?? "");
-        var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock { Text = result.Year is { } y ? $"{result.Title}（{y}）" : result.Title, FontWeight = FontWeight.SemiBold });
-        if (!string.IsNullOrWhiteSpace(result.OriginalTitle) && result.OriginalTitle != result.Title)
-            text.Children.Add(new TextBlock { Text = result.OriginalTitle, FontSize = 12, Opacity = 0.7 });
-        if (!string.IsNullOrWhiteSpace(result.Overview))
-            text.Children.Add(new TextBlock { Text = result.Overview, FontSize = 11, Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 560 });
-        return new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Spacing = 10,
-            Children = { new Border { CornerRadius = new CornerRadius(3), ClipToBounds = true, Child = poster }, text },
-        };
     }
 
     private sealed record ShapeChoice(WorkShape Shape, bool Series, string Name)

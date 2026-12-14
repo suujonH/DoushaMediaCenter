@@ -46,6 +46,9 @@ public partial class MainWindow : ChromeWindow
         var playerDockable = MainDockLayout.CreatePanel(MainDockLayout.PlayerId, "播放器", playerPanel);
         var transcodePanel = _transcodePanel = new TranscodePanel(App.Current.Transcode);
         var metadataPanel = _metadataPanel = new MetadataPanel(_player);
+        var libraryPanel = new LibraryPanel(App.Current.Libraries);
+        // Choosing in 媒体库 selects, in the transcode list, just the files added under that choice.
+        libraryPanel.SelectedFilesChanged += transcodePanel.SelectFiles;
         var panels = new[]
         {
             playerDockable,
@@ -54,7 +57,7 @@ public partial class MainWindow : ChromeWindow
             MainDockLayout.CreatePanel(MainDockLayout.LogId, "日志", new LogPanel()),
             MainDockLayout.CreatePanel(MainDockLayout.TranscodeId, "转码", transcodePanel),
             MainDockLayout.CreatePanel(MainDockLayout.WorkersId, "Worker", new WorkersPanel(App.Current.Transcode)),
-            MainDockLayout.CreatePanel(MainDockLayout.LibraryId, "媒体库", new LibraryPanel(App.Current.Libraries)),
+            MainDockLayout.CreatePanel(MainDockLayout.LibraryId, "媒体库", libraryPanel),
         }.ToDictionary(d => d.Id);
 
         var saved = App.Current.Layout.Value;

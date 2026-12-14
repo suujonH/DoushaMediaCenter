@@ -121,7 +121,7 @@ public partial class TranscodePanel : UserControl
         {
             var shas = SelectedRows().Select(r => r.Record.Sha256).ToHashSet();
             if (shas.Count > 0 && TopLevel.GetTopLevel(this) is Window owner)
-                new AddMediaWindow(App.Current.Libraries, null, null, preselect: shas).Show(owner);
+                _ = AddMediaChooser.StartAsync(owner, App.Current.Libraries, null, null, preselect: shas);
         };
 
         AddHandler(DragDrop.DragOverEvent, (_, e) =>
@@ -207,6 +207,19 @@ public partial class TranscodePanel : UserControl
     {
         _shown = row;
         JobSelected?.Invoke(row?.Record);
+    }
+
+    /// <summary>Selects exactly the jobs of these files (none when empty), e.g. following the 媒体库 selection.</summary>
+    public void SelectFiles(IReadOnlySet<string> shas)
+    {
+        var rows = _rows.Where(r => shas.Contains(r.Record.Sha256)).ToList();
+        if (rows.Count == 0 && SelectedRows().Count == 0)
+            return;
+        Jobs.SelectedItems?.Clear();
+        foreach (var row in rows)
+            Jobs.SelectedItems?.Add(row);
+        if (rows.Count > 0)
+            Jobs.ScrollIntoView(rows[0]);
     }
 
     private List<JobRow> SelectedRows() => Jobs.SelectedItems?.OfType<JobRow>().ToList() ?? [];

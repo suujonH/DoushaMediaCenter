@@ -54,6 +54,73 @@ public sealed class NamePromptDialog : ChromeWindow
     public LibraryCategory Category => (_category?.SelectedItem as CategoryChoice)?.Value ?? LibraryCategory.Video;
 }
 
+/// <summary>属性 of a media library: name and category, and deleting it. Returns what the user chose.</summary>
+public sealed class LibraryPropertiesDialog : ChromeWindow
+{
+    public enum Outcome
+    {
+        Canceled,
+        Saved,
+        Delete,
+    }
+
+    private readonly TextBox _name;
+    private readonly ComboBox _category;
+
+    public LibraryPropertiesDialog(LibraryRecord library, int itemCount)
+    {
+        Title = "属性";
+        SizeToContent = SizeToContent.WidthAndHeight;
+        CanResize = false;
+        CanMinimize = false;
+        CanMaximize = false;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+
+        _name = new TextBox { Text = library.Name, Width = 260 };
+        _category = new ComboBox
+        {
+            ItemsSource = CategoryChoice.All, SelectedItem = CategoryChoice.All.First(x => x.Value == library.Category), Width = 260,
+        };
+        var ok = new Button { Content = "确定", IsDefault = true, Padding = new Thickness(16, 5), Classes = { "accent" } };
+        var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(16, 5) };
+        var delete = new Button { Content = "删除媒体库…", Padding = new Thickness(12, 5) };
+        ok.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_name.Text))
+                Close(Outcome.Saved);
+        };
+        cancel.Click += (_, _) => Close(Outcome.Canceled);
+        delete.Click += (_, _) => Close(Outcome.Delete);
+        var buttons = new DockPanel { LastChildFill = false };
+        DockPanel.SetDock(delete, Avalonia.Controls.Dock.Left);
+        var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancel, ok } };
+        DockPanel.SetDock(right, Avalonia.Controls.Dock.Right);
+        buttons.Children.Add(delete);
+        buttons.Children.Add(right);
+        Content = new StackPanel
+        {
+            Spacing = 12,
+            Margin = new Thickness(24, 16, 24, 20),
+            Children =
+            {
+                new SettingItem { Header = "名称", Content = _name },
+                new SettingItem { Header = "类别", Content = _category },
+                new SettingItem { Header = "项目", Content = new TextBlock { Text = itemCount.ToString(), VerticalAlignment = VerticalAlignment.Center } },
+                buttons,
+            },
+        };
+        Opened += (_, _) =>
+        {
+            _name.Focus();
+            _name.SelectAll();
+        };
+    }
+
+    public string NameText => _name.Text?.Trim() ?? "";
+
+    public LibraryCategory Category => (_category.SelectedItem as CategoryChoice)?.Value ?? LibraryCategory.Video;
+}
+
 public sealed record CategoryChoice(LibraryCategory Value, string Name)
 {
     public static IReadOnlyList<CategoryChoice> All { get; } =
