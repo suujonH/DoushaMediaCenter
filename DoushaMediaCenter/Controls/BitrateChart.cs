@@ -273,15 +273,21 @@ public sealed class BitrateChart : Control
             context.DrawText(label, new Point(plot.Left - 6 - label.Width, y - label.Height / 2));
         }
 
-        // Right axis: VMAF 0-100.
+        // Right axis: VMAF, from a round value below the lowest shown score up to 100 (scores sit high, 0-100 would flatten them).
+        var vMin = series.SelectMany(sr => sr.Vmaf).Where(v => !double.IsNaN(v)).DefaultIfEmpty(0).Min();
+        var vLow = Math.Clamp(Math.Floor((vMin - 2) / 5) * 5, 0, 90);
+        var vRange = 100 - vLow;
+        double VmafY(double v) => plot.Bottom - Math.Clamp((v - vLow) / vRange, 0, 1) * plot.Height;
         if (_hasVmaf)
         {
-            for (var v = 0; v <= 100; v += 20)
+            var vStep = vRange <= 10 ? 2 : vRange <= 25 ? 5 : vRange <= 50 ? 10 : 20;
+            for (var v = vLow; v <= 100 + 1e-9; v += vStep)
             {
-                var y = plot.Bottom - v / 100.0 * plot.Height;
-                var label = Text(v.ToString(CultureInfo.InvariantCulture), 11, TextBrush);
-                context.DrawText(label, new Point(plot.Right + 6, y - label.Height / 2));
+                var label = Text(v.ToString("0", CultureInfo.InvariantCulture), 11, TextBrush);
+                context.DrawText(label, new Point(plot.Right + 6, VmafY(v) - label.Height / 2));
             }
+            var title = Text("VMAF", 11, TextBrush);
+            context.DrawText(title, new Point(plot.Right - title.Width - 4, plot.Top + 2));
         }
 
         // Time ticks.
@@ -388,7 +394,7 @@ public sealed class BitrateChart : Control
                 if (_hasVmaf)
                 {
                     var dashed = new Pen(brush, 1.5, new DashStyle([4, 3], 0));
-                    DrawSeries(context, dashed, plot.Left, series[k].Vmaf, v => plot.Bottom - Math.Clamp(v / 100.0, 0, 1) * plot.Height);
+                    DrawSeries(context, dashed, plot.Left, series[k].Vmaf, VmafY);
                 }
             }
         }
