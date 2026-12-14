@@ -7,10 +7,15 @@ using DoushaMediaCenter.Library;
 
 namespace DoushaMediaCenter.Controls;
 
+/// <summary>Times are seconds on the source timeline. Frames: (time, bytes). Vmaf: (time, score 0..100). Spans: covered ranges.</summary>
+public sealed record ChartOverlay(string Name, Avalonia.Media.Color Color,
+    IReadOnlyList<(double Time, int Size)> Frames, IReadOnlyList<(double Time, float Vmaf)> Vmaf,
+    IReadOnlyList<(double Start, double End)> Spans);
+
 /// <summary>Bitrate curve of a video's packets: average (filled) and per-second peak (line) per pixel column, with zoom, pan and a hover tooltip.</summary>
 public sealed class BitrateChart : Control
 {
-    private const double MarginLeft = 64, MarginRight = 10, MarginTop = 10, MarginBottom = 24;
+    private const double MarginLeft = 64, MarginRight = 10, MarginRightVmaf = 40, MarginTop = 10, MarginBottom = 24;
     private const double MinSpanSeconds = 0.5;
     private const double ZoomFactor = 0.8;
 
@@ -23,7 +28,21 @@ public sealed class BitrateChart : Control
     private static readonly IBrush TipBackground = new SolidColorBrush(Color.Parse("#E6202020"));
     private static readonly IPen HoverPen = new Pen(new SolidColorBrush(Color.Parse("#808080")), 1);
 
+    /// <summary>Overlay with time-sorted arrays, ready for per-column queries.</summary>
+    private sealed class Prepared
+    {
+        public required ChartOverlay Overlay;
+        public required double[] FrameTimes;
+        public required int[] FrameSizes;
+        public required double[] VmafTimes;
+        public required float[] VmafValues;
+        public required (double Start, double End)[] Spans;
+    }
+
     private PacketSizes? _data;
+    private double? _axisParam;
+    private Prepared[] _overlays = [];
+    private bool _hasVmaf;
     private double[] _perSecond = [];
     private double _axis;
     private double _from, _to;
@@ -48,8 +67,9 @@ public sealed class BitrateChart : Control
     public void SetData(PacketSizes? data, double? axisSeconds = null, bool keepView = false)
     {
         _data = data;
+        _axisParam = axisSeconds;
         _perSecond = data == null ? [] : BitrateMath.PerSecondKbps(data);
-        _axis = Math.Max(data?.DurationSeconds ?? 0, axisSeconds ?? 0);
+        _axis = ComputeAxis();
         if (!keepView || _to - _from <= 0 || _axis <= 0)
         {
             _from = 0;
@@ -64,7 +84,158 @@ public sealed class BitrateChart : Control
         InvalidateVisual();
     }
 
-    private Rect Plot => new(MarginLeft, MarginTop, Math.Max(0, Bounds.Width - MarginLeft - MarginRight),
+    private double ComputeAxis()
+    {
+        var axis = Math.Max(_data?.DurationSeconds ?? 0, _axisParam ?? 0);
+        foreach (var o in _overlays)
+        {
+            if (o.FrameTimes.Length > 0)
+                axis = Math.Max(axis, o.FrameTimes[^1]);
+            foreach (var sp in o.Spans)
+                axis = Math.Max(axis, sp.End);
+        }
+        return axis;
+    }
+
+    /// <summary>Replaces the overlays (measured records drawn over the source curve); keeps the zoom.</summary>
+    public void SetOverlays(IReadOnlyList<ChartOverlay> overlays)
+    {
+        _overlays = overlays.Select(Prepare).ToArray();
+        _hasVmaf = _overlays.Any(o => o.VmafTimes.Length > 0);
+        var oldAxis = _axis;
+        var wasFull = _from <= 1e-9 && _to >= oldAxis - 1e-9;
+        _axis = ComputeAxis();
+        if (wasFull || _to - _from <= 0 || _axis <= 0)
+        {
+            _from = 0;
+            _to = _axis;
+        }
+        else
+        {
+            var span = Math.Min(_to - _from, _axis);
+            _from = Math.Clamp(_from, 0, _axis - span);
+            _to = _from + span;
+        }
+        InvalidateVisual();
+    }
+
+    private static Prepared Prepare(ChartOverlay o)
+    {
+        var frames = o.Frames.OrderBy(f => f.Time).ToArray();
+        var vmaf = o.Vmaf.Where(v => !float.IsNaN(v.Vmaf)).OrderBy(v => v.Time).ToArray();
+        return new Prepared
+        {
+            Overlay = o,
+            FrameTimes = frames.Select(f => f.Time).ToArray(),
+            FrameSizes = frames.Select(f => f.Size).ToArray(),
+            VmafTimes = vmaf.Select(v => v.Time).ToArray(),
+            VmafValues = vmaf.Select(v => v.Vmaf).ToArray(),
+            Spans = o.Spans.OrderBy(sp => sp.Start).ToArray(),
+        };
+    }
+
+    private static int LowerBound(double[] times, double t)
+    {
+        int lo = 0, hi = times.Length;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) >> 1;
+            if (times[mid] < t)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+
+    /// <summary>Per pixel column: kbps and mean VMAF of an overlay, NaN where the column is outside its spans / has no data.</summary>
+    private (double[] Kbps, double[] Vmaf) Series(Prepared o, int count)
+    {
+        var kbps = new double[count];
+        var vmaf = new double[count];
+        var dt = (_to - _from) / count;
+        // Columns shorter than a second would see single frames; average over at least one second instead.
+        var window = Math.Max(dt, 1.0);
+        for (var c = 0; c < count; c++)
+        {
+            kbps[c] = vmaf[c] = double.NaN;
+            var t0 = _from + c * dt;
+            var t1 = t0 + dt;
+            var tc = (t0 + t1) / 2;
+            var si = -1;
+            for (var i = 0; i < o.Spans.Length; i++)
+            {
+                if (o.Spans[i].End > t0 && o.Spans[i].Start < t1)
+                {
+                    si = i;
+                    break;
+                }
+            }
+            if (si < 0)
+                continue;
+            var a = Math.Max(tc - window / 2, o.Spans[si].Start);
+            var b = Math.Min(tc + window / 2, o.Spans[si].End);
+            if (b - a <= 1e-6)
+                continue;
+
+            long bytes = 0;
+            for (var i = LowerBound(o.FrameTimes, a); i < o.FrameTimes.Length && o.FrameTimes[i] < b; i++)
+                bytes += o.FrameSizes[i];
+            kbps[c] = bytes * 8.0 / (b - a) / 1000;
+
+            double sum = 0;
+            var n = 0;
+            for (var i = LowerBound(o.VmafTimes, a); i < o.VmafTimes.Length && o.VmafTimes[i] < b; i++)
+            {
+                sum += o.VmafValues[i];
+                n++;
+            }
+            if (n > 0)
+                vmaf[c] = sum / n;
+        }
+        return (kbps, vmaf);
+    }
+
+    private static void DrawSeries(DrawingContext context, IPen pen, double left, double[] values, Func<double, double> y)
+    {
+        var geo = new StreamGeometry();
+        var any = false;
+        using (var g = geo.Open())
+        {
+            var open = false;
+            for (var c = 0; c < values.Length; c++)
+            {
+                if (double.IsNaN(values[c]))
+                {
+                    if (open)
+                        g.EndFigure(false);
+                    open = false;
+                    continue;
+                }
+                var p = new Point(left + c + 0.5, y(values[c]));
+                if (!open)
+                {
+                    g.BeginFigure(p, false);
+                    open = true;
+                    // A lone column still shows as a short dash.
+                    g.LineTo(new Point(p.X + 0.5, p.Y));
+                }
+                else
+                {
+                    g.LineTo(p);
+                }
+                any = true;
+            }
+            if (open)
+                g.EndFigure(false);
+        }
+        if (any)
+            context.DrawGeometry(null, pen, geo);
+    }
+
+    private double RightMargin => _hasVmaf ? MarginRightVmaf : MarginRight;
+
+    private Rect Plot => new(MarginLeft, MarginTop, Math.Max(0, Bounds.Width - MarginLeft - RightMargin),
         Math.Max(0, Bounds.Height - MarginTop - MarginBottom));
 
     public override void Render(DrawingContext context)
@@ -72,17 +243,23 @@ public sealed class BitrateChart : Control
         base.Render(context);
         context.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size));
         var plot = Plot;
-        if (_data == null || _axis <= 0 || plot.Width <= 0 || plot.Height <= 0 || _to <= _from)
+        if ((_data == null && _overlays.Length == 0) || _axis <= 0 || plot.Width <= 0 || plot.Height <= 0 || _to <= _from)
             return;
 
         var count = Math.Max(1, (int)Math.Floor(plot.Width));
-        var buckets = BitrateMath.Bucket(_data, _perSecond, _from, _to, count);
-        if (buckets.Length == 0)
+        var buckets = _data == null ? [] : BitrateMath.Bucket(_data, _perSecond, _from, _to, count);
+        if (_data != null && buckets.Length == 0)
             return;
+
+        var series = _overlays.Select(o => Series(o, count)).ToArray();
 
         var m = 0.0;
         foreach (var b in buckets)
             m = Math.Max(m, Math.Max(b.MaxKbps, b.AverageKbps));
+        foreach (var sr in series)
+            foreach (var v in sr.Kbps)
+                if (!double.IsNaN(v))
+                    m = Math.Max(m, v);
         var step = BitrateMath.NiceStep(m <= 0 ? 1000 : m * 1.05, 5);
         var yMax = m <= 0 ? step * 5 : Math.Ceiling(m * 1.05 / step) * step;
         double Y(double kbps) => plot.Bottom - Math.Clamp(kbps / yMax, 0, 1) * plot.Height;
@@ -94,6 +271,17 @@ public sealed class BitrateChart : Control
             context.DrawLine(GridPen, new Point(plot.Left, y), new Point(plot.Right, y));
             var label = Text(BitrateMath.FormatKbps(k * step), 11, TextBrush);
             context.DrawText(label, new Point(plot.Left - 6 - label.Width, y - label.Height / 2));
+        }
+
+        // Right axis: VMAF 0-100.
+        if (_hasVmaf)
+        {
+            for (var v = 0; v <= 100; v += 20)
+            {
+                var y = plot.Bottom - v / 100.0 * plot.Height;
+                var label = Text(v.ToString(CultureInfo.InvariantCulture), 11, TextBrush);
+                context.DrawText(label, new Point(plot.Right + 6, y - label.Height / 2));
+            }
         }
 
         // Time ticks.
@@ -109,9 +297,24 @@ public sealed class BitrateChart : Control
 
         using (context.PushClip(plot))
         {
+            // Covered ranges of the overlays, visible even when far zoomed out.
+            foreach (var o in _overlays)
+            {
+                var c = o.Overlay.Color;
+                var shade = new SolidColorBrush(Color.FromArgb(28, c.R, c.G, c.B));
+                foreach (var (start, end) in o.Spans)
+                {
+                    if (end <= _from || start >= _to)
+                        continue;
+                    var x0 = plot.Left + (Math.Max(start, _from) - _from) / span * plot.Width;
+                    var x1 = plot.Left + (Math.Min(end, _to) - _from) / span * plot.Width;
+                    context.DrawRectangle(shade, null, new Rect(x0, plot.Top, Math.Max(2, x1 - x0), plot.Height));
+                }
+            }
+
             // Buckets that start past the data (live) are not drawn.
             var valid = 0;
-            while (valid < buckets.Length && buckets[valid].StartSeconds < _data.DurationSeconds)
+            while (_data != null && valid < buckets.Length && buckets[valid].StartSeconds < _data.DurationSeconds)
                 valid++;
             if (valid > 0)
             {
@@ -159,7 +362,7 @@ public sealed class BitrateChart : Control
             }
 
             // Key frame ticks, only when they stay readable.
-            var samples = _data.Samples;
+            var samples = _data?.Samples ?? [];
             var lo = BitrateMath.LowerBound(samples, (int)Math.Floor(_from * 1000));
             var hi = BitrateMath.LowerBound(samples, (int)Math.Ceiling(_to * 1000));
             var keys = 0;
@@ -176,22 +379,49 @@ public sealed class BitrateChart : Control
                     context.DrawRectangle(KeyBrush, null, new Rect(x - 0.5, plot.Bottom - 5, 1, 5));
                 }
             }
+
+            // Overlay curves: bitrate solid, VMAF dashed.
+            for (var k = 0; k < _overlays.Length; k++)
+            {
+                var brush = new SolidColorBrush(_overlays[k].Overlay.Color);
+                DrawSeries(context, new Pen(brush, 1.5), plot.Left, series[k].Kbps, Y);
+                if (_hasVmaf)
+                {
+                    var dashed = new Pen(brush, 1.5, new DashStyle([4, 3], 0));
+                    DrawSeries(context, dashed, plot.Left, series[k].Vmaf, v => plot.Bottom - Math.Clamp(v / 100.0, 0, 1) * plot.Height);
+                }
+            }
         }
 
         // Hover line and tooltip.
         if (_hoverX is { } hx && hx >= plot.Left && hx <= plot.Right)
         {
             context.DrawLine(HoverPen, new Point(hx, plot.Top), new Point(hx, plot.Bottom));
-            var bucket = buckets[Math.Clamp((int)(hx - plot.Left), 0, buckets.Length - 1)];
-            if (bucket.StartSeconds < _data.DurationSeconds)
+            var col = Math.Clamp((int)(hx - plot.Left), 0, count - 1);
+            var lines = new List<string>();
+            if (_data != null && buckets[Math.Clamp(col, 0, buckets.Length - 1)] is { } bucket && bucket.StartSeconds < _data.DurationSeconds)
             {
-                var lines = new List<string>
-                {
-                    $"{BitrateMath.FormatTime(bucket.StartSeconds, true)} – {BitrateMath.FormatTime(bucket.EndSeconds, true)}",
-                    $"平均 {BitrateMath.FormatKbps(bucket.AverageKbps)}",
-                };
+                lines.Add($"{BitrateMath.FormatTime(bucket.StartSeconds, true)} – {BitrateMath.FormatTime(bucket.EndSeconds, true)}");
+                lines.Add($"平均 {BitrateMath.FormatKbps(bucket.AverageKbps)}");
                 if (bucket.EndSeconds - bucket.StartSeconds >= 1)
                     lines.Add($"峰值 {BitrateMath.FormatKbps(bucket.MaxKbps)}");
+            }
+            else if (_data == null)
+            {
+                var t = _from + (hx - plot.Left) / plot.Width * span;
+                lines.Add(BitrateMath.FormatTime(t, true));
+            }
+            for (var k = 0; k < _overlays.Length; k++)
+            {
+                if (double.IsNaN(series[k].Kbps[col]))
+                    continue;
+                var line = $"{_overlays[k].Overlay.Name}  {BitrateMath.FormatKbps(series[k].Kbps[col])}";
+                if (!double.IsNaN(series[k].Vmaf[col]))
+                    line += $"  VMAF {series[k].Vmaf[col]:0.0}";
+                lines.Add(line);
+            }
+            if (lines.Count > 0)
+            {
                 var text = Text(string.Join("\n", lines), 12, Brushes.White);
                 var size = new Avalonia.Size(text.Width + 16, text.Height + 10);
                 var x = hx + 12;
@@ -209,7 +439,7 @@ public sealed class BitrateChart : Control
     {
         base.OnPointerWheelChanged(e);
         var plot = Plot;
-        if (_data == null || _axis <= 0 || plot.Width <= 0)
+        if (_axis <= 0 || plot.Width <= 0)
             return;
         var span = _to - _from;
         var ratio = Math.Clamp((e.GetPosition(this).X - plot.Left) / plot.Width, 0, 1);
@@ -224,7 +454,7 @@ public sealed class BitrateChart : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        if (_data == null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        if (_axis <= 0 || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             return;
         _dragging = true;
         _dragStartX = e.GetPosition(this).X;

@@ -1,0 +1,341 @@
+using System.Diagnostics;
+using DoushaMediaCenter.Library;
+using DoushaMediaCenter.Transcode;
+
+namespace DoushaMediaCenter.Tests;
+
+public sealed class QualityProbeTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "dousha-test-" + Guid.NewGuid().ToString("N"));
+
+    public QualityProbeTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); }
+        catch (IOException) { }
+    }
+
+    private static TranscodePlan Plan(string preset = "medium", bool deinterlace = false, bool tonemap = false, int seg = 6) =>
+        new(seg, preset, [], [], [], tonemap, deinterlace);
+
+    private static VideoRung Rung(string codec = "h265", int width = 1920, int height = 1080, double crf = 26, int maxKbps = 4000) =>
+        new($"{height}-{codec}", codec, width, height, crf, maxKbps);
+
+    private static QualityRecord Record(ProbeScope scope = ProbeScope.Sample, string sha = "sha", string quality = "q", double crf = 24,
+        ProbeEncoder encoder = ProbeEncoder.Cpu, int maxKbps = 0, double duration = 100, ProbeFrame[]? frames = null,
+        (double, double)[]? spans = null) => new()
+    {
+        Key = new QualityKey(sha, quality, crf, encoder),
+        Scope = scope,
+        SourceDuration = duration,
+        MaxKbps = maxKbps,
+        Spans = spans ?? [(0, 10)],
+        Frames = frames ?? [new ProbeFrame(0.5, 1000, 90f), new ProbeFrame(1.5, 2000, float.NaN)],
+        Created = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero),
+    };
+
+    // Worker arguments
+
+    [Fact]
+    public void Cpu_h265_args_match_the_worker()
+    {
+        var args = QualityProbe.CpuArgs(Plan(), Rung("h265", 1920, 1080, maxKbps: 4000), 22.5, 25);
+        Assert.Equal(["-force_key_frames", "expr:gte(t,n_forced*6)", "-g", "99999", "-forced-idr", "1",
+            "-c:v", "libx265", "-preset", "medium", "-crf", "22.5", "-flags", "+cgop",
+            "-x265-params", "open-gop=0:log-level=error:vbv-maxrate=4000:vbv-bufsize=8000",
+            "-profile:v", "main10", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"], args);
+    }
+
+    [Fact]
+    public void Cpu_h265_without_a_cap_has_no_vbv()
+    {
+        var args = QualityProbe.CpuArgs(Plan(), Rung("h265", 1920, 1080, maxKbps: 0), 20, 25);
+        Assert.Contains("open-gop=0:log-level=error", args);
+        Assert.Contains("20", args);
+    }
+
+    [Fact]
+    public void Cpu_h264_args_pick_the_level_like_the_worker()
+    {
+        var args = QualityProbe.CpuArgs(Plan(), Rung("h264", 1920, 1080, maxKbps: 4000), 23, 29.97);
+        Assert.Equal(["-force_key_frames", "expr:gte(t,n_forced*6)", "-g", "99999", "-forced-idr", "1",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-flags", "+cgop",
+            "-x264-params", "level=4.1:ref=3:vbv-maxrate=4000:vbv-bufsize=8000",
+            "-profile:v", "high", "-pix_fmt", "yuv420p", "-tag:v", "avc1"], args);
+        // 1080p60 needs level 4.2; no cap takes the level's own limits.
+        var fast = QualityProbe.CpuArgs(Plan("slow"), Rung("h264", 1920, 1080, maxKbps: 0), 23, 60);
+        Assert.Contains("level=4.2:ref=4:vbv-maxrate=62500:vbv-bufsize=78125", fast);
+    }
+
+    [Fact]
+    public void Avc_level_and_refs()
+    {
+        Assert.Equal(30, QualityProbe.AvcLevelFor(640, 360, 24, null).Idc);
+        Assert.Equal(41, QualityProbe.AvcLevelFor(1920, 1080, 29.97, 4000).Idc);
+        Assert.Equal(42, QualityProbe.AvcLevelFor(1920, 1080, 60, null).Idc);
+        Assert.Equal(51, QualityProbe.AvcLevelFor(3840, 2160, 30, null).Idc);
+        // A cap above a level's rate moves up.
+        Assert.Equal(32, QualityProbe.AvcLevelFor(640, 360, 24, 20000).Idc);
+        Assert.Throws<InvalidOperationException>(() => QualityProbe.AvcLevelFor(16384, 16384, 30, null));
+        var level = QualityProbe.AvcLevelFor(1920, 1080, 29.97, null);
+        Assert.Equal(1, QualityProbe.AvcRefs("ultrafast", level, 1920, 1080));
+        Assert.Equal(3, QualityProbe.AvcRefs("medium", level, 1920, 1080));
+        Assert.Equal(3, QualityProbe.AvcRefs("whatever", level, 1920, 1080));
+        Assert.Equal(4, QualityProbe.AvcRefs("veryslow", level, 1920, 1080));  // limited by the DPB: 32768 / 8160
+    }
+
+    [Fact]
+    public void Gpu_args_use_cq_and_the_cap()
+    {
+        var hevc = QualityProbe.GpuArgs(Plan(), Rung("h265", maxKbps: 6000), 24);
+        Assert.Equal(["-force_key_frames", "expr:gte(t,n_forced*6)", "-g", "99999", "-forced-idr", "1",
+            "-c:v", "hevc_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "24", "-b:v", "0", "-profile:v", "main10",
+            "-maxrate", "6000k", "-bufsize", "12000k"], hevc);
+        var avc = QualityProbe.GpuArgs(Plan(), Rung("h264", maxKbps: 0), 24.5);
+        Assert.Contains("h264_nvenc", avc);
+        Assert.Contains("high", avc);
+        Assert.DoesNotContain("-maxrate", avc);
+    }
+
+    [Fact]
+    public void Filter_chain_follows_the_worker()
+    {
+        Assert.Equal("scale=w=1920:h=1080:flags=lanczos,setsar=1,format=yuv420p10le",
+            QualityProbe.FilterChain(Plan(), Rung("h265"), ProbeEncoder.Cpu));
+        Assert.Equal("scale=w=1920:h=1080:flags=lanczos,setsar=1,format=p010le",
+            QualityProbe.FilterChain(Plan(), Rung("h265"), ProbeEncoder.Gpu));
+        Assert.Equal("scale=w=-2:h=720:flags=lanczos,setsar=1,format=yuv420p",
+            QualityProbe.FilterChain(Plan(), Rung("h264", 0, 720), ProbeEncoder.Gpu));
+        var all = QualityProbe.FilterChain(Plan(deinterlace: true, tonemap: true), Rung("h264"), ProbeEncoder.Cpu);
+        Assert.StartsWith("bwdif=mode=send_frame:deint=interlaced,zscale=t=linear:npl=100,", all);
+        Assert.EndsWith(",scale=w=1920:h=1080:flags=lanczos,setsar=1,format=yuv420p", all);
+    }
+
+    // Quality id and name
+
+    [Fact]
+    public void Quality_id_is_stable_and_ignores_the_crf()
+    {
+        var id = QualityProbe.QualityId(Plan(), Rung());
+        Assert.Equal(id, QualityProbe.QualityId(Plan(), Rung()));
+        Assert.Equal(id, QualityProbe.QualityId(Plan(), Rung(crf: 18)));
+        Assert.NotEqual(id, QualityProbe.QualityId(Plan(), Rung(maxKbps: 5000)));
+        Assert.NotEqual(id, QualityProbe.QualityId(Plan(), Rung("h264")));
+        Assert.NotEqual(id, QualityProbe.QualityId(Plan(), Rung(height: 720, width: 1280)));
+        Assert.NotEqual(id, QualityProbe.QualityId(Plan("slow"), Rung()));
+        Assert.NotEqual(id, QualityProbe.QualityId(Plan(seg: 4), Rung()));
+        Assert.NotEqual(id, QualityProbe.QualityId(Plan(deinterlace: true), Rung()));
+        Assert.NotEqual(id, QualityProbe.QualityId(Plan(tonemap: true), Rung()));
+    }
+
+    [Fact]
+    public void Quality_name_formats()
+    {
+        Assert.Equal("1080p · H.265 · 上限 6,000 kbps", QualityProbe.QualityName(Rung("h265", maxKbps: 6000)));
+        Assert.Equal("720p · H.264 · 不限码率", QualityProbe.QualityName(Rung("h264", 1280, 720, maxKbps: 0)));
+    }
+
+    // Record math
+
+    [Fact]
+    public void Record_math_for_a_sample()
+    {
+        // 125000 bytes over 8 s = 125 kbps.
+        var frames = new[] { new ProbeFrame(0, 100_000, 80f), new ProbeFrame(1, 25_000, float.NaN), new ProbeFrame(2, 0, 100f) };
+        var r = Record(frames: frames, spans: [(0, 4), (10, 14)], duration: 100);
+        Assert.Equal(8, r.CoveredSeconds);
+        Assert.Equal(125_000, r.Bytes);
+        Assert.Equal(125, r.Kbps, 6);
+        Assert.False(r.Capped);
+        Assert.Equal(125 * 125 * 100, r.EstBytes);
+        Assert.Equal(90, r.MeanVmaf!.Value, 6);
+
+        var capped = Record(frames: frames, spans: [(0, 4), (10, 14)], duration: 100, maxKbps: 100);
+        Assert.True(capped.Capped);
+        Assert.Equal(100 * 125 * 100, capped.EstBytes);
+        var roomy = Record(frames: frames, spans: [(0, 4), (10, 14)], duration: 100, maxKbps: 500);
+        Assert.False(roomy.Capped);
+        Assert.Equal(125 * 125 * 100, roomy.EstBytes);
+    }
+
+    [Fact]
+    public void Record_math_for_a_full_file()
+    {
+        var frames = new[] { new ProbeFrame(0, 100_000, 80f), new ProbeFrame(1, 25_000, 60f) };
+        var r = Record(ProbeScope.Full, frames: frames, spans: [(0, 100)], duration: 100, maxKbps: 1);
+        Assert.False(r.Capped);
+        Assert.Equal(r.Bytes, r.EstBytes);
+        Assert.Equal(70, r.MeanVmaf!.Value, 6);
+    }
+
+    [Fact]
+    public void Mean_vmaf_is_null_without_scores()
+    {
+        Assert.Null(Record(frames: [new ProbeFrame(0, 1, float.NaN)]).MeanVmaf);
+        Assert.Null(Record(frames: []).MeanVmaf);
+        Assert.Equal(0, Record(frames: []).Kbps);
+    }
+
+    // Store
+
+    [Fact]
+    public void Store_round_trips()
+    {
+        var store = new QualityStore(Path.Combine(_dir, "q"));
+        var record = Record(maxKbps: 4000, spans: [(1, 3.5), (10.25, 12)]);
+        store.Save(record);
+        var loaded = store.Load(record.Key);
+        Assert.NotNull(loaded);
+        Assert.Equal(record.Key, loaded.Key);
+        Assert.Equal(record.Scope, loaded.Scope);
+        Assert.Equal(record.SourceDuration, loaded.SourceDuration);
+        Assert.Equal(record.MaxKbps, loaded.MaxKbps);
+        Assert.Equal(record.Created, loaded.Created);
+        Assert.Equal(record.Spans, loaded.Spans);
+        Assert.Equal(record.Frames.Length, loaded.Frames.Length);
+        Assert.Equal(record.Frames[0], loaded.Frames[0]);
+        Assert.Equal(1.5, loaded.Frames[1].Time);
+        Assert.Equal(2000, loaded.Frames[1].Size);
+        Assert.True(float.IsNaN(loaded.Frames[1].Vmaf));
+        Assert.Null(store.Load(record.Key with { Crf = 25 }));
+        Assert.Null(store.Load(record.Key with { Encoder = ProbeEncoder.Gpu }));
+        Assert.Null(store.Load(record.Key with { Sha256 = "other" }));
+    }
+
+    [Fact]
+    public void A_sample_does_not_replace_a_full()
+    {
+        var store = new QualityStore(Path.Combine(_dir, "q"));
+        var full = Record(ProbeScope.Full, spans: [(0, 100)]);
+        store.Save(full);
+        var kept = store.Save(Record(ProbeScope.Sample));
+        Assert.Equal(ProbeScope.Full, kept.Scope);
+        Assert.Equal(ProbeScope.Full, store.Load(full.Key)!.Scope);
+        // A full replaces a sample and another full.
+        var other = Record(sha: "b");
+        store.Save(other);
+        store.Save(Record(ProbeScope.Full, sha: "b", spans: [(0, 100)]));
+        Assert.Equal(ProbeScope.Full, store.Load(other.Key)!.Scope);
+        store.Save(Record(sha: "c", frames: [new ProbeFrame(0, 1, 1)]));
+        store.Save(Record(sha: "c", frames: [new ProbeFrame(0, 2, 1)]));
+        Assert.Equal(2, store.Load(new QualityKey("c", "q", 24, ProbeEncoder.Cpu))!.Frames[0].Size);
+    }
+
+    [Fact]
+    public void List_filters_by_quality()
+    {
+        var store = new QualityStore(Path.Combine(_dir, "q"));
+        store.Save(Record(quality: "a", crf: 20));
+        store.Save(Record(quality: "a", crf: 22));
+        store.Save(Record(quality: "a", crf: 22, encoder: ProbeEncoder.Gpu));
+        store.Save(Record(quality: "b", crf: 20));
+        store.Save(Record(sha: "other", quality: "a"));
+        Assert.Equal(4, store.List("sha").Count);
+        Assert.Equal(3, store.List("sha", "a").Count);
+        Assert.Single(store.List("sha", "b"));
+        Assert.Empty(store.List("sha", "c"));
+        Assert.Empty(store.List("nobody"));
+        Assert.All(store.List("sha"), r => Assert.Equal("sha", r.Key.Sha256));
+    }
+
+    [Fact]
+    public void Corrupt_files_are_ignored()
+    {
+        var root = Path.Combine(_dir, "q");
+        var store = new QualityStore(root);
+        var record = Record();
+        store.Save(record);
+        store.Save(Record(crf: 30));
+        var files = Directory.GetFiles(Path.Combine(root, "sha"), "*.dqp");
+        Assert.Equal(2, files.Length);
+        File.WriteAllBytes(files[0], [1, 2, 3, 4, 5]);
+        Assert.Single(store.List("sha"));
+        // Truncated frames.
+        var bytes = File.ReadAllBytes(files[1]);
+        File.WriteAllBytes(files[1], bytes[..^10]);
+        Assert.Empty(store.List("sha"));
+        Assert.Null(store.Load(record.Key));
+        Assert.Null(store.Load(record.Key with { Crf = 30 }));
+        // A corrupt record can be overwritten.
+        store.Save(record);
+        Assert.NotNull(store.Load(record.Key));
+    }
+
+    // Integration (needs ffmpeg with libx264 and libvmaf; skipped without ffmpeg)
+
+    private async Task<string?> MakeClipAsync()
+    {
+        var clip = Path.Combine(_dir, "clip.mkv");
+        return await TryRunFfmpeg("-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=20",
+            "-c:v", "libx264", "-preset", "ultrafast", clip) ? clip : null;
+    }
+
+    [Fact]
+    public async Task Cpu_h264_sample_measures_four_spans_with_vmaf()
+    {
+        if (await MakeClipAsync() is not { } clip)
+            return;
+        var progress = new List<double>();
+        var r = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung("h264", 640, 360, 26, 0), 26,
+            ProbeEncoder.Cpu, ProbeScope.Sample, 20, (p, _) => progress.Add(p), CancellationToken.None);
+        Assert.Equal(4, r.Spans.Count);
+        Assert.Equal(ProbeScope.Sample, r.Scope);
+        Assert.Equal(QualityProbe.QualityId(Plan("ultrafast"), Rung("h264", 640, 360, 26, 0)), r.Key.Quality);
+        Assert.InRange(r.Frames.Length, 4 * 2.5 * 24 - 8, 4 * 2.5 * 24 + 8);
+        Assert.All(r.Frames, f =>
+        {
+            Assert.InRange(f.Vmaf, 0f, 100f);
+            Assert.True(f.Size > 0);
+            Assert.Contains(r.Spans, s => f.Time >= s.Start - 0.1 && f.Time <= s.End + 0.1);
+        });
+        Assert.Equal(r.Frames.OrderBy(f => f.Time).ToArray(), r.Frames);
+        Assert.True(r.MeanVmaf > 30);
+        Assert.True(r.Kbps > 0);
+        Assert.Equal(1, progress[^1]);
+    }
+
+    [Fact]
+    public async Task Cpu_h264_full_measures_every_frame()
+    {
+        if (await MakeClipAsync() is not { } clip)
+            return;
+        var r = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung("h264", 640, 360, 26, 0), 26,
+            ProbeEncoder.Cpu, ProbeScope.Full, 20, (_, _) => { }, CancellationToken.None);
+        Assert.Equal([(0.0, 20.0)], r.Spans);
+        Assert.InRange(r.Frames.Length, 478, 482);
+        Assert.Equal(r.Bytes, r.EstBytes);
+        Assert.All(r.Frames, f => Assert.InRange(f.Vmaf, 0f, 100f));
+        Assert.InRange(r.Frames[^1].Time, 19.8, 20.1);
+    }
+
+    [Fact]
+    public async Task Cancelling_stops_the_probe()
+    {
+        if (await MakeClipAsync() is not { } clip)
+            return;
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => QualityProbe.RunAsync("sha", clip, Plan("ultrafast"),
+            Rung("h264", 640, 360, 26, 0), 26, ProbeEncoder.Cpu, ProbeScope.Full, 20, (_, _) => { }, cts.Token));
+    }
+
+    private static async Task<bool> TryRunFfmpeg(params string[] args)
+    {
+        try
+        {
+            var start = new ProcessStartInfo(Ffprobe.LocateTool("ffmpeg.exe")) { RedirectStandardError = true, UseShellExecute = false };
+            foreach (var arg in args)
+                start.ArgumentList.Add(arg);
+            using var process = Process.Start(start)!;
+            var error = await process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            Assert.True(process.ExitCode == 0, error);
+            return true;
+        }
+        catch (Exception e) when (e is FileNotFoundException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+}

@@ -1,0 +1,78 @@
+using System.Collections.Concurrent;
+using DoushaMediaCenter.Edit;
+using DoushaMediaCenter.Library;
+using DoushaMediaCenter.Tasks;
+
+namespace DoushaMediaCenter.Transcode;
+
+/// <summary>
+/// One quality measurement (10 s sample or whole file). Runs one at a time (the encoder pool); the GPU variant also takes
+/// the GPU slot of the editing tasks. The result is saved in <see cref="QualityStore.Default"/>.
+/// </summary>
+public sealed class QualityProbeTask : TrackedTask
+{
+    private static readonly ConcurrentDictionary<QualityKey, QualityProbeTask> Running = new();
+
+    private readonly string _source;
+    private readonly TranscodePlan _plan;
+    private readonly VideoRung _rung;
+    private readonly double _duration;
+
+    private QualityProbeTask(QualityKey key, string source, string fileName, TranscodePlan plan, VideoRung rung, ProbeScope scope,
+        double duration)
+        : base(TaskKind.Encode, (scope == ProbeScope.Sample ? "测试画质 · " : "整片测量 · ") + fileName)
+    {
+        Key = key;
+        Scope = scope;
+        _source = source;
+        _plan = plan;
+        _rung = rung;
+        _duration = duration;
+    }
+
+    public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Encoder];
+
+    public override double Weight => Scope == ProbeScope.Sample ? 1 : Math.Max(1, _duration);
+
+    public QualityKey Key { get; }
+
+    public ProbeScope Scope { get; }
+
+    /// <summary>Set when the task completed (the stored record: an existing Full wins over a Sample).</summary>
+    public QualityRecord? Result { get; private set; }
+
+    /// <summary>The running task for this key (any scope), if any.</summary>
+    public static QualityProbeTask? Find(QualityKey key) =>
+        Running.TryGetValue(key, out var task) && task.IsActive ? task : null;
+
+    /// <summary>The running task for this key, else a new one enqueued in <paramref name="tasks"/>.</summary>
+    public static QualityProbeTask Start(TaskCenter tasks, QualityKey key, string source, string fileName, TranscodePlan plan,
+        VideoRung rung, ProbeScope scope, double duration)
+    {
+        if (Find(key) is { } running)
+            return running;
+        var task = new QualityProbeTask(key, source, fileName, plan, rung, scope, duration);
+        Running[key] = task;
+        tasks.Enqueue(task);
+        _ = task.Completion.ContinueWith(_ => Running.TryRemove(new KeyValuePair<QualityKey, QualityProbeTask>(key, task)),
+            TaskScheduler.Default);
+        return task;
+    }
+
+    protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
+    {
+        Task<QualityRecord> Work() => QualityProbe.RunAsync(Key.Sha256, _source, _plan, _rung, Key.Crf, Key.Encoder, Scope, _duration,
+            (p, text) => progress.Report(p, text), cancellationToken);
+
+        QualityRecord record;
+        if (Key.Encoder == ProbeEncoder.Gpu)
+        {
+            progress.Report(null, "排队等待 GPU…");
+            record = await EditService.RunOnGpuAsync(Work, () => progress.Report(null, "等待其他 GPU 任务"), cancellationToken);
+        }
+        else
+            record = await Work();
+        Result = QualityStore.Default.Save(record);
+        progress.Report(1, $"{record.Kbps:0} kbps" + (record.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : ""));
+    }
+}

@@ -1,0 +1,218 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using DoushaMediaCenter.Logging;
+
+namespace DoushaMediaCenter.Transcode;
+
+public enum ProbeEncoder { Cpu, Gpu }
+
+public enum ProbeScope { Sample, Full }
+
+/// <summary>One record per key.</summary>
+public sealed record QualityKey(string Sha256, string Quality, double Crf, ProbeEncoder Encoder);
+
+/// <summary>Presentation time on the SOURCE timeline (seconds), encoded frame size (bytes), VMAF of that frame (NaN = not measured).</summary>
+public readonly record struct ProbeFrame(double Time, int Size, float Vmaf);
+
+public sealed class QualityRecord
+{
+    public required QualityKey Key { get; init; }
+    public required ProbeScope Scope { get; init; }
+    /// <summary>Seconds, whole source.</summary>
+    public required double SourceDuration { get; init; }
+    /// <summary>Rung cap in kbps, 0 = none.</summary>
+    public required int MaxKbps { get; init; }
+    /// <summary>Covered source ranges (Full: one span 0..duration).</summary>
+    public required IReadOnlyList<(double Start, double End)> Spans { get; init; }
+    /// <summary>Sorted by Time.</summary>
+    public required ProbeFrame[] Frames { get; init; }
+    public required DateTimeOffset Created { get; init; }
+
+    public double CoveredSeconds => Spans.Sum(s => s.End - s.Start);
+
+    public long Bytes => Frames.Sum(f => (long)f.Size);
+
+    public double Kbps => CoveredSeconds > 0 ? Bytes * 8 / CoveredSeconds / 1000 : 0;
+
+    /// <summary>A short sample can average above the cap (it starts with a full VBV buffer); a whole file cannot.</summary>
+    public bool Capped => Scope == ProbeScope.Sample && MaxKbps > 0 && Kbps > MaxKbps;
+
+    public long EstBytes
+    {
+        get
+        {
+            if (Scope == ProbeScope.Full)
+                return Bytes;
+            var kbps = MaxKbps > 0 ? Math.Min(Kbps, MaxKbps) : Kbps;
+            return (long)Math.Round(kbps * 125 * SourceDuration);
+        }
+    }
+
+    public double? MeanVmaf
+    {
+        get
+        {
+            double sum = 0;
+            var count = 0;
+            foreach (var f in Frames)
+            {
+                if (float.IsNaN(f.Vmaf))
+                    continue;
+                sum += f.Vmaf;
+                count++;
+            }
+            return count > 0 ? sum / count : null;
+        }
+    }
+}
+
+/// <summary>Records of quality measurements: cache/quality/&lt;sha&gt;/&lt;hash of quality, CRF and encoder&gt;.dqp (compact binary).</summary>
+public sealed class QualityStore(string directory)
+{
+    private const int Magic = 0x31505144;  // "DQP1"
+    private const int MaxSpans = 4096;
+    private const int FrameBytes = 16;
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+    private readonly object _lock = new();
+
+    public static QualityStore Default { get; } = new(Path.Combine(AppContext.BaseDirectory, "cache", "quality"));
+
+    public QualityRecord? Load(QualityKey key)
+    {
+        var record = Read(PathOf(key), key.Sha256);
+        return record != null && record.Key.Quality == key.Quality && record.Key.Encoder == key.Encoder
+               && CrfText(record.Key.Crf) == CrfText(key.Crf) ? record : null;
+    }
+
+    public IReadOnlyList<QualityRecord> List(string sha256, string? quality = null)
+    {
+        var folder = FolderOf(sha256);
+        if (!Directory.Exists(folder))
+            return [];
+        var list = new List<QualityRecord>();
+        foreach (var file in Directory.EnumerateFiles(folder, "*.dqp"))
+        {
+            if (Read(file, sha256) is { } record && (quality == null || record.Key.Quality == quality))
+                list.Add(record);
+        }
+        return list.OrderByDescending(r => r.Created).ToList();
+    }
+
+    /// <summary>Saves; a Sample never replaces an existing Full of the same key (returns the stored record).</summary>
+    public QualityRecord Save(QualityRecord record)
+    {
+        lock (_lock)
+        {
+            if (record.Scope == ProbeScope.Sample && Load(record.Key) is { Scope: ProbeScope.Full } full)
+                return full;
+            var path = PathOf(record.Key);
+            var temp = path + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                using (var stream = File.Create(temp))
+                    Write(stream, record);
+                File.Move(temp, path, overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning("Quality", $"Could not save quality record {path}: {e.Message}");
+                try { File.Delete(temp); }
+                catch (Exception d) when (d is IOException or UnauthorizedAccessException) { }
+            }
+            return record;
+        }
+    }
+
+    private static string CrfText(double crf) => crf.ToString("0.##", Inv);
+
+    private string FolderOf(string sha256)
+    {
+        var name = string.Concat(sha256.Select(c => Array.IndexOf(Path.GetInvalidFileNameChars(), c) >= 0 ? '_' : c));
+        return Path.Combine(directory, name);
+    }
+
+    private string PathOf(QualityKey key)
+    {
+        var text = $"{key.Quality}|{CrfText(key.Crf)}|{key.Encoder}";
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant()[..16];
+        return Path.Combine(FolderOf(key.Sha256), hash + ".dqp");
+    }
+
+    private static void Write(Stream stream, QualityRecord r)
+    {
+        using var w = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        w.Write(Magic);
+        w.Write(r.Key.Quality);
+        w.Write(r.Key.Crf);
+        w.Write((byte)r.Key.Encoder);
+        w.Write((byte)r.Scope);
+        w.Write(r.SourceDuration);
+        w.Write(r.MaxKbps);
+        w.Write(r.Created.UtcTicks);
+        w.Write(r.Spans.Count);
+        foreach (var (start, end) in r.Spans)
+        {
+            w.Write(start);
+            w.Write(end);
+        }
+        w.Write(r.Frames.Length);
+        foreach (var f in r.Frames)
+        {
+            w.Write(f.Time);
+            w.Write(f.Size);
+            w.Write(f.Vmaf);
+        }
+    }
+
+    private static QualityRecord? Read(string path, string sha256)
+    {
+        if (!File.Exists(path))
+            return null;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var r = new BinaryReader(stream, Encoding.UTF8);
+            if (r.ReadInt32() != Magic)
+                throw new InvalidDataException("bad magic");
+            var quality = r.ReadString();
+            var crf = r.ReadDouble();
+            var encoder = (ProbeEncoder)r.ReadByte();
+            var scope = (ProbeScope)r.ReadByte();
+            if (!Enum.IsDefined(encoder) || !Enum.IsDefined(scope))
+                throw new InvalidDataException("bad enum");
+            var duration = r.ReadDouble();
+            var maxKbps = r.ReadInt32();
+            var created = new DateTimeOffset(r.ReadInt64(), TimeSpan.Zero);
+            var spanCount = r.ReadInt32();
+            if (spanCount is < 0 or > MaxSpans)
+                throw new InvalidDataException("bad span count");
+            var spans = new List<(double, double)>(spanCount);
+            for (var i = 0; i < spanCount; i++)
+                spans.Add((r.ReadDouble(), r.ReadDouble()));
+            var count = r.ReadInt32();
+            if (count < 0 || (long)count * FrameBytes > stream.Length - stream.Position)
+                throw new InvalidDataException("bad frame count");
+            var frames = new ProbeFrame[count];
+            for (var i = 0; i < count; i++)
+                frames[i] = new ProbeFrame(r.ReadDouble(), r.ReadInt32(), r.ReadSingle());
+            return new QualityRecord
+            {
+                Key = new QualityKey(sha256, quality, crf, encoder),
+                Scope = scope,
+                SourceDuration = duration,
+                MaxKbps = maxKbps,
+                Spans = spans,
+                Frames = frames,
+                Created = created,
+            };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
+                                       or ArgumentException or OverflowException)
+        {
+            Log.Warning("Quality", $"Invalid quality record ignored: {path}: {e.Message}");
+            return null;
+        }
+    }
+}

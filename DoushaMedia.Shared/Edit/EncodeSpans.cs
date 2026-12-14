@@ -77,10 +77,6 @@ public static class EncodeCrfs
     public static IReadOnlyList<double> Around(double crf) =>
         new[] { crf - 2, crf, crf + 2 }.Select(Clamp).Distinct().Order().ToList();
 
-    /// <summary>Every whole step from crf - reach to crf + reach, e.g. 20…24 around 22.</summary>
-    public static IReadOnlyList<double> Spread(double crf, int reach) =>
-        Enumerable.Range(-reach, 2 * reach + 1).Select(d => Clamp(crf + d)).Distinct().Order().ToList();
-
     public static IReadOnlyList<double>? Parse(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))

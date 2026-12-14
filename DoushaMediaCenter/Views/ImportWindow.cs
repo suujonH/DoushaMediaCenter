@@ -18,7 +18,9 @@ namespace DoushaMediaCenter.Views;
 
 /// <summary>
 /// Files dropped on the transcode list, before they are added: each is read (hash, metadata, frame sizes), the bit rate
-/// chart of the selected one shows (live while its packets are read) with a size estimate of the default rung.
+/// chart of the selected one shows (live while its packets are read). Below it, a 10 s test or a full measuring encode at
+/// a chosen quality, CRF and CPU/GPU adds that result's per-frame bit rate and VMAF to the chart; results are kept per
+/// (file, quality, CRF, CPU/GPU).
 /// 确定 adds the listed files to the transcode list; closing adds nothing.
 /// </summary>
 public sealed class ImportWindow : ChromeWindow
@@ -28,9 +30,20 @@ public sealed class ImportWindow : ChromeWindow
     private readonly ObservableCollection<ImportRow> _rows = [];
     private readonly ListBox _list;
     private readonly BitratePanel _panel = new() { Margin = new Avalonia.Thickness(12, 0, 0, 0) };
-    private readonly TextBlock _estimateTitle = new() { FontWeight = FontWeight.SemiBold };
-    private readonly TextBlock _estimateStatus = new() { Opacity = 0.7 };
-    private readonly StackPanel _estimateRows = new() { Spacing = 2 };
+    private static readonly Color[] Palette =
+        [Color.Parse("#EF4444"), Color.Parse("#10B981"), Color.Parse("#A855F7"), Color.Parse("#F59E0B"), Color.Parse("#EC4899"), Color.Parse("#14B8A6")];
+
+    private readonly ComboBox _quality = new() { MinWidth = 260 };
+    private readonly NumericUpDown _crf = new() { Minimum = 0, Maximum = 51, Increment = 1, FormatString = "0.#", Width = 110 };
+    private readonly ComboBox _encoder = new() { ItemsSource = new[] { "GPU", "CPU" }, SelectedIndex = 0, Width = 80 };
+    private readonly Button _test = new() { Content = "测试 10 秒" };
+    private readonly Button _full = new() { Content = "转码整片" };
+    private readonly TextBlock _probeStatus = new() { Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
+    private readonly StackPanel _results = new() { Spacing = 2 };
+    // Results drawn on the chart, and the tasks started from this window.
+    private readonly HashSet<QualityKey> _drawn = [];
+    private readonly List<QualityProbeTask> _probes = [];
+    private bool _fillingQuality;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly Dictionary<ImportRow, PacketSizes?> _packets = [];
     private readonly HashSet<ImportRow> _loadingPackets = [];
@@ -84,19 +97,37 @@ public sealed class ImportWindow : ChromeWindow
         {
             _shown = _list.SelectedItem as ImportRow;
             RefreshChart();
-            ShowEstimate();
+            FillQuality();
         };
 
-        var estimate = new StackPanel
+        _quality.SelectionChanged += (_, _) =>
+        {
+            if (_fillingQuality)
+                return;
+            if (_quality.SelectedItem is QualityChoice q)
+                _crf.Value = (decimal)q.Rung.Crf;
+            ShowResults();
+        };
+        _test.Click += (_, _) => StartProbe(ProbeScope.Sample);
+        _full.Click += (_, _) => StartProbe(ProbeScope.Full);
+        ToolTip.SetTip(_test, "在片中均匀取 4 段、共 10 秒编码，测码率和 VMAF");
+        ToolTip.SetTip(_full, "在本机把整个文件编码一遍，测准确的体积和 VMAF（只测量，不保留编码结果）");
+        Label(_encoder, "GPU：NVENC，CRF 数值作为 CQ，快，仅供参考；CPU：与 Worker 相同的参数，慢");
+        var controls = new WrapPanel
+        {
+            ItemSpacing = 8, LineSpacing = 6,
+            Children = { Label(new TextBlock { Text = "质量" }), _quality, Label(new TextBlock { Text = "CRF" }), _crf, _encoder, _test, _full },
+        };
+        var probe = new StackPanel
         {
             Margin = new Avalonia.Thickness(12, 10, 0, 0),
-            Spacing = 4,
-            Children = { _estimateTitle, _estimateStatus, _estimateRows },
+            Spacing = 6,
+            Children = { controls, _probeStatus, new ScrollViewer { MaxHeight = 150, Content = _results } },
         };
         var right = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
-        Grid.SetRow(estimate, 1);
+        Grid.SetRow(probe, 1);
         right.Children.Add(_panel);
-        right.Children.Add(estimate);
+        right.Children.Add(probe);
         Grid.SetColumn(right, 1);
 
         // Delete takes a file off the list.
@@ -246,6 +277,9 @@ public sealed class ImportWindow : ChromeWindow
         // Live data changes every second; settled data is read once.
         if (_tick % 3 == 0 || (_shown != null && !_packets.ContainsKey(_shown)))
             RefreshChart();
+        // Progress of running tests.
+        if (_tick % 3 == 0 && _probes.Any(t => t.IsActive))
+            ShowResults();
     }
 
     // ---- per-file state ----
@@ -265,10 +299,7 @@ public sealed class ImportWindow : ChromeWindow
             return;
         }
         if (row.Resolving || row.Settled)
-        {
-            TryEstimate(row);
             return;
-        }
         if (row.Sha256 == null)
         {
             row.Resolving = true;
@@ -323,7 +354,10 @@ public sealed class ImportWindow : ChromeWindow
         row.SetProgress(false, 0, false,
             row.Group is { State: TaskState.Failed } failed ? $"读取失败：{failed.Error}" : "已读取");
         if (row == _shown)
+        {
             RefreshChart();
+            FillQuality();
+        }
     }
 
     // ---- bit rate chart ----
@@ -430,130 +464,171 @@ public sealed class ImportWindow : ChromeWindow
             RefreshChart();
     }
 
-    // ---- size estimate ----
+    // ---- quality tests ----
 
-    private void TryEstimate(ImportRow row)
+    private sealed record QualityChoice(TranscodePlan Plan, VideoRung Rung, string Id, string Name)
     {
-        if (!row.Settled || row.EstimateBusy || row.EstimateDone)
-            return;
-        row.EstimateBusy = true;
-        _ = EstimateAsync(row);
+        public override string ToString() => Name;
     }
 
-    private async Task EstimateAsync(ImportRow row)
+    private static T Label<T>(T control, string? tip = null) where T : Control
     {
-        try
+        control.VerticalAlignment = VerticalAlignment.Center;
+        if (tip != null)
+            ToolTip.SetTip(control, tip);
+        return control;
+    }
+
+    /// <summary>Fills 质量 with the selected file's rungs (its job's plan, else the default preset's), highest first.</summary>
+    private async void FillQuality()
+    {
+        var row = _shown;
+        if (row is not { Settled: true, Sha256: { } sha } || row.Missing)
         {
-            var sha = row.Sha256!;
-            var duration = row.Duration ?? 0;
-            var prepared = await Task.Run<(string Status, TranscodePlan? Plan, VideoRung? Rung, SizeEstimate? Cached)>(() =>
-            {
-                // The plan the file would get: its job's if it is listed already, else one from the default preset.
-                var service = App.Current.Transcode;
-                var json = service.Store.FindActive(sha)?.Plan ?? service.CreatePlan(sha, service.Settings.Value.FindPreset(null));
-                var plan = PlanCrf.Read(json);
-                if (plan == null || plan.Video.Count == 0)
-                    return ("没有视频档位", null, null, null);
-                var rung = plan.Video[PlanCrf.DefaultRung(plan.Video)];
-                if (duration <= 0)
-                    return ("时长未知，不估算", plan, rung, null);
-                return ("", plan, rung, SizeEstimator.Default.LoadCached(sha, plan, rung, duration));
-            });
-            if (_closed)
-                return;
-            if (prepared.Plan == null || prepared.Rung == null || duration <= 0)
-            {
-                Finish(row, prepared.Status, prepared.Rung, null);
-                return;
-            }
-            if (prepared.Cached != null)
-            {
-                Finish(row, "", prepared.Rung, prepared.Cached);
-                return;
-            }
-            var task = SizeEstimateTask.Start(App.Current.Tasks, sha, row.Path, row.Name, prepared.Plan, prepared.Rung, duration);
-            row.SetEstimate("排队中…", prepared.Rung, null, done: false);
-            void OnChanged(object? s, PropertyChangedEventArgs e)
-            {
-                if (e.PropertyName is nameof(TrackedTask.Progress) or nameof(TrackedTask.Message))
-                {
-                    row.SetEstimate(task.Progress is { } p ? $"估算中 {p:P0}" : task.Message ?? "排队中…", prepared.Rung, null, done: false);
-                    if (row == _shown)
-                        ShowEstimate();
-                }
-            }
-            task.PropertyChanged += OnChanged;
-            TaskState state;
+            SetQuality(row, []);
+            return;
+        }
+        if (row.Qualities == null)
+        {
             try
             {
-                state = await task.Completion;
+                row.Qualities = await Task.Run(() =>
+                {
+                    var service = App.Current.Transcode;
+                    var json = service.Store.FindActive(sha)?.Plan ?? service.CreatePlan(sha, service.Settings.Value.FindPreset(null));
+                    var plan = PlanCrf.Read(json);
+                    return plan == null ? [] : (IReadOnlyList<(TranscodePlan, VideoRung)>)plan.Video
+                        .OrderByDescending(r => (long)r.Width * r.Height).Select(r => (plan, r)).ToList();
+                });
             }
-            finally
+            catch (Exception e) when (e is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
             {
-                task.PropertyChanged -= OnChanged;
-            }
-            if (_closed)
-                return;
-            switch (state)
-            {
-                case TaskState.Completed:
-                    Finish(row, "", prepared.Rung, task.Result);
-                    break;
-                case TaskState.Canceled:
-                    Finish(row, "已取消", prepared.Rung, null);
-                    break;
-                default:
-                    Finish(row, $"估算失败：{task.Error}", prepared.Rung, null);
-                    break;
+                row.Qualities = [];
+                _probeStatus.Text = "无法生成编码计划：" + e.Message;
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException
-                                       or Microsoft.Data.Sqlite.SqliteException)
-        {
-            if (!_closed)
-                Finish(row, "估算失败：" + e.Message, null, null);
-        }
-        finally
-        {
-            row.EstimateBusy = false;
-        }
+        if (_closed || row != _shown)
+            return;
+        SetQuality(row, row.Qualities);
     }
 
-    private void Finish(ImportRow row, string status, VideoRung? rung, SizeEstimate? result)
+    private void SetQuality(ImportRow? row, IReadOnlyList<(TranscodePlan Plan, VideoRung Rung)> qualities)
     {
-        row.SetEstimate(status, rung, result, done: true);
-        if (row == _shown)
-            ShowEstimate();
-    }
-
-    private void ShowEstimate()
-    {
-        _estimateRows.Children.Clear();
-        var row = _shown;
+        var previous = (_quality.SelectedItem as QualityChoice)?.Rung.Id;
+        var choices = qualities.Select(q => new QualityChoice(q.Plan, q.Rung, QualityProbe.QualityId(q.Plan, q.Rung), QualityProbe.QualityName(q.Rung))).ToList();
+        _fillingQuality = true;
+        _quality.ItemsSource = choices;
+        _quality.SelectedItem = choices.FirstOrDefault(c => c.Rung.Id == previous) ?? choices.FirstOrDefault();
+        _fillingQuality = false;
+        if (_quality.SelectedItem is QualityChoice q)
+            _crf.Value = (decimal)q.Rung.Crf;
+        var ready = choices.Count > 0 && row is { Duration: > 0 };
+        _test.IsEnabled = _full.IsEnabled = ready;
         if (row == null)
+            _probeStatus.Text = "";
+        else if (!row.Settled)
+            _probeStatus.Text = "读取完成后可以测试";
+        else if (row.Duration is not > 0)
+            _probeStatus.Text = "时长未知，无法测试";
+        else if (_probeStatus.Text?.StartsWith("无法") != true)
+            _probeStatus.Text = "";
+        ShowResults();
+    }
+
+    private ProbeEncoder Encoder => _encoder.SelectedIndex == 1 ? ProbeEncoder.Cpu : ProbeEncoder.Gpu;
+
+    private void StartProbe(ProbeScope scope)
+    {
+        if (_shown is not { Sha256: { } sha, Duration: > 0 } row || _quality.SelectedItem is not QualityChoice q || _crf.Value is not { } value)
+            return;
+        var key = new QualityKey(sha, q.Id, (double)value, Encoder);
+        // A full measurement already answers a 10 s test of the same key.
+        if (scope == ProbeScope.Sample && QualityStore.Default.Load(key) is { Scope: ProbeScope.Full })
         {
-            _estimateTitle.Text = "";
-            _estimateStatus.Text = "";
+            _drawn.Add(key);
+            ShowResults();
             return;
         }
-        var result = row.Estimate;
-        var rung = row.EstimateRung;
-        _estimateTitle.Text = rung == null ? "体积估算"
-            : $"{rung.Id} · {rung.Width}×{rung.Height} · 体积与 VMAF（{result?.Label ?? "估算"}，仅视频）";
-        _estimateStatus.Text = row.EstimateStatus;
-        if (result == null)
-            return;
-        foreach (var point in result.Points)
+        var task = QualityProbeTask.Start(App.Current.Tasks, key, row.Path, row.Name, q.Plan, q.Rung, scope, row.Duration.Value);
+        if (!_probes.Contains(task))
         {
-            var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            line.Children.Add(new TextBlock { Text = $"CRF {point.Crf:0.#}", MinWidth = 80 });
-            line.Children.Add(new TextBlock { Text = point.Capped ? $"{point.Kbps:N0} kbps（达上限）" : $"{point.Kbps:N0} kbps", MinWidth = 150 });
-            line.Children.Add(new TextBlock { Text = $"约 {LibSize.Format(point.EstBytes)}", MinWidth = 110 });
-            line.Children.Add(new TextBlock { Text = point.Vmaf is { } v ? $"VMAF {v:0.0}" : "VMAF —", MinWidth = 90 });
-            if (point.Crf == result.PresetCrf)
-                line.Children.Add(new TextBlock { Text = "当前", Opacity = 0.6 });
-            _estimateRows.Children.Add(line);
+            _probes.Add(task);
+            _ = FollowAsync(task);
         }
+        _drawn.Add(key);
+        ShowResults();
+    }
+
+    private async Task FollowAsync(QualityProbeTask task)
+    {
+        var state = await task.Completion;
+        if (_closed)
+            return;
+        _probes.Remove(task);
+        if (state == TaskState.Failed)
+            _probeStatus.Text = $"CRF {task.Key.Crf:0.#} {Name(task.Key.Encoder)} 失败：{task.Error}";
+        ShowResults();
+    }
+
+    private static string Name(ProbeEncoder encoder) => encoder == ProbeEncoder.Gpu ? "GPU" : "CPU";
+
+    private static string Describe(QualityRecord r) =>
+        $"CRF {r.Key.Crf:0.#} · {Name(r.Key.Encoder)} · {(r.Scope == ProbeScope.Full ? "整片" : "10 秒")} · "
+        + $"{r.Kbps:N0} kbps{(r.Capped ? "（达上限）" : "")} · {(r.Scope == ProbeScope.Full ? "" : "约 ")}{LibSize.Format(r.EstBytes)}"
+        + (r.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
+
+    /// <summary>Lists the results of the selected file at the selected quality (running ones first) and draws the ticked ones.</summary>
+    private void ShowResults()
+    {
+        _results.Children.Clear();
+        var row = _shown;
+        if (row?.Sha256 is not { } sha || _quality.SelectedItem is not QualityChoice q)
+        {
+            _panel.SetOverlays([]);
+            return;
+        }
+        foreach (var task in _probes.Where(t => t.IsActive && t.Key.Sha256 == sha && t.Key.Quality == q.Id))
+        {
+            var text = new TextBlock { Opacity = 0.8 };
+            text.Text = $"CRF {task.Key.Crf:0.#} · {Name(task.Key.Encoder)} · {(task.Scope == ProbeScope.Full ? "整片" : "10 秒")} · "
+                        + (task.Progress is { } p ? $"{p:P0} {task.Message}" : task.Message ?? "排队中…");
+            _results.Children.Add(text);
+        }
+        List<QualityRecord> records;
+        try
+        {
+            records = QualityStore.Default.List(sha, q.Id).OrderBy(r => r.Key.Crf).ThenBy(r => r.Key.Encoder).ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            records = [];
+            _probeStatus.Text = "读取测试结果失败：" + e.Message;
+        }
+        var overlays = new List<ChartOverlay>();
+        for (var i = 0; i < records.Count; i++)
+        {
+            var record = records[i];
+            var color = Palette[i % Palette.Length];
+            var box = new CheckBox { IsChecked = _drawn.Contains(record.Key), Content = Describe(record), FontSize = 12 };
+            box.Foreground = new SolidColorBrush(color);
+            box.IsCheckedChanged += (_, _) =>
+            {
+                if (box.IsChecked == true)
+                    _drawn.Add(record.Key);
+                else
+                    _drawn.Remove(record.Key);
+                ShowResults();
+            };
+            _results.Children.Add(box);
+            if (box.IsChecked == true)
+                overlays.Add(new ChartOverlay($"CRF {record.Key.Crf:0.#} {Name(record.Key.Encoder)}", color,
+                    record.Frames.Select(f => (f.Time, f.Size)).ToList(),
+                    record.Frames.Where(f => !float.IsNaN(f.Vmaf)).Select(f => (f.Time, f.Vmaf)).ToList(),
+                    record.Spans));
+        }
+        if (records.Count == 0 && _results.Children.Count == 0)
+            _results.Children.Add(new TextBlock { Text = "还没有测试结果", Opacity = 0.5, FontSize = 12 });
+        _panel.SetOverlays(overlays);
     }
 }
 
@@ -628,11 +703,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal DateTime CreatedAt { get; }
     internal DateTime SettledAt { get; set; }
     internal TimeSpan Age => DateTime.UtcNow - CreatedAt;
-    internal bool EstimateBusy { get; set; }
-    internal bool EstimateDone { get; private set; }
-    internal string EstimateStatus { get; private set; } = "";
-    internal VideoRung? EstimateRung { get; private set; }
-    internal SizeEstimate? Estimate { get; private set; }
+    internal IReadOnlyList<(TranscodePlan Plan, VideoRung Rung)>? Qualities { get; set; }
 
     internal void SetStatus(string text) => StatusText = text;
 
@@ -642,14 +713,6 @@ public sealed class ImportRow : INotifyPropertyChanged
         Progress = progress;
         IsIndeterminate = indeterminate;
         StatusText = status;
-    }
-
-    internal void SetEstimate(string status, VideoRung? rung, SizeEstimate? result, bool done)
-    {
-        EstimateStatus = status;
-        EstimateRung = rung;
-        Estimate = result;
-        EstimateDone = done;
     }
 
     private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));

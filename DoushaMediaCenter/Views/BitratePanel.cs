@@ -57,6 +57,9 @@ public sealed class BitratePanel : UserControl
         }
     }
 
+    /// <summary>Measured records drawn over the chart; kept across <see cref="Show"/> calls.</summary>
+    public void SetOverlays(IReadOnlyList<ChartOverlay> overlays) => _chart.SetOverlays(overlays);
+
     /// <param name="axisSeconds">Full time axis when the data is still growing.</param>
     /// <param name="live">Data is a partial snapshot: keep the zoom and mark the statistics as in progress.</param>
     public void Show(PacketSizes? data, double? axisSeconds = null, bool live = false)
