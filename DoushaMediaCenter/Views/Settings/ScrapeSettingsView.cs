@@ -28,11 +28,7 @@ public sealed class ScrapeSettingsView : UserControl
         });
 
         form.Section("MetaTube");
-        form.Text("服务器地址", () => scrape.MetaTubeUrl, v =>
-        {
-            scrape.MetaTubeUrl = v;
-            libraries.ResetProviders();
-        }, "http://nas:8080");
+        form.Tip("服务器地址在添加媒体的刮削窗口里填写");
         form.Text("令牌", () => scrape.MetaTubeToken, v => scrape.MetaTubeToken = v, secret: true, width: 228);
         form.Text("使用的提供者", () => string.Join(", ", scrape.MetaTubeProviders), v =>
         {

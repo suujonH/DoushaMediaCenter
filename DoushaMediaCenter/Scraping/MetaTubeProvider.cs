@@ -18,7 +18,7 @@ public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings>
         {
             var url = settings().MetaTubeUrl?.Trim();
             if (string.IsNullOrEmpty(url))
-                throw new InvalidOperationException("未设置 MetaTube 服务器地址（设置 › 刮削）");
+                throw new InvalidOperationException("未设置 MetaTube 服务器地址（在刮削窗口中填写）");
             return url.TrimEnd('/');
         }
     }

@@ -17,6 +17,7 @@ public sealed class AddMediaChooser : ChromeWindow
     private readonly LibraryService _service;
     private readonly RadioButton _scrape = new() { Content = "刮削", GroupName = "add-mode", IsChecked = true };
     private readonly RadioButton _manual = new() { Content = "手动输入", GroupName = "add-mode" };
+    private readonly TextBox _server = new() { PlaceholderText = "http://nas:8080", Width = 260 };
     private readonly ComboBox _site = new() { Width = 260 };
     private readonly TextBox _id = new() { PlaceholderText = "ID 或网址", Width = 260 };
     private readonly Control _scrapeSection;
@@ -39,11 +40,21 @@ public sealed class AddMediaChooser : ChromeWindow
             Spacing = 10,
             Children =
             {
+                new SettingItem { Header = "MetaTube 服务器", Content = _server },
                 new SettingItem { Header = "数据来源", Content = _site },
                 new SettingItem { Header = "ID", Content = _id },
             },
         };
         _scrape.IsCheckedChanged += (_, _) => UpdateMode();
+        _server.Text = _service.Settings.MetaTubeUrl;
+        _server.LostFocus += async (_, _) => await ApplyServerAsync();
+        _server.KeyDown += async (_, e) =>
+        {
+            if (e.Key != Avalonia.Input.Key.Enter)
+                return;
+            e.Handled = true;
+            await ApplyServerAsync();
+        };
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(16, 5) };
         cancel.Click += (_, _) => Close(null);
         _ok.Click += async (_, _) => await ConfirmAsync();
@@ -60,16 +71,13 @@ public sealed class AddMediaChooser : ChromeWindow
             },
         };
         LoadSites();
-        if (_site.ItemCount == 0)
-        {
-            // Nothing can be scraped until a site is set up.
-            _manual.IsChecked = true;
-            _status.Text = "未设置刮削站点（设置 › 刮削）";
-        }
         UpdateMode();
         Opened += async (_, _) =>
         {
-            _id.Focus();
+            if (string.IsNullOrWhiteSpace(_server.Text) && _site.ItemCount == 0)
+                _server.Focus();
+            else
+                _id.Focus();
             await _service.LoadProvidersAsync();
             LoadSites();
         };
@@ -103,9 +111,23 @@ public sealed class AddMediaChooser : ChromeWindow
             .Select(p => new SiteChoice(p.Key, p.Name)).ToList();
         _site.ItemsSource = sites;
         _site.SelectedItem = sites.FirstOrDefault(s => s.Key == current) ?? sites.FirstOrDefault();
-        _scrape.IsEnabled = sites.Count > 0;
-        if (sites.Count > 0 && _status.Text?.StartsWith("未设置") == true)
-            _status.Text = "";
+        _status.Text = sites.Count > 0 ? "" : "没有可用的数据来源：填写 MetaTube 服务器，或在 设置 › 刮削 填 TMDb API Key";
+    }
+
+    /// <summary>Saves a changed server address and reads its providers again.</summary>
+    private async Task ApplyServerAsync()
+    {
+        var url = string.IsNullOrWhiteSpace(_server.Text) ? null : _server.Text.Trim();
+        if (url == _service.Settings.MetaTubeUrl)
+            return;
+        _service.Settings.MetaTubeUrl = url;
+        App.Current.Pipeline.Save();
+        _service.ResetProviders();
+        _status.Text = url == null ? "" : "正在读取 MetaTube 提供者…";
+        await _service.LoadProvidersAsync();
+        LoadSites();
+        if (url != null && !_service.Providers.Any(p => p.Key.StartsWith("MetaTube:", StringComparison.Ordinal)))
+            _status.Text = "无法从该服务器读取提供者（地址或 设置 › 刮削 里的令牌）";
     }
 
     private void UpdateMode() => _scrapeSection.IsVisible = _scrape.IsChecked == true;
@@ -117,6 +139,7 @@ public sealed class AddMediaChooser : ChromeWindow
             Close(new Choice(null, null));
             return;
         }
+        await ApplyServerAsync();
         var id = _id.Text?.Trim();
         if (_site.SelectedItem is not SiteChoice site || _service.FindProvider(site.Key) is not { } provider)
         {
