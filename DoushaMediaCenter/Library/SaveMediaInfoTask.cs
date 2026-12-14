@@ -1,3 +1,4 @@
+using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Library;
@@ -30,6 +31,17 @@ public sealed class SaveMediaInfoTask(MetadataGroup job) : TrackedTask(TaskKind.
             }).ToList(),
         };
         job.Store.MediaInfo.Replace(sha256, result);
+        if (job.VideoPackets is { } packets)
+        {
+            try
+            {
+                job.Store.Packets.Save(sha256, packets);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning("Packets", $"Could not save packet sizes of {sha256[..12]}…: {e.Message}");
+            }
+        }
 
         var parts = new[] { result.Video }.OfType<VideoStreamInfo>().Select(v =>
                 $"{v.Codec} {v.Width}×{v.Height}" +

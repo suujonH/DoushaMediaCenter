@@ -15,6 +15,7 @@
                     <ContextMenu x:Name="JobMenu">
                         <MenuItem x:Name="SettingsItem" Header="转码设置…" />
                         <MenuItem x:Name="CrfItem" Header="选择 CRF…" />
+                        <MenuItem x:Name="BitrateItem" Header="码率图…" />
                         <Separator />
                         <MenuItem x:Name="ConfirmItem" Header="确认编码" />
                         <MenuItem x:Name="PresetItem" Header="更改预设" />

@@ -391,6 +391,9 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
                 Archive.TryDelete(source);
             Log.Info("Metadata", $"已{plan.Action}：{newFileName}（SHA-256 {sha256[..12]}… → {newSha[..12]}…）");
 
+            // Stream copies keep every packet's size, so the frame data carries over to the new hash.
+            if (!plan.Remeasure)
+                PacketSizeStore.Default.TryCopy(sha256, newSha);
             await ReprobeAsync(newSha, localTarget ?? reprobePath ?? Archives.LocalPath(newSha) ?? source, plan.Remeasure, cancellationToken);
             foreach (var job in jobs.Where(j => j.State != JobState.Completed))
             {
@@ -485,6 +488,17 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             var streams = new[] { probe.Video?.StreamIndex }.OfType<int>().Concat(probe.Audio.Select(a => a.StreamIndex)).ToList();
             var analysis = await Ffprobe.AnalyzePacketsAsync(path, streams, probe.Video?.StreamIndex, probe.Duration, _ => { },
                 cancellationToken);
+            if (analysis.VideoPackets is { } packets)
+            {
+                try
+                {
+                    PacketSizeStore.Default.Save(sha256, packets);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warning("Metadata", $"未能保存帧大小：{e.Message}");
+                }
+            }
             if (probe.Video is { } pv && analysis.Streams.TryGetValue(pv.StreamIndex, out var vm))
                 videoBitRate = vm.BitRate;
             variable = analysis.IsVariableFrameRate;

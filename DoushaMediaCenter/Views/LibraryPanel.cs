@@ -268,6 +268,11 @@ public sealed class LibraryPanel : UserControl
             if (n != null)
                 Edit(n);
         });
+        var bitrate = Item("码率图…", n =>
+        {
+            if (n?.Item is { Kind: ItemKind.Video } item && _service.Store.GetSource(item.Id) is { } sha && TopLevel.GetTopLevel(this) is Window owner)
+                BitrateWindow.Open(sha, item.Name, owner);
+        });
         var rename = Item("重命名…", n => _ = RenameAsync(n));
         var up = Item("上移", n => Shift(n, -1));
         var down = Item("下移", n => Shift(n, 1));
@@ -282,6 +287,7 @@ public sealed class LibraryPanel : UserControl
             newCollection.IsEnabled = n?.Library != null && !unsorted;
             newSession.IsEnabled = n?.Item?.Kind == ItemKind.Collection;
             edit.IsEnabled = n != null && !(unsorted && n.Library != null);
+            bitrate.IsEnabled = n?.Item?.Kind == ItemKind.Video;
             up.IsEnabled = down.IsEnabled = rename.IsEnabled = delete.IsEnabled = n != null && !(unsorted && n.Library != null);
             // Streaming storage applies to a media (Collection) or a top-level Video.
             streaming.IsEnabled = n?.Item is { } it && (it.Kind == ItemKind.Collection || it is { Kind: ItemKind.Video, ParentId: null });

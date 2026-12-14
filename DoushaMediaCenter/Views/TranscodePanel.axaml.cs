@@ -112,6 +112,11 @@ public partial class TranscodePanel : UserControl
             if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
                 new CrfWindow(row.Record).Show(owner);
         };
+        BitrateItem.Click += (_, _) =>
+        {
+            if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
+                BitrateWindow.Open(row.Record.Sha256, row.FileName, owner);
+        };
         LibraryItem.Click += (_, _) =>
         {
             var shas = SelectedRows().Select(r => r.Record.Sha256).ToHashSet();
@@ -136,9 +141,9 @@ public partial class TranscodePanel : UserControl
     /// or uploaded until the user's 确认编码.
     /// </summary>
     public Task AddDroppedAsync(IReadOnlyList<string> paths) =>
-        AddAsync(paths, _service.Settings.Value.FindPreset(null), confirm: false);
+        AddAsync(paths, _service.Settings.Value.FindPreset(null), confirm: false, showImport: true);
 
-    private async Task AddAsync(IReadOnlyList<string> paths, TranscodePreset preset, bool confirm)
+    private async Task AddAsync(IReadOnlyList<string> paths, TranscodePreset preset, bool confirm, bool showImport = false)
     {
         if (!await StorageRequiredDialog.CheckAsync(this))
             return;
@@ -150,6 +155,8 @@ public partial class TranscodePanel : UserControl
             .ToList();
         if (files.Count == 0)
             return;
+        if (showImport)
+            ImportWindow.Append(files, TopLevel.GetTopLevel(this) as Window);
         Summary.Text = $"正在读取 {files.Count} 个文件的信息…";
         var ids = (await Task.WhenAll(files.Select(f => _service.AddFileAsync(f, preset, confirm)))).OfType<string>().ToList();
         Log.Info("Transcode", $"Added {ids.Count} of {files.Count} file(s) with preset {preset.Name}");
@@ -186,6 +193,7 @@ public partial class TranscodePanel : UserControl
         LibraryItem.IsEnabled = SelectedRows().Count > 0;
         // Any job state; the window locates the file itself and is read-only once the encode is confirmed.
         CrfItem.IsEnabled = SelectedRows().LastOrDefault() != null;
+        BitrateItem.IsEnabled = SelectedRows().LastOrDefault() != null;
         UploadItem.IsEnabled = SelectedRows().Any(CanUpload);
     }
 

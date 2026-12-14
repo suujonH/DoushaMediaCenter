@@ -48,7 +48,8 @@ public sealed record ImageFileInfo(
 public sealed record StreamMeasure(long BitRate, long Duration);
 
 /// <summary>Result of reading all packets: measures per stream index, and frame timing of the video stream.</summary>
-public sealed record PacketAnalysis(IReadOnlyDictionary<int, StreamMeasure> Streams, bool? IsVariableFrameRate);
+public sealed record PacketAnalysis(IReadOnlyDictionary<int, StreamMeasure> Streams, bool? IsVariableFrameRate,
+    PacketSizes? VideoPackets = null);
 
 /// <param name="Video">The main video stream: the first one that is not a picture; null for audio-only files.</param>
 /// <param name="DataStreams">Codecs of non-media data streams (timecode, telemetry…); recorded, not processed.</param>
@@ -296,16 +297,19 @@ public static class Ffprobe
     /// <summary>
     /// Reads every packet of the given streams in one pass over the file: each stream's average bit rate (total
     /// size × 8 / its time span), and for <paramref name="videoIndex"/> whether frame timing varies. Slow on large
-    /// files; <paramref name="onProgress"/> gets 0..1 when <paramref name="duration"/> is known.
+    /// files; <paramref name="onProgress"/> gets 0..1 when <paramref name="duration"/> is known. The video stream's
+    /// packet sizes are collected on the way (into <paramref name="videoPackets"/> when given, so callers can watch live).
     /// </summary>
     public static async Task<PacketAnalysis> AnalyzePacketsAsync(string path, IReadOnlyCollection<int> streams,
-        int? videoIndex, double? duration, Action<double?> onProgress, CancellationToken cancellationToken)
+        int? videoIndex, double? duration, Action<double?> onProgress, CancellationToken cancellationToken,
+        PacketSizeCollector? videoPackets = null)
     {
         var start = new ProcessStartInfo(Locate())
         {
             ArgumentList =
             {
-                "-v", "error", "-show_entries", "packet=stream_index,pts,pts_time,duration_time,size", "-of", "compact=p=0", path,
+                "-v", "error", "-show_entries", "packet=stream_index,pts,pts_time,dts_time,duration_time,size,flags",
+                "-of", "compact=p=0", path,
             },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -317,38 +321,24 @@ public static class Ffprobe
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         var stats = streams.ToDictionary(s => s, _ => new PacketStats());
         var ticks = new List<long>();
+        var collector = videoIndex != null ? videoPackets ?? new PacketSizeCollector() : null;
         double? origin = null;
         try
         {
             while (await process.StandardOutput.ReadLineAsync(cancellationToken) is { } line)
             {
-                int? index = null;
-                long? size = null, tick = null;
-                double? pts = null, length = null;
-                foreach (var field in line.Split('|'))
-                {
-                    var eq = field.IndexOf('=');
-                    if (eq < 0)
-                        continue;
-                    var value = field[(eq + 1)..];
-                    switch (field[..eq])
-                    {
-                        case "stream_index" when int.TryParse(value, out var i): index = i; break;
-                        case "size" when long.TryParse(value, out var n): size = n; break;
-                        case "pts" when long.TryParse(value, out var t): tick = t; break;
-                        case "pts_time": pts = ParseSeconds(value); break;
-                        case "duration_time": length = ParseSeconds(value); break;
-                    }
-                }
-                if (index is not { } stream || !stats.TryGetValue(stream, out var stat))
+                var f = ParsePacketLine(line);
+                if (f.StreamIndex is not { } stream || !stats.TryGetValue(stream, out var stat))
                     continue;
-                stat.Bytes += size ?? 0;
-                if (stream == videoIndex && tick is { } v)
+                stat.Bytes += f.Size ?? 0;
+                if (stream == videoIndex)
+                    collector?.Add(f.PtsTime, f.DtsTime, f.DurationTime, f.Size, f.IsKey);
+                if (stream == videoIndex && f.Pts is { } v)
                     ticks.Add(v);
-                if (pts is not { } p)
+                if (f.PtsTime is not { } p)
                     continue;
-                stat.First = stat.First is { } f ? Math.Min(f, p) : p;
-                stat.End = Math.Max(stat.End ?? p, p + (length ?? 0));
+                stat.First = stat.First is { } first ? Math.Min(first, p) : p;
+                stat.End = Math.Max(stat.End ?? p, p + (f.DurationTime ?? 0));
                 origin ??= p;
                 if (duration is > 0)
                     onProgress(Math.Clamp((p - origin.Value) / duration.Value, 0, 1));
@@ -372,7 +362,86 @@ public static class Ffprobe
                 throw new InvalidOperationException($"Stream {stream}: no packets or duration to measure the bit rate from");
             measures[stream] = new StreamMeasure((long)Math.Round(stat.Bytes * 8 / span), (long)Math.Round(span * 1000));
         }
-        return new PacketAnalysis(measures, videoIndex != null ? IsVariable(ticks) : null);
+        return new PacketAnalysis(measures, videoIndex != null ? IsVariable(ticks) : null, collector?.Build());
+    }
+
+    /// <summary>One line of ffprobe's compact packet output.</summary>
+    internal readonly record struct PacketFields(int? StreamIndex, long? Size, long? Pts, double? PtsTime, double? DtsTime,
+        double? DurationTime, bool IsKey);
+
+    internal static PacketFields ParsePacketLine(string line)
+    {
+        int? index = null;
+        long? size = null, tick = null;
+        double? pts = null, dts = null, length = null;
+        var key = false;
+        foreach (var field in line.Split('|'))
+        {
+            var eq = field.IndexOf('=');
+            if (eq < 0)
+                continue;
+            var value = field[(eq + 1)..];
+            switch (field[..eq])
+            {
+                case "stream_index" when int.TryParse(value, out var i): index = i; break;
+                case "size" when long.TryParse(value, out var n): size = n; break;
+                case "pts" when long.TryParse(value, out var t): tick = t; break;
+                case "pts_time": pts = ParseSeconds(value); break;
+                case "dts_time": dts = ParseSeconds(value); break;
+                case "duration_time": length = ParseSeconds(value); break;
+                case "flags": key = value.Length > 0 && value[0] == 'K'; break;
+            }
+        }
+        return new PacketFields(index, size, tick, pts, dts, length, key);
+    }
+
+    /// <summary>
+    /// Reads the packet sizes of one video stream (a full pass over the file); null when it has no packets.
+    /// <paramref name="onProgress"/> gets 0..1 when <paramref name="duration"/> is known; <paramref name="collector"/>
+    /// can be watched while it runs.
+    /// </summary>
+    public static async Task<PacketSizes?> ReadVideoPacketsAsync(string path, int streamIndex, double? duration,
+        Action<double?> onProgress, CancellationToken cancellationToken, PacketSizeCollector? collector = null)
+    {
+        var start = new ProcessStartInfo(Locate())
+        {
+            ArgumentList =
+            {
+                "-v", "error", "-select_streams", streamIndex.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "-show_entries", "packet=pts_time,dts_time,duration_time,size,flags", "-of", "compact=p=0", path,
+            },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
+        var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        collector ??= new PacketSizeCollector();
+        double? origin = null;
+        try
+        {
+            while (await process.StandardOutput.ReadLineAsync(cancellationToken) is { } line)
+            {
+                var f = ParsePacketLine(line);
+                collector.Add(f.PtsTime, f.DtsTime, f.DurationTime, f.Size, f.IsKey);
+                if ((f.PtsTime ?? f.DtsTime) is not { } t)
+                    continue;
+                origin ??= t;
+                if (duration is > 0)
+                    onProgress(Math.Clamp((t - origin.Value) / duration.Value, 0, 1));
+            }
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            throw;
+        }
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"ffprobe failed: {(await error).Trim()}");
+        return collector.Build();
     }
 
     private sealed class PacketStats

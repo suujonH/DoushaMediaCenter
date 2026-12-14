@@ -6,7 +6,8 @@ namespace DoushaMediaCenter.Library;
 /// <summary>
 /// "获取元数据" for one local file. Children: hash (skipped when File already has a row with the same size and last-write time) and probe at
 /// once; the probe then adds a bit-rate measurement per stream lacking one, and a save step that waits for all of
-/// them. Children share their results through this group.
+/// them. Children share their results through this group. The main video stream's packet sizes are collected by the
+/// packet analysis and written to cache/packets together with the media info.
 /// </summary>
 public sealed class MetadataGroup : TaskGroup
 {
@@ -21,7 +22,7 @@ public sealed class MetadataGroup : TaskGroup
         Add(new ProbeMediaTask(this));
     }
 
-    public sealed record Stores(FileStore Files, MediaInfoStore MediaInfo);
+    public sealed record Stores(FileStore Files, MediaInfoStore MediaInfo, PacketSizeStore Packets);
 
     public string FilePath { get; }
     public Stores Store { get; }
@@ -43,4 +44,10 @@ public sealed class MetadataGroup : TaskGroup
 
     /// <summary>Measured bit rates by stream index, filled by the bit-rate tasks (thread-pool threads).</summary>
     public System.Collections.Concurrent.ConcurrentDictionary<int, StreamMeasure> Measures { get; } = new();
+
+    /// <summary>Video packets collected live by the packet analysis; the import window reads snapshots while it runs.</summary>
+    public PacketSizeCollector LivePackets { get; } = new();
+
+    /// <summary>Set by <see cref="AnalyzePacketsTask"/>: the main video stream's packets; saved with the media info.</summary>
+    public PacketSizes? VideoPackets { get; set; }
 }

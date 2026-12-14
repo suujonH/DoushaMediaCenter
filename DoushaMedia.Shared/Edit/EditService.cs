@@ -261,6 +261,18 @@ public sealed class EditService(Func<EditSettings> settings, Func<string> workin
     private Task<JsonElement> RunAsync(IReadOnlyList<string> args, Action<JsonElement> onEvent, CancellationToken ct) =>
         EditEngine.RunAsync(Edit.Python, EditEngine.Script, args, onEvent, ct);
 
+    /// <summary>Runs <paramref name="work"/> holding the GPU slot that training, scanning and removal use.</summary>
+    public static async Task<T> RunOnGpuAsync<T>(Func<Task<T>> work, Action? waiting, CancellationToken ct)
+    {
+        if (!Gpu.Wait(0))
+        {
+            waiting?.Invoke();
+            await Gpu.WaitAsync(ct);
+        }
+        try { return await work(); }
+        finally { Gpu.Release(); }
+    }
+
     private static async Task<T> InGpuAsync<T>(IProgress<EngineProgress> progress, Func<Task<T>> work, CancellationToken ct)
     {
         if (!Gpu.Wait(0))

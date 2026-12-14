@@ -3,8 +3,8 @@ using DoushaMediaCenter.Tasks;
 namespace DoushaMediaCenter.Library;
 
 /// <summary>
-/// Reads every packet of the main video stream and all audio tracks in one pass: measures each stream's bit rate
-/// and checks whether the video's frame timing varies.
+/// Reads every packet of the main video stream and all audio tracks in one pass: measures each stream's bit rate,
+/// checks whether the video's frame timing varies and collects every video packet's size on the way.
 /// </summary>
 public sealed class AnalyzePacketsTask(MetadataGroup job) : TrackedTask(TaskKind.Analyze, "分析数据包")
 {
@@ -28,7 +28,8 @@ public sealed class AnalyzePacketsTask(MetadataGroup job) : TrackedTask(TaskKind
 
         progress.Report(null, "读取数据包…");
         var result = await Ffprobe.AnalyzePacketsAsync(job.FilePath, streams, probe.Video?.StreamIndex, probe.Duration,
-            p => progress.Report(p, p is { } v ? $"{v:P0}" : null), cancellationToken);
+            p => progress.Report(p, p is { } v ? $"{v:P0}" : null), cancellationToken, job.LivePackets);
+        job.VideoPackets = result.VideoPackets;
         foreach (var (stream, measure) in result.Streams)
             job.Measures[stream] = measure;
         job.IsVariableFrameRate = result.IsVariableFrameRate;
@@ -48,6 +49,7 @@ public sealed class AnalyzePacketsTask(MetadataGroup job) : TrackedTask(TaskKind
             true => " · 可变帧率",
             false => " · 恒定帧率",
             null => "",
-        } + (job.IsInterlaced == true ? " · 隔行" : ""));
+        } + (job.IsInterlaced == true ? " · 隔行" : "") +
+            (result.VideoPackets is { } vp ? $" · {vp.Samples.Length} 帧" : ""));
     }
 }

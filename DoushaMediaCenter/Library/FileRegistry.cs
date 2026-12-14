@@ -8,7 +8,36 @@ namespace DoushaMediaCenter.Library;
 public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
 {
     private readonly MetadataGroup.Stores _stores =
-        new(new FileStore(database), new MediaInfoStore(database));
+        new(new FileStore(database), new MediaInfoStore(database), PacketSizeStore.Default);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, MetadataGroup> _active = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The running metadata group of a file (full path, case-insensitive), or null.</summary>
+    public MetadataGroup? Active(string path)
+    {
+        try
+        {
+            path = Path.GetFullPath(path);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+        return _active.TryGetValue(path, out var group) && group.IsActive ? group : null;
+    }
+
+    /// <summary>Hash of a recorded file with the same size and last-write time, or null (blocking DB read; call off the UI thread).</summary>
+    public string? RecordedHash(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? _stores.Files.FindHash(info.Length, new DateTimeOffset(info.LastWriteTimeUtc)) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Queues metadata work per file. A recorded file with the same size and last-write time (wherever it was)
@@ -40,7 +69,7 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
     private async Task<(string? Sha256, MetadataGroup? Group)?> StartAsync(string path)
     {
         path = Path.GetFullPath(path);
-        if (tasks.Tasks.OfType<MetadataGroup>().FirstOrDefault(t => t.IsActive && string.Equals(t.FilePath, path, StringComparison.OrdinalIgnoreCase)) is { } running)
+        if (_active.TryGetValue(path, out var running) && running.IsActive)
             return (running.Sha256, running);
         try
         {
@@ -61,7 +90,10 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
                 }
                 Log.Debug("Files", $"Hash taken from cache: {path}");
             }
-            return (cached, tasks.Enqueue(new MetadataGroup(path, cached, _stores)));
+            var group = tasks.Enqueue(new MetadataGroup(path, cached, _stores));
+            _active[path] = group;
+            _ = group.Completion.ContinueWith(_ => _active.TryRemove(new KeyValuePair<string, MetadataGroup>(path, group)), TaskScheduler.Default);
+            return (cached, group);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         {
