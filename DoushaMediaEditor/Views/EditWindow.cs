@@ -87,6 +87,8 @@ public sealed class EditWindow : ChromeWindow
     private int _zoom = MinZoom;
     private Vector _pan;
     private Point? _panFrom;
+    // Where a right press started: released without moving, it deletes the user's box under it.
+    private Point? _rightFrom;
     private (double Zoom, double X, double Y) _view;
     private bool _viewQueued;
     private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -390,7 +392,10 @@ public sealed class EditWindow : ChromeWindow
         };
         _videoArea.AddHandler(PointerPressedEvent, (_, e) =>
         {
-            if (_zoom == MinZoom || !e.GetCurrentPoint(_videoArea).Properties.IsRightButtonPressed)
+            if (!e.GetCurrentPoint(_videoArea).Properties.IsRightButtonPressed)
+                return;
+            _rightFrom = e.GetPosition(_videoArea);
+            if (_zoom == MinZoom)
                 return;
             _panFrom = e.GetPosition(_videoArea);
             e.Pointer.Capture(_videoArea);
@@ -407,6 +412,14 @@ public sealed class EditWindow : ChromeWindow
         }, handledEventsToo: true);
         _videoArea.AddHandler(PointerReleasedEvent, (_, e) =>
         {
+            if (e.InitialPressMouseButton == MouseButton.Right && _rightFrom is { } down)
+            {
+                _rightFrom = null;
+                var up = e.GetPosition(_videoArea);
+                if (Math.Abs(up.X - down.X) <= 4 && Math.Abs(up.Y - down.Y) <= 4
+                    && _videoArea.TranslatePoint(up, _overlay) is { } at)
+                    DeleteBoxAt(at);
+            }
             if (_panFrom == null || e.InitialPressMouseButton != MouseButton.Right)
                 return;
             _panFrom = null;
@@ -431,6 +444,7 @@ public sealed class EditWindow : ChromeWindow
 
         _overlay.DrawStarted += () => _player.Pause();
         _overlay.BoxDrawn += rect => _ = OnBoxDrawnAsync(rect);
+        _overlay.EraseDrawn += OnEraseDrawn;
 
         _list.SelectionChanged += OnSelectionChanged;
         _list.DeleteRequested += OnDeleteRequested;
@@ -923,6 +937,35 @@ public sealed class EditWindow : ChromeWindow
         }
     }
 
+    /// <summary>The user's boxes shown on the picture now: all of an area, those near their moment for a target.</summary>
+    private static bool Shown(SelectionDefinition d, BoxAt b, double t) => d.Mode == SelectionMode.Area || Math.Abs(t - b.At) <= 0.5;
+
+    /// <summary>Right click on the picture: deletes the topmost shown box of the selected selection under the pointer.</summary>
+    private void DeleteBoxAt(Point at)
+    {
+        if (!_overlay.CanDraw || _list.Selected is not { Definition: { } d })
+            return;
+        var t = Position;
+        var hit = d.Boxes.LastOrDefault(b => Shown(d, b, t) && new Rect(b.X, b.Y, b.W, b.H).Contains(at));
+        if (hit != null)
+            OnBoxDeleted(hit);
+    }
+
+    /// <summary>Alt-drag: cuts the rectangle out of the shown boxes of the selected selection.</summary>
+    private void OnEraseDrawn(Rect rect)
+    {
+        if (_mode != Mode.Edit || _list.Selected is not { Definition: { } d } slot)
+            return;
+        var t = Position;
+        var first = d.Boxes.FirstOrDefault();
+        var boxes = BoxErase.Apply(d.Boxes, b => Shown(d, b, t), (int)rect.X, (int)rect.Y, (int)Math.Ceiling(rect.Width), (int)Math.Ceiling(rect.Height));
+        if (boxes.SequenceEqual(d.Boxes))
+            return;
+        d.Boxes.Clear();
+        d.Boxes.AddRange(boxes);
+        AfterBoxesRemoved(slot, d, firstChanged: d.Boxes.FirstOrDefault() != first);
+    }
+
     private void OnBoxDeleted(BoxAt box)
     {
         if (_mode != Mode.Edit || _list.Selected is not { Definition: { } d } slot)
@@ -931,6 +974,11 @@ public sealed class EditWindow : ChromeWindow
         if (index < 0)
             return;
         d.Boxes.RemoveAt(index);
+        AfterBoxesRemoved(slot, d, firstChanged: index == 0);
+    }
+
+    private void AfterBoxesRemoved(SelectionSlot slot, SelectionDefinition d, bool firstChanged)
+    {
         if (d.Boxes.Count == 0)
         {
             // Nothing left to train or scan from.
@@ -947,7 +995,7 @@ public sealed class EditWindow : ChromeWindow
             slot.BusyText = null;
             slot.State = SlotState.Fresh;
         }
-        else if (index == 0)
+        else if (firstChanged)
             _ = LoadThumbnailAsync(slot, d.Boxes[0].At);
         slot.Refresh();
         Save();
@@ -1151,7 +1199,7 @@ public sealed class EditWindow : ChromeWindow
                         det.Polygon?.Select(p => new Point(p.X, p.Y)).ToList(), false, true));
             // The user's boxes: always for an area, only near the moment each was drawn for a target.
             if (_list.Selected is { Definition: { } sd } sel)
-                foreach (var box in sd.Boxes.Where(b => sd.Mode == SelectionMode.Area || Math.Abs(t - b.At) <= 0.5))
+                foreach (var box in sd.Boxes.Where(b => Shown(sd, b, t)))
                     shapes.Add(new OverlayShape(sel.Color, new Rect(box.X, box.Y, box.W, box.H), null, true, true));
         }
         _overlay.Set(shapes);

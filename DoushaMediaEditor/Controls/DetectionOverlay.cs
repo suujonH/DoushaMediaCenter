@@ -15,12 +15,15 @@ public sealed class DetectionOverlay : Control
     private IReadOnlyList<OverlayShape> _shapes = [];
     private Point? _from;
     private Rect _drag;
+    private bool _erasing;
 
     public bool CanDraw { get; set; }
 
     public event Action? DrawStarted;
     /// <summary>Source pixels, clipped to the frame, at least 8x8.</summary>
     public event Action<Rect>? BoxDrawn;
+    /// <summary>Alt-drag: the rectangle to cut out of the user's boxes, in source pixels.</summary>
+    public event Action<Rect>? EraseDrawn;
 
     public void Set(IReadOnlyList<OverlayShape> shapes)
     {
@@ -59,8 +62,9 @@ public sealed class DetectionOverlay : Control
         }
         if (_from != null)
         {
-            var pen = new Pen(Brushes.White, 2, new DashStyle([4, 3], 0));
-            context.DrawRectangle(new SolidColorBrush(Colors.White, 0.12), pen, _drag);
+            var color = _erasing ? Colors.OrangeRed : Colors.White;
+            var pen = new Pen(new SolidColorBrush(color), 2, new DashStyle([4, 3], 0));
+            context.DrawRectangle(new SolidColorBrush(color, 0.12), pen, _drag);
         }
     }
 
@@ -70,6 +74,7 @@ public sealed class DetectionOverlay : Control
         if (!CanDraw || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             return;
         _from = e.GetPosition(this);
+        _erasing = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
         _drag = new Rect(_from.Value, new Size());
         e.Pointer.Capture(this);
         DrawStarted?.Invoke();
@@ -94,7 +99,12 @@ public sealed class DetectionOverlay : Control
         _from = null;
         e.Pointer.Capture(null);
         InvalidateVisual();
-        if (r.Width >= MinSize && r.Height >= MinSize)
+        if (_erasing)
+        {
+            if (r.Width >= 1 && r.Height >= 1)
+                EraseDrawn?.Invoke(r);
+        }
+        else if (r.Width >= MinSize && r.Height >= MinSize)
             BoxDrawn?.Invoke(r);
     }
 

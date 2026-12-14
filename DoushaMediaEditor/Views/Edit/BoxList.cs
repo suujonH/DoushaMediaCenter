@@ -35,6 +35,7 @@ public sealed class BoxList : UserControl
             Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, TextAlignment = TextAlignment.Center,
         };
+        ToolTip.SetTip(_list, "画面上：拖动添加，Alt+拖动擦除，右键单击删除");
         Content = new Panel { Children = { _list, _empty } };
         Show(null);
     }
