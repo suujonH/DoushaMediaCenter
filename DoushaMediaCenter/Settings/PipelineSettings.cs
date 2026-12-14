@@ -75,12 +75,6 @@ public sealed class StorageSettings
     /// <summary>S3 distribution bucket: sources waiting for transcoding (source/&lt;sha256&gt;).</summary>
     public S3Location Distribution { get; set; } = new();
 
-    /// <summary>
-    /// Upload the source to the distribution bucket as soon as a file is added (in parallel with archiving). Off: the
-    /// upload starts at confirm, or by hand.
-    /// </summary>
-    public bool AutoUploadBucket { get; set; }
-
     /// <summary>S3 media bucket: transcode output (media/&lt;sha256&gt;/).</summary>
     public S3Location Media { get; set; } = new();
 

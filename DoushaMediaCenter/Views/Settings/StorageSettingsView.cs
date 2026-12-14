@@ -35,9 +35,6 @@ public sealed class StorageSettingsView : UserControl
         form.Panel.Children.Add(_warning);
         form.Panel.Children.Add(_rows);
         form.Row("默认流媒体", SettingsForm.Horizontal(_streaming, _streamingTip));
-        var storage = pipeline.Value.Storage;
-        var advanced = form.Advanced();
-        advanced.Toggle("加入后立即上传源文件", () => storage.AutoUploadBucket, v => storage.AutoUploadBucket = v);
         Content = form.Panel;
 
         Refresh();

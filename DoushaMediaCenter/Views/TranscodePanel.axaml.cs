@@ -77,7 +77,7 @@ public partial class TranscodePanel : UserControl
         RetryItem.Click += (_, _) => ForSelected(r => r.State is JobState.Failed or JobState.Canceled, service.Retry);
         CancelItem.Click += (_, _) => ForSelected(r => !r.Record.IsFinished, service.Cancel);
         RemoveItem.Click += (_, _) => ForSelected(r => r.Record.IsFinished, service.Remove);
-        UploadItem.Click += (_, _) => ForSelected(r => r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running),
+        UploadItem.Click += (_, _) => ForSelected(r => CanUpload(r),
             service.UploadToBucket);
         // Stage icons: running -> pause, paused -> resume, failed -> retry.
         Jobs.AddHandler(TappedEvent, (_, e) =>
@@ -140,8 +140,8 @@ public partial class TranscodePanel : UserControl
     }
 
     /// <summary>
-    /// Adds dropped files or folders with the default preset and selects the first one added. Only archiving starts
-    /// by itself; 确认编码 is always the user's.
+    /// Adds dropped files or folders with the default preset and selects the first one added. Nothing is archived
+    /// or uploaded until the user's 确认编码.
     /// </summary>
     public Task AddDroppedAsync(IReadOnlyList<string> paths) =>
         AddAsync(paths, _service.Settings.Value.FindPreset(null), confirm: false);
@@ -194,10 +194,14 @@ public partial class TranscodePanel : UserControl
         LibraryItem.IsEnabled = SelectedRows().Count > 0;
         // Any job state; the window locates the file itself (no NAS access here).
         ProcessItem.IsEnabled = SelectedRows().LastOrDefault() != null;
-        UploadItem.IsEnabled = SelectedRows().Any(r => r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running));
+        UploadItem.IsEnabled = SelectedRows().Any(CanUpload);
     }
 
     private JobRow? _shown;
+
+    /// <summary>Only confirmed jobs leave this computer.</summary>
+    private static bool CanUpload(JobRow r) => r.Record.Stage(JobStage.Confirm).State == StageState.Done
+                                               && r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running);
 
     private void Show(JobRow? row)
     {

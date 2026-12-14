@@ -77,16 +77,20 @@ public sealed class JobStageTests : IDisposable
     }
 
     [Fact]
-    public async Task Adding_a_file_starts_the_archive_without_confirming()
+    public async Task Adding_a_file_keeps_it_local_until_confirmed_then_archives_it()
     {
         var id = Add();
-        await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Done, "Archive Done");
+        await Task.Delay(200);
         var job = Store.Get(id)!;
         Assert.Equal(JobState.Pending, job.State);
-        Assert.Equal(StageState.NotStarted, job.Stage(JobStage.Confirm).State);
-        Assert.Equal(StageState.NotStarted, job.Stage(JobStage.Bucket).State);
+        Assert.All(job.Stages, s => Assert.Equal(StageState.NotStarted, s.State));
         Assert.Equal(60.0, job.Duration);
         Assert.Equal(5, job.Stages.Count);
+        Assert.Empty(Directory.GetFiles(_storages.ArchiveRoot, "*", SearchOption.AllDirectories));
+        Assert.Empty(_storages.Fake.Keys);
+
+        _service.Confirm(id);
+        await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Done, "Archive Done");
         // Archived under the file's Uid in 未分类, and the DB says so.
         var uid = new FileStore(_db.Database).GetUid(_sha)!;
         var archived = new FileStore(_db.Database).GetArchive(_sha)!;
@@ -100,7 +104,7 @@ public sealed class JobStageTests : IDisposable
     {
         // The DB is trusted: nothing exists under the archive folder, yet the stage completes without copying.
         new FileStore(_db.Database).SetArchive(_sha, _archive.Id, "x/known.mkv");
-        var id = Add();
+        var id = Add(confirm: true);
         await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Done, "Archive Done");
         Assert.False(File.Exists(Path.Combine(_storages.ArchiveRoot, "x", "known.mkv")));
         Assert.Empty(Directory.GetFiles(_storages.ArchiveRoot, "*", SearchOption.AllDirectories));
@@ -126,32 +130,25 @@ public sealed class JobStageTests : IDisposable
     }
 
     [Fact]
-    public async Task Auto_upload_uploads_on_add_and_confirm_then_queues_at_once()
-    {
-        _pipeline.Storage.AutoUploadBucket = true;
-        var id = Add();
-        await Eventually(() => StageOf(id, JobStage.Bucket).State == StageState.Done, "Bucket Done");
-        Assert.Equal(JobState.Pending, Store.Get(id)!.State);
-        _service.Confirm(id);
-        Assert.Equal(JobState.Queued, Store.Get(id)!.State);
-    }
-
-    [Fact]
-    public async Task Turning_auto_upload_on_uploads_the_jobs_already_in_the_list()
+    public async Task An_unconfirmed_job_is_not_archived_or_uploaded_by_hand_or_at_startup()
     {
         var id = Add();
-        await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Done, "Archive Done");
-        Assert.Equal(StageState.NotStarted, StageOf(id, JobStage.Bucket).State);
-        _pipeline.Storage.AutoUploadBucket = true;
+        _service.UploadToBucket(id);
+        _service.ToggleStage(id, JobStage.Archive);
+        _service.ToggleStage(id, JobStage.Bucket);
+        // A stage left Running by an older version goes back to not started.
+        Store.SetStage(id, new StageRecord(JobStage.Archive, StageState.Running));
         _service.StartPendingWork();
-        await Eventually(() => StageOf(id, JobStage.Bucket).State == StageState.Done, "Bucket Done");
+        await Task.Delay(200);
+        Assert.All(Store.Get(id)!.Stages, s => Assert.Equal(StageState.NotStarted, s.State));
+        Assert.Empty(Directory.GetFiles(_storages.ArchiveRoot, "*", SearchOption.AllDirectories));
+        Assert.Empty(_storages.Fake.Keys);
     }
 
     [Fact]
     public async Task Manual_upload_stages_the_source_in_the_default_streaming_storage()
     {
-        var id = Add();
-        _service.UploadToBucket(id);
+        var id = Add(confirm: true);
         await Eventually(() => StageOf(id, JobStage.Bucket).State == StageState.Done, "Bucket Done");
         Assert.Equal([StorageKeys.Source(_sha)], _storages.Fake.Keys);
         Assert.Equal(File.ReadAllBytes(_original), _storages.Fake.Content(StorageKeys.Source(_sha)));
@@ -162,8 +159,7 @@ public sealed class JobStageTests : IDisposable
     public async Task Pausing_the_bucket_cancels_the_upload_and_resuming_restarts_it()
     {
         _storages.Fake.Gate = new TaskCompletionSource();
-        var id = Add();
-        _service.UploadToBucket(id);
+        var id = Add(confirm: true);
         await Eventually(() => _storages.Fake.Waiting, "upload started");
         _service.ToggleStage(id, JobStage.Bucket);
         Assert.Equal(StageState.Paused, StageOf(id, JobStage.Bucket).State);
@@ -176,7 +172,6 @@ public sealed class JobStageTests : IDisposable
 
     private string QueueConfirmed()
     {
-        _pipeline.Storage.AutoUploadBucket = true;
         var id = Add(confirm: true);
         Assert.True(SpinWait.SpinUntil(() => Store.Get(id)!.State == JobState.Queued, TimeSpan.FromSeconds(10)));
         return id;
@@ -274,10 +269,9 @@ public sealed class JobStageTests : IDisposable
         // The original is gone, so the copy cannot be made.
         var moved = _original + ".moved";
         File.Move(_original, moved);
-        var id = Add();
+        var id = Add(confirm: true);
         await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Failed, "Archive Failed");
         Assert.Contains("归档", StageOf(id, JobStage.Archive).Error);
-        Assert.Equal(JobState.Pending, Store.Get(id)!.State);
         Assert.Null(new FileStore(_db.Database).GetArchive(_sha));
 
         File.Move(moved, _original);
@@ -317,7 +311,6 @@ public sealed class JobStageTests : IDisposable
     [Fact]
     public async Task The_original_is_never_deleted_but_a_working_copy_goes_once_archive_and_bucket_have_it()
     {
-        _pipeline.Storage.AutoUploadBucket = true;
         var work = Path.Combine(_pipeline.Storage.WorkingDirectory!, "片段.mkv");
         Directory.CreateDirectory(_pipeline.Storage.WorkingDirectory!);
         File.Copy(_original, work);

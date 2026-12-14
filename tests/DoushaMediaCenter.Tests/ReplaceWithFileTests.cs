@@ -255,7 +255,9 @@ public sealed class ReplaceWithFileTests
         Assert.Equal(JobState.Completed, f.Service.Store.Get("job")!.State);
         Assert.Equal(StageState.NotStarted, fresh.Stage(JobStage.Confirm).State);
 
-        // The new output arrives: the old one is retired (purged in an hour) and the trash is released at once.
+        // Confirmed (nothing leaves the computer before), then the new output arrives: the old one is retired (purged in
+        // an hour) and the trash is released at once.
+        f.Service.Confirm(fresh.Id);
         await Eventually(() => f.Service.Store.Get(fresh.Id)!.Stage(JobStage.Archive).State == StageState.Done);
         f.Db.Execute("UPDATE TranscodeJob SET State = 'Queued' WHERE Id = $id", ("$id", fresh.Id));
         Assert.NotNull(f.Service.Store.TryClaim("w"));

@@ -10,7 +10,7 @@ namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
 /// The transcode list: adds files with a preset (plan inferred from their recorded media info), and drives the
-/// local steps of a job (确认编码 = archive + upload). Workers take it from there through the dispatch server.
+/// local steps of a job. Until 确认编码 everything stays on this computer; confirming archives and uploads it. Workers take it from there through the dispatch server.
 /// </summary>
 public sealed partial class TranscodeService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, TaskCenter tasks, FileRegistry files,
     StorageStore storages)
@@ -599,10 +599,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         var name = path != null ? Path.GetFileName(path) : sha256;
         Store.Add(id, sha256, name, path, preset.Name, plan, JobState.Pending);
         Log.Info("Transcode", $"Added {name} with preset {preset.Name}");
-        // Archiving starts now (it does not wait for confirmation); so does the bucket upload if the setting says so.
-        StartArchive(id, report: false);
-        if (Storage.AutoUploadBucket)
-            StartBucket(id, report: false);
+        // Nothing is archived or uploaded until 确认编码: edits (repair, cut, settings, covers) stay on this computer.
         if (confirm)
             Confirm(id);
         return id;
@@ -641,9 +638,14 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         new[] { job.SourcePath, Library.LocalPaths.Find(job.Sha256) }
             .FirstOrDefault(path => path != null && File.Exists(path) && new FileInfo(path).Length == job.SourceSize);
 
-    /// <summary>Starts the archive copy if an archive storage is set and the stage is not already running or done.</summary>
+    /// <summary>Confirmed (确认编码): only then may the file leave this computer (archive, bucket).</summary>
+    private bool IsConfirmed(string id) => Store.Get(id)?.Stage(JobStage.Confirm).State == StageState.Done;
+
+    /// <summary>Starts the archive copy if the job is confirmed, an archive storage is set and the stage is not already running or done.</summary>
     private void StartArchive(string id, bool report)
     {
+        if (!IsConfirmed(id))
+            return;
         if (storages.Archive is not { } archive)
         {
             if (report)
@@ -663,6 +665,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// </summary>
     private void StartBucket(string id, bool report)
     {
+        if (!IsConfirmed(id))
+            return;
         if (storages.Archive is { IsObject: true })
         {
             if (Store.Get(id) is { } current && current.State != JobState.Completed &&
@@ -787,7 +791,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         // An object-storage archive doubles as the source: the bucket stage completes with the archive.
         if (storages.Archive is { IsObject: true } && Store.Get(id) is { State: JobState.Pending or JobState.Archiving or JobState.Queued } before &&
             before.Stage(JobStage.Archive).State == StageState.Done && before.Stage(JobStage.Bucket).State == StageState.NotStarted &&
-            (before.Stage(JobStage.Confirm).State == StageState.Done || Storage.AutoUploadBucket))
+            before.Stage(JobStage.Confirm).State == StageState.Done)
             StartBucket(id, report: false);
 
         TranscodeJobRecord job;
@@ -827,20 +831,27 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     }
 
     /// <summary>
-    /// Starts what unfinished jobs are waiting for: the archive copy (when an archive root is set), the bucket upload
-    /// (when auto-upload is on, or the job is confirmed), and restarts stages left Running by a previous session.
-    /// Called at startup and after storage settings change. Never retries Failed or Paused stages.
+    /// Starts what confirmed unfinished jobs are waiting for: the archive copy (when an archive root is set) and the
+    /// bucket upload, and restarts stages left Running by a previous session. Unconfirmed jobs are not archived or
+    /// uploaded: a stage left Running from before goes back to not started. Called at startup and after storage settings
+    /// change. Never retries Failed or Paused stages.
     /// </summary>
     public void StartPendingWork()
     {
         ApplyTransferSettings();
         foreach (var job in Store.List().Where(j => !j.IsFinished && j.State != JobState.Running))
         {
-            var archive = job.Stage(JobStage.Archive).State;
-            if (archive is StageState.NotStarted or StageState.Running)
+            if (job.Stage(JobStage.Confirm).State != StageState.Done)
+            {
+                foreach (var stage in new[] { JobStage.Archive, JobStage.Bucket })
+                    if (job.Stage(stage).State == StageState.Running)
+                        Store.EndStage(job.Id, stage, StageState.Running, StageState.NotStarted);
+                Advance(job.Id);
+                continue;
+            }
+            if (job.Stage(JobStage.Archive).State is StageState.NotStarted or StageState.Running)
                 StartArchive(job.Id, report: false);
-            var bucket = job.Stage(JobStage.Bucket).State;
-            if (bucket == StageState.Running || (bucket == StageState.NotStarted && (Storage.AutoUploadBucket || job.Stage(JobStage.Confirm).State == StageState.Done)))
+            if (job.Stage(JobStage.Bucket).State is StageState.NotStarted or StageState.Running)
                 StartBucket(job.Id, report: false);
             Advance(job.Id);
         }
@@ -923,7 +934,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
 
     /// <summary>
     /// 确认编码: the settings and edits are final. Instant: Confirm is Done and the job is queued for workers as soon as the
-    /// source is in the bucket (the upload starts now if it has not). Archiving is not waited for. On a paused job (Transcode /
+    /// source is in the bucket. Archiving and the upload start now (never before); archiving is not waited for. On a paused job (Transcode /
     /// Process paused) it resumes; on a failed or canceled one it starts over.
     /// </summary>
     public void Confirm(string id)
