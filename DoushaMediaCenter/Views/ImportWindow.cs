@@ -8,10 +8,12 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using DoushaMediaCenter.Controls;
+using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Transcode;
+using DoushaMediaCenter.Transcode.Adopt;
 using LibSize = DoushaMediaCenter.Library.Size;
 
 namespace DoushaMediaCenter.Views;
@@ -20,8 +22,11 @@ namespace DoushaMediaCenter.Views;
 /// Files dropped on the transcode list, before they are added: each is read (hash, metadata, frame sizes), the bit rate
 /// chart of the selected one shows (live while its packets are read). Below it, a 10 s test or a full measuring encode at
 /// a chosen quality, CRF and CPU/GPU adds that result's per-frame bit rate and VMAF to the chart; results are kept per
-/// (file, quality, CRF, CPU/GPU).
-/// 确定 adds the listed files to the transcode list; closing adds nothing.
+/// (file, quality, CRF, CPU/GPU). The list is multi-select: the context menu runs a GPU test or a full encode on all
+/// selected files. Each row remembers its chosen CRF in memory only (forgotten on close); a full result can be set
+/// ("设置") as the file's transcode, which is the only choice that is saved.
+/// 确定 adds the listed files to the transcode list and drops the other kept encodes of files that have a setting;
+/// closing adds nothing.
 /// </summary>
 public sealed class ImportWindow : ChromeWindow
 {
@@ -51,6 +56,7 @@ public sealed class ImportWindow : ChromeWindow
     private ImportRow? _shown;
     private int _tick;
     private bool _closed;
+    private readonly Action _adoptionsChanged;
     private Func<IReadOnlyList<string>, Task>? _add;
 
     /// <summary>
@@ -89,13 +95,15 @@ public sealed class ImportWindow : ChromeWindow
         _list = new ListBox
         {
             ItemsSource = _rows,
-            SelectionMode = SelectionMode.Single,
+            SelectionMode = SelectionMode.Multiple,
             Background = Brushes.Transparent,
             ItemTemplate = new FuncDataTemplate<ImportRow>((_, _) => RowView()),
         };
-        _list.SelectionChanged += (_, _) =>
+        _list.SelectionChanged += (_, e) =>
         {
-            _shown = _list.SelectedItem as ImportRow;
+            // The shown file is the last one added to the selection; when it was removed, the last still selected.
+            _shown = e.AddedItems.OfType<ImportRow>().LastOrDefault()
+                     ?? (_shown != null && !SelectedRows().Contains(_shown) ? SelectedRows().LastOrDefault() : _shown);
             RefreshChart();
             FillQuality();
         };
@@ -105,13 +113,24 @@ public sealed class ImportWindow : ChromeWindow
             if (_fillingQuality)
                 return;
             if (_quality.SelectedItem is QualityChoice q)
+            {
+                _fillingQuality = true;
                 _crf.Value = (decimal)q.Rung.Crf;
+                _fillingQuality = false;
+            }
+            RememberChoice();
             ShowResults();
         };
+        _crf.ValueChanged += (_, _) =>
+        {
+            if (!_fillingQuality)
+                RememberChoice();
+        };
+        _encoder.SelectionChanged += (_, _) => UpdateFull();
         _test.Click += (_, _) => StartProbe(ProbeScope.Sample);
         _full.Click += (_, _) => StartProbe(ProbeScope.Full);
-        ToolTip.SetTip(_test, "在片中均匀取 4 段、共 10 秒编码，测码率和 VMAF");
-        ToolTip.SetTip(_full, "在本机把整个文件编码一遍，测准确的体积和 VMAF（只测量，不保留编码结果）");
+        ToolTip.SetTip(_test, "在片中均匀取 2 段、共 10 秒编码，测码率和 VMAF");
+        ToolTip.SetTip(_full, "在本机把整个文件编码一遍，测准确的体积和 VMAF，并保留编码结果");
         Label(_encoder, "GPU：NVENC，CRF 数值作为 CQ，快，仅供参考；CPU：与 Worker 相同的参数，慢");
         var controls = new WrapPanel
         {
@@ -130,28 +149,37 @@ public sealed class ImportWindow : ChromeWindow
         right.Children.Add(probe);
         Grid.SetColumn(right, 1);
 
-        // Delete takes a file off the list.
+        // Delete takes the selected files off the list.
         _list.KeyDown += (_, e) =>
         {
-            if (e.Key != Avalonia.Input.Key.Delete || _list.SelectedItem is not ImportRow row)
+            var selected = SelectedRows();
+            if (e.Key != Avalonia.Input.Key.Delete || selected.Count == 0)
                 return;
             e.Handled = true;
-            var index = _rows.IndexOf(row);
-            _rows.Remove(row);
+            var index = selected.Min(r => _rows.IndexOf(r));
+            foreach (var row in selected)
+                _rows.Remove(row);
             _list.SelectedIndex = Math.Min(index, _rows.Count - 1);
             UpdateSummary();
         };
+        var testItem = new MenuItem { Header = "测试…" };
+        var fullItem = new MenuItem { Header = "转码整片" };
+        testItem.Click += (_, _) => _ = TestSelectedAsync();
+        fullItem.Click += (_, _) => _ = FullSelectedAsync();
+        var menu = new ContextMenu { ItemsSource = new[] { testItem, fullItem } };
+        menu.Opening += (_, _) => testItem.IsEnabled = fullItem.IsEnabled = SelectedRows().Any(Eligible);
+        _list.ContextMenu = menu;
         var tip = new TextBlock { Text = "Delete 键从列表移除", FontSize = 11, Opacity = 0.5, Margin = new Avalonia.Thickness(0, 4, 0, 0) };
         var left = new DockPanel();
         DockPanel.SetDock(tip, Avalonia.Controls.Dock.Bottom);
         left.Children.Add(tip);
         left.Children.Add(_list);
 
-        var ok = new Button { Content = "确定", IsDefault = true, Padding = new Avalonia.Thickness(18, 5), Classes = { "accent" } };
-        var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Avalonia.Thickness(16, 5) };
-        ok.Click += (_, _) => Confirm();
-        cancel.Click += (_, _) => Close();
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancel, ok } };
+        _ok = new Button { Content = "确定", IsDefault = true, Padding = new Avalonia.Thickness(18, 5), Classes = { "accent" } };
+        _cancel = new Button { Content = "取消", IsCancel = true, Padding = new Avalonia.Thickness(16, 5) };
+        _ok.Click += (_, _) => _ = ConfirmAsync();
+        _cancel.Click += (_, _) => Close();
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _cancel, _ok } };
         var bottom = new DockPanel { Margin = new Avalonia.Thickness(0, 10, 0, 0) };
         DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Right);
         bottom.Children.Add(buttons);
@@ -172,9 +200,22 @@ public sealed class ImportWindow : ChromeWindow
         _panel.Placeholder = "把文件拖进来后在这里显示码率图";
         _timer.Tick += (_, _) => OnTick();
         _timer.Start();
+        _adoptionsChanged = () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_closed)
+                ShowResults();
+        });
+        App.Current.Adoptions.Changed += _adoptionsChanged;
     }
 
-    private static Control RowView()
+    private Button _ok = null!;
+    private Button _cancel = null!;
+    private bool _confirming;
+    /// <summary>Adoptions started from this window and not finished yet; 确定 waits for them.</summary>
+    private readonly List<Task> _adopting = [];
+    private readonly HashSet<string> _adoptingShas = [];
+
+    private Control RowView()
     {
         var name = new TextBlock { FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
         name.Bind(TextBlock.TextProperty, new ReflectionBinding(nameof(ImportRow.Name)));
@@ -186,8 +227,33 @@ public sealed class ImportWindow : ChromeWindow
         bar.Bind(Avalonia.Controls.Primitives.RangeBase.ValueProperty, new ReflectionBinding(nameof(ImportRow.Progress)));
         bar.Bind(ProgressBar.IsIndeterminateProperty, new ReflectionBinding(nameof(ImportRow.IsIndeterminate)));
         bar.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsBusy)));
-        return new StackPanel { Spacing = 1, Margin = new Avalonia.Thickness(2, 4), Children = { name, detail, status, bar } };
+        // The chosen CRF's result next to the source bit rate; a click jumps to that quality and CRF.
+        var result = new Button
+        {
+            Background = Brushes.Transparent, BorderThickness = new Avalonia.Thickness(0), Padding = new Avalonia.Thickness(0),
+            FontSize = 12, Foreground = new SolidColorBrush(Color.Parse("#3B82F6")),
+        };
+        result.Bind(ContentControl.ContentProperty, new ReflectionBinding(nameof(ImportRow.ResultText)));
+        result.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.HasResult)));
+        result.Click += (_, _) =>
+        {
+            if (result.DataContext is not ImportRow row)
+                return;
+            _list.SelectedItems?.Clear();
+            _list.SelectedItem = row;
+            if (row == _shown)
+                FillQuality();
+        };
+        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { status, result } };
+        return new StackPanel { Spacing = 1, Margin = new Avalonia.Thickness(2, 4), Children = { name, detail, line, bar } };
     }
+
+    private IReadOnlyList<ImportRow> SelectedRows() => _list.SelectedItems?.OfType<ImportRow>().ToList() ?? [];
+
+    private static bool Eligible(ImportRow r) => r is { Settled: true, Duration: > 0, Sha256: not null, Missing: false };
+
+    private static string SourceText(ImportRow row) =>
+        row.SourceBitRate is > 0 and var b ? $"源 {b / 1000:N0} kbps" : "源码率未知";
 
     private void AddPaths(IReadOnlyList<string> paths)
     {
@@ -249,11 +315,32 @@ public sealed class ImportWindow : ChromeWindow
     }
 
     /// <summary>Adds the listed files (those still reading are added once read) and closes.</summary>
-    private void Confirm()
+    private async Task ConfirmAsync()
     {
+        if (_confirming)
+            return;
+        _confirming = true;
         var paths = Addable();
         var add = _add;
+        // Files with a setting keep only the set encode; the others lose nothing.
+        var shas = _rows.Select(r => r.Sha256).OfType<string>().Distinct().ToList();
+        if (_adopting.Count > 0)
+        {
+            // A just-chosen encode must be recorded before the others are dropped.
+            _ok.IsEnabled = _cancel.IsEnabled = false;
+            _summary.Text = "正在保存设置…";
+            try
+            {
+                await Task.WhenAll(_adopting.ToArray());
+            }
+            catch (Exception)
+            {
+                // Each adoption reports its own failure.
+            }
+        }
         Close();
+        if (shas.Count > 0)
+            _ = Task.Run(() => App.Current.Adoptions.DropOtherEncodes(shas));
         if (paths.Count > 0 && add != null)
             _ = add(paths);
     }
@@ -262,6 +349,7 @@ public sealed class ImportWindow : ChromeWindow
     {
         base.OnClosed(e);
         _closed = true;
+        App.Current.Adoptions.Changed -= _adoptionsChanged;
         _timer.Stop();
         if (ReferenceEquals(_current, this))
             _current = null;
@@ -337,9 +425,14 @@ public sealed class ImportWindow : ChromeWindow
     {
         var sha = row.Sha256!;
         double? duration = null;
+        long? bitRate = null;
         try
         {
-            duration = await Task.Run(() => App.Current.Transcode.RecordedDuration(sha)?.TotalSeconds);
+            (duration, bitRate) = await Task.Run(() =>
+            {
+                var service = App.Current.Transcode;
+                return (service.RecordedDuration(sha)?.TotalSeconds, service.RecordedBitRate(sha));
+            });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         {
@@ -348,11 +441,12 @@ public sealed class ImportWindow : ChromeWindow
         if (_closed)
             return;
         row.Duration ??= duration;
+        row.SourceBitRate = bitRate;
         row.Resolving = false;
         row.Settled = true;
         row.SettledAt = DateTime.UtcNow;
         row.SetProgress(false, 0, false,
-            row.Group is { State: TaskState.Failed } failed ? $"读取失败：{failed.Error}" : "已读取");
+            row.Group is { State: TaskState.Failed } failed ? $"读取失败：{failed.Error}" : SourceText(row));
         if (row == _shown)
         {
             RefreshChart();
@@ -456,9 +550,9 @@ public sealed class ImportWindow : ChromeWindow
         _packets[row] = state == TaskState.Completed ? task.Result : null;
         row.SetProgress(false, 0, false, state switch
         {
-            TaskState.Completed => "已读取",
-            TaskState.Canceled => "已读取（帧统计已取消）",
-            _ => $"已读取（帧统计失败：{task.Error}）",
+            TaskState.Completed => SourceText(row),
+            TaskState.Canceled => SourceText(row) + "（帧统计已取消）",
+            _ => $"{SourceText(row)}（帧统计失败：{task.Error}）",
         });
         if (row == _shown)
             RefreshChart();
@@ -479,51 +573,63 @@ public sealed class ImportWindow : ChromeWindow
         return control;
     }
 
-    /// <summary>Fills 质量 with the selected file's rungs (its job's plan, else the default preset's), highest first.</summary>
+    /// <summary>The file's rungs (its job's plan, else the default preset's), highest first; cached on the row, empty on failure.</summary>
+    private async Task<IReadOnlyList<(TranscodePlan Plan, VideoRung Rung)>> LoadQualitiesAsync(ImportRow row)
+    {
+        if (row.Qualities != null)
+            return row.Qualities;
+        if (row.Sha256 is not { } sha)
+            return [];
+        try
+        {
+            row.Qualities = await Task.Run(() =>
+            {
+                var service = App.Current.Transcode;
+                var json = service.Store.FindActive(sha)?.Plan ?? service.CreatePlan(sha, service.Settings.Value.FindPreset(null));
+                var plan = PlanCrf.Read(json);
+                return plan == null ? [] : (IReadOnlyList<(TranscodePlan, VideoRung)>)plan.Video
+                    .OrderByDescending(r => (long)r.Width * r.Height).Select(r => (plan, r)).ToList();
+            });
+        }
+        catch (Exception e) when (e is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            row.Qualities = [];
+            if (!_closed)
+                _probeStatus.Text = "无法生成编码计划：" + e.Message;
+        }
+        return row.Qualities;
+    }
+
+    /// <summary>Fills 质量 with the selected file's rungs.</summary>
     private async void FillQuality()
     {
         var row = _shown;
-        if (row is not { Settled: true, Sha256: { } sha } || row.Missing)
+        if (row is not { Settled: true, Sha256: not null } || row.Missing)
         {
             SetQuality(row, []);
             return;
         }
-        if (row.Qualities == null)
-        {
-            try
-            {
-                row.Qualities = await Task.Run(() =>
-                {
-                    var service = App.Current.Transcode;
-                    var json = service.Store.FindActive(sha)?.Plan ?? service.CreatePlan(sha, service.Settings.Value.FindPreset(null));
-                    var plan = PlanCrf.Read(json);
-                    return plan == null ? [] : (IReadOnlyList<(TranscodePlan, VideoRung)>)plan.Video
-                        .OrderByDescending(r => (long)r.Width * r.Height).Select(r => (plan, r)).ToList();
-                });
-            }
-            catch (Exception e) when (e is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
-            {
-                row.Qualities = [];
-                _probeStatus.Text = "无法生成编码计划：" + e.Message;
-            }
-        }
+        var qualities = await LoadQualitiesAsync(row);
         if (_closed || row != _shown)
             return;
-        SetQuality(row, row.Qualities);
+        SetQuality(row, qualities);
     }
 
     private void SetQuality(ImportRow? row, IReadOnlyList<(TranscodePlan Plan, VideoRung Rung)> qualities)
     {
         var previous = (_quality.SelectedItem as QualityChoice)?.Rung.Id;
+        var wanted = row?.ChosenQuality;
         var choices = qualities.Select(q => new QualityChoice(q.Plan, q.Rung, QualityProbe.QualityId(q.Plan, q.Rung), QualityProbe.QualityName(q.Rung))).ToList();
         _fillingQuality = true;
         _quality.ItemsSource = choices;
-        _quality.SelectedItem = choices.FirstOrDefault(c => c.Rung.Id == previous) ?? choices.FirstOrDefault();
-        _fillingQuality = false;
+        _quality.SelectedItem = (wanted == null ? null : choices.FirstOrDefault(c => c.Id == wanted))
+                                ?? choices.FirstOrDefault(c => c.Rung.Id == previous) ?? choices.FirstOrDefault();
+        // The row's chosen CRF applies to its chosen quality only.
         if (_quality.SelectedItem is QualityChoice q)
-            _crf.Value = (decimal)q.Rung.Crf;
+            _crf.Value = (decimal)(row is { ChosenCrf: { } chosen } && row.ChosenQuality == q.Id ? chosen : q.Rung.Crf);
+        _fillingQuality = false;
         var ready = choices.Count > 0 && row is { Duration: > 0 };
-        _test.IsEnabled = _full.IsEnabled = ready;
+        _test.IsEnabled = ready;
         if (row == null)
             _probeStatus.Text = "";
         else if (!row.Settled)
@@ -537,19 +643,95 @@ public sealed class ImportWindow : ChromeWindow
 
     private ProbeEncoder Encoder => _encoder.SelectedIndex == 1 ? ProbeEncoder.Cpu : ProbeEncoder.Gpu;
 
+    private QualityKey? CurrentKey() =>
+        _shown is { Sha256: { } sha } && _quality.SelectedItem is QualityChoice q && _crf.Value is { } v
+            ? new QualityKey(sha, q.Id, (double)v, Encoder)
+            : null;
+
+    /// <summary>Remembers the bottom quality and CRF as the shown file's choice (memory only).</summary>
+    private void RememberChoice()
+    {
+        if (_shown is { } row && _quality.SelectedItem is QualityChoice q && _crf.Value is { } v)
+        {
+            row.ChosenQuality = q.Id;
+            row.ChosenCrf = (double)v;
+            UpdateRowResult(row);
+        }
+        UpdateFull();
+    }
+
+    /// <summary>The full-encode button is off while the current key has a full result or is running.</summary>
+    private void UpdateFull()
+    {
+        var key = CurrentKey();
+        var ready = key != null && _shown is { Duration: > 0, Missing: false };
+        var done = false;
+        if (key != null)
+        {
+            try
+            {
+                done = QualityStore.Default.HasFull(key) && QualityStore.Default.HasEncode(key);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                done = false;
+            }
+        }
+        var running = key != null && QualityProbeTask.Find(key) != null;
+        _full.IsEnabled = ready && !done && !running;
+    }
+
+    /// <summary>Shows the chosen CRF's result (full over sample, then newest) next to the row's source bit rate.</summary>
+    private static void UpdateRowResult(ImportRow row)
+    {
+        if (row.Sha256 is not { } sha || row.ChosenQuality is not { } quality || row.ChosenCrf is not { } crf)
+        {
+            row.SetResult("");
+            return;
+        }
+        QualityRecord? best = null;
+        try
+        {
+            var text = QualityProbe.CrfText(crf);
+            best = QualityStore.Default.List(sha, quality).Where(r => QualityProbe.CrfText(r.Key.Crf) == text)
+                .OrderByDescending(r => r.Scope == ProbeScope.Full).ThenByDescending(r => r.Created).FirstOrDefault();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning("Import", $"Could not read the test results of {row.Name}: {e.Message}");
+        }
+        row.SetResult(best == null ? "" : $"CRF {QualityProbe.CrfText(crf)}: {best.Kbps:N0} kbps");
+    }
+
+    private void Choose(ImportRow row, string quality, double crf)
+    {
+        row.ChosenQuality = quality;
+        row.ChosenCrf = crf;
+        UpdateRowResult(row);
+        if (row == _shown)
+            FillQuality();
+    }
+
     private void StartProbe(ProbeScope scope)
     {
-        if (_shown is not { Sha256: { } sha, Duration: > 0 } row || _quality.SelectedItem is not QualityChoice q || _crf.Value is not { } value)
+        if (_shown is { } row && _quality.SelectedItem is QualityChoice q && _crf.Value is { } value)
+            StartProbeFor(row, q, (double)value, Encoder, scope);
+    }
+
+    private void StartProbeFor(ImportRow row, QualityChoice q, double crf, ProbeEncoder encoder, ProbeScope scope)
+    {
+        if (row.Sha256 is not { } sha || row.Duration is not { } duration || duration <= 0)
             return;
-        var key = new QualityKey(sha, q.Id, (double)value, Encoder);
+        var key = new QualityKey(sha, q.Id, crf, encoder);
         // A full measurement already answers a 10 s test of the same key.
         if (scope == ProbeScope.Sample && QualityStore.Default.Load(key) is { Scope: ProbeScope.Full })
         {
             _drawn.Add(key);
+            Choose(row, q.Id, crf);
             ShowResults();
             return;
         }
-        var task = QualityProbeTask.Start(App.Current.Tasks, key, row.Path, row.Name, q.Plan, q.Rung, scope, row.Duration.Value);
+        var task = QualityProbeTask.Start(App.Current.Tasks, key, row.Path, row.Name, q.Plan, q.Rung, scope, duration);
         if (!_probes.Contains(task))
         {
             _probes.Add(task);
@@ -559,38 +741,112 @@ public sealed class ImportWindow : ChromeWindow
         ShowResults();
     }
 
+    /// <summary>Right-click 测试: a GPU 10 s test at one quality and CRF for every selected file.</summary>
+    private async Task TestSelectedAsync()
+    {
+        var rows = SelectedRows().Where(Eligible).ToList();
+        if (rows.Count == 0)
+            return;
+        var first = rows[0];
+        var qualities = await LoadQualitiesAsync(first);
+        if (_closed || qualities.Count == 0)
+            return;
+        var result = await ImportTestDialog.ShowAsync(this,
+            qualities.Select(q => (q.Rung.Id, QualityProbe.QualityName(q.Rung), q.Rung.Crf)).ToList(), first.ChosenCrf);
+        if (result == null || _closed)
+            return;
+        var skipped = 0;
+        foreach (var row in rows)
+        {
+            var list = await LoadQualitiesAsync(row);
+            if (_closed)
+                return;
+            var found = list.Where(x => x.Rung.Id == result.RungId).Select(x => ((TranscodePlan, VideoRung)?)x).FirstOrDefault();
+            if (found is not { } item)
+            {
+                skipped++;
+                continue;
+            }
+            var (plan, rung) = item;
+            StartProbeFor(row, new QualityChoice(plan, rung, QualityProbe.QualityId(plan, rung), QualityProbe.QualityName(rung)),
+                result.Crf, ProbeEncoder.Gpu, ProbeScope.Sample);
+        }
+        if (skipped > 0)
+            _probeStatus.Text = $"{skipped} 个文件没有这个质量，已跳过";
+        ShowResults();
+    }
+
+    /// <summary>Right-click 转码整片: the bottom quality and CPU/GPU, each file at its own chosen CRF.</summary>
+    private async Task FullSelectedAsync()
+    {
+        if (_quality.SelectedItem is not QualityChoice current)
+            return;
+        var rungId = current.Rung.Id;
+        var encoder = Encoder;
+        var skipped = 0;
+        foreach (var row in SelectedRows().Where(Eligible).ToList())
+        {
+            var list = await LoadQualitiesAsync(row);
+            if (_closed)
+                return;
+            var found = list.Where(x => x.Rung.Id == rungId).Select(x => ((TranscodePlan, VideoRung)?)x).FirstOrDefault();
+            if (found is not { } item)
+            {
+                skipped++;
+                continue;
+            }
+            var (plan, rung) = item;
+            var q = new QualityChoice(plan, rung, QualityProbe.QualityId(plan, rung), QualityProbe.QualityName(rung));
+            var crf = row.ChosenQuality == q.Id && row.ChosenCrf is { } c ? c : rung.Crf;
+            var key = new QualityKey(row.Sha256!, q.Id, crf, encoder);
+            if (QualityProbeTask.Find(key) != null || (QualityStore.Default.HasFull(key) && QualityStore.Default.HasEncode(key)))
+                continue;
+            StartProbeFor(row, q, crf, encoder, ProbeScope.Full);
+        }
+        if (skipped > 0)
+            _probeStatus.Text = $"{skipped} 个文件没有这个质量，已跳过";
+        ShowResults();
+    }
+
     private async Task FollowAsync(QualityProbeTask task)
     {
         var state = await task.Completion;
         if (_closed)
             return;
         _probes.Remove(task);
+        var row = _rows.FirstOrDefault(r => r.Sha256 == task.Key.Sha256);
         if (state == TaskState.Failed)
-            _probeStatus.Text = $"CRF {task.Key.Crf:0.#} {Name(task.Key.Encoder)} 失败：{task.Error}";
+            _probeStatus.Text = $"{row?.Name}：CRF {task.Key.Crf:0.#} {EncoderName(task.Key.Encoder)} 失败：{task.Error}";
+        else if (state == TaskState.Completed && row != null)
+            Choose(row, task.Key.Quality, task.Key.Crf);
         ShowResults();
     }
 
-    private static string Name(ProbeEncoder encoder) => encoder == ProbeEncoder.Gpu ? "GPU" : "CPU";
+    private static string EncoderName(ProbeEncoder encoder) => encoder == ProbeEncoder.Gpu ? "GPU" : "CPU";
 
     private static string Describe(QualityRecord r) =>
-        $"CRF {r.Key.Crf:0.#} · {Name(r.Key.Encoder)} · {(r.Scope == ProbeScope.Full ? "整片" : "10 秒")} · "
+        $"CRF {r.Key.Crf:0.#} · {EncoderName(r.Key.Encoder)} · {(r.Scope == ProbeScope.Full ? "整片" : "10 秒")} · "
         + $"{r.Kbps:N0} kbps{(r.Capped ? "（达上限）" : "")} · {(r.Scope == ProbeScope.Full ? "" : "约 ")}{LibSize.Format(r.EstBytes)}"
-        + (r.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
+        + (r.Scope == ProbeScope.Full && r.VmafRange is { } range ? $" · VMAF {range.Min:0.0}/{range.Mean:0.0}/{range.Max:0.0}"
+            : r.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
 
     /// <summary>Lists the results of the selected file at the selected quality (running ones first) and draws the ticked ones.</summary>
     private void ShowResults()
     {
         _results.Children.Clear();
         var row = _shown;
+        if (row != null)
+            UpdateRowResult(row);
         if (row?.Sha256 is not { } sha || _quality.SelectedItem is not QualityChoice q)
         {
             _panel.SetOverlays([]);
+            UpdateFull();
             return;
         }
         foreach (var task in _probes.Where(t => t.IsActive && t.Key.Sha256 == sha && t.Key.Quality == q.Id))
         {
             var text = new TextBlock { Opacity = 0.8 };
-            text.Text = $"CRF {task.Key.Crf:0.#} · {Name(task.Key.Encoder)} · {(task.Scope == ProbeScope.Full ? "整片" : "10 秒")} · "
+            text.Text = $"CRF {task.Key.Crf:0.#} · {EncoderName(task.Key.Encoder)} · {(task.Scope == ProbeScope.Full ? "整片" : "10 秒")} · "
                         + (task.Progress is { } p ? $"{p:P0} {task.Message}" : task.Message ?? "排队中…");
             _results.Children.Add(text);
         }
@@ -603,6 +859,15 @@ public sealed class ImportWindow : ChromeWindow
         {
             records = [];
             _probeStatus.Text = "读取测试结果失败：" + e.Message;
+        }
+        AdoptionRecord? adoption = null;
+        try
+        {
+            adoption = App.Current.Adoptions.Store.Get(sha);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException e)
+        {
+            Log.Warning("Import", $"Could not read the setting of {row.Name}: {e.Message}");
         }
         var overlays = new List<ChartOverlay>();
         for (var i = 0; i < records.Count; i++)
@@ -619,9 +884,9 @@ public sealed class ImportWindow : ChromeWindow
                     _drawn.Remove(record.Key);
                 ShowResults();
             };
-            _results.Children.Add(box);
+            _results.Children.Add(record.Scope == ProbeScope.Full ? FullRow(box, row, q, record, adoption) : box);
             if (box.IsChecked == true)
-                overlays.Add(new ChartOverlay($"CRF {record.Key.Crf:0.#} {Name(record.Key.Encoder)}", color,
+                overlays.Add(new ChartOverlay($"CRF {record.Key.Crf:0.#} {EncoderName(record.Key.Encoder)}", color,
                     record.Frames.Select(f => (f.Time, f.Size)).ToList(),
                     record.Frames.Where(f => !float.IsNaN(f.Vmaf)).Select(f => (f.Time, f.Vmaf)).ToList(),
                     record.Spans));
@@ -629,7 +894,76 @@ public sealed class ImportWindow : ChromeWindow
         if (records.Count == 0 && _results.Children.Count == 0)
             _results.Children.Add(new TextBlock { Text = "还没有测试结果", Opacity = 0.5, FontSize = 12 });
         _panel.SetOverlays(overlays);
+        UpdateFull();
     }
+
+    /// <summary>A full result: its check box, and 设置 on the right to make it the file's transcode.</summary>
+    private Control FullRow(CheckBox box, ImportRow row, QualityChoice q, QualityRecord record, AdoptionRecord? adoption)
+    {
+        var same = adoption != null && adoption.Quality == record.Key.Quality
+                   && QualityProbe.CrfText(adoption.Crf) == QualityProbe.CrfText(record.Key.Crf) && adoption.Encoder == record.Key.Encoder;
+        var adopted = same && adoption!.State != AdoptionState.Failed;
+        var hasEncode = QualityStore.Default.HasEncode(record.Key);
+        var button = new Button
+        {
+            Content = adopted ? "已设置" : "设置", IsEnabled = !adopted && hasEncode, FontSize = 12,
+            Padding = new Avalonia.Thickness(8, 1), Margin = new Avalonia.Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTip.SetShowOnDisabled(button, true);
+        ToolTip.SetTip(button, adopted ? AdoptionText(adoption!.State)
+            : !hasEncode ? "没有保留整片编码结果"
+            : same ? adoption!.Error
+            : "设为这个文件的转码结果：入库后上传，并按初始 CRF 排入 CPU 转码");
+        if (row.Sha256 is { } rowSha && _adoptingShas.Contains(rowSha))
+            button.IsEnabled = false;
+        button.Click += (_, _) =>
+        {
+            button.IsEnabled = false;
+            _ = AdoptAsync(row, q, record);
+        };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(button, 1);
+        grid.Children.Add(box);
+        grid.Children.Add(button);
+        return grid;
+    }
+
+    private async Task AdoptAsync(ImportRow row, QualityChoice q, QualityRecord record)
+    {
+        if (row.Sha256 is not { } sha || !_adoptingShas.Add(sha))
+            return;
+        _probeStatus.Text = "正在设置…";
+        var task = App.Current.Adoptions.AdoptAsync(new AdoptRequest(sha, row.Path, row.Name, q.Plan, q.Rung, record.Key));
+        _adopting.Add(task);
+        try
+        {
+            await task;
+            if (!_closed)
+                _probeStatus.Text = "已设置，入库后上传";
+        }
+        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (!_closed)
+                _probeStatus.Text = "设置失败：" + e.Message;
+        }
+        finally
+        {
+            _adopting.Remove(task);
+            _adoptingShas.Remove(sha);
+        }
+        if (!_closed)
+            ShowResults();
+    }
+
+    private static string AdoptionText(AdoptionState state) => state switch
+    {
+        AdoptionState.Packaging => "正在打包",
+        AdoptionState.Ready => "入库后上传",
+        AdoptionState.Uploading => "正在上传",
+        AdoptionState.Uploaded => "已上传",
+        AdoptionState.Superseded => "已由 Worker 结果替换",
+        _ => "",
+    };
 }
 
 /// <summary>One dropped file; all members on the UI thread.</summary>
@@ -642,6 +976,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     private bool _isBusy;
     private bool _isIndeterminate;
     private MetadataGroup? _group;
+    private string _resultText = "";
 
     public ImportRow(string path)
     {
@@ -693,6 +1028,19 @@ public sealed class ImportRow : INotifyPropertyChanged
     public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
     public MetadataGroup? Group { get => _group; internal set => _group = value; }
 
+    /// <summary>The chosen CRF's test result, e.g. "CRF 22: 3,010 kbps"; empty when there is none.</summary>
+    public string ResultText
+    {
+        get => _resultText;
+        private set
+        {
+            if (Set(ref _resultText, value))
+                Raise(nameof(HasResult));
+        }
+    }
+
+    public bool HasResult => _resultText.Length > 0;
+
     // State driven by the window.
     internal bool Missing { get; }
     internal bool Unreadable { get; set; }
@@ -704,6 +1052,13 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal DateTime SettledAt { get; set; }
     internal TimeSpan Age => DateTime.UtcNow - CreatedAt;
     internal IReadOnlyList<(TranscodePlan Plan, VideoRung Rung)>? Qualities { get; set; }
+    /// <summary>Bit/s of the source.</summary>
+    internal long? SourceBitRate { get; set; }
+    // The quality and CRF picked for this file; memory only.
+    internal string? ChosenQuality { get; set; }
+    internal double? ChosenCrf { get; set; }
+
+    internal void SetResult(string text) => ResultText = text;
 
     internal void SetStatus(string text) => StatusText = text;
 

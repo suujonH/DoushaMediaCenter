@@ -85,7 +85,7 @@ public class DatabaseUpgradeTests
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM File WHERE Sha256 = 'sha-a' AND OutputId = 'job-a' AND length(Uid) = 32"));
                 Assert.True(Scalar(connection, "SELECT count(*) FROM ChangeLog WHERE TableName = 'File'") > 0);
                 Assert.Equal(0L, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE name IN ('Worker', 'Log')"));
-                Assert.Equal(15L, Scalar(connection, "PRAGMA user_version"));
+                Assert.Equal(16L, Scalar(connection, "PRAGMA user_version"));
             }
         }
         finally
@@ -129,7 +129,7 @@ public class DatabaseUpgradeTests
             Assert.Equal(14L, upgraded.UpgradedFrom);
             using (var connection = upgraded.Open())
             {
-                Assert.Equal(15L, Scalar(connection, "PRAGMA user_version"));
+                Assert.Equal(16L, Scalar(connection, "PRAGMA user_version"));
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM File WHERE Sha256 = 'abc' AND Size = 5"));
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ImageUpload'"));
                 Assert.Equal(2L, Scalar(connection, "SELECT count(*) FROM Library"));
@@ -139,6 +139,41 @@ public class DatabaseUpgradeTests
                 Assert.Equal(changeLogRows, Scalar(connection, "SELECT count(*) FROM ChangeLog"));
                 Assert.Equal(lastSeq, Scalar(connection, "SELECT seq FROM sqlite_sequence WHERE name = 'ChangeLog'"));
                 Assert.Equal(triggers, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'"));
+                Assert.Empty(Strings(connection, "PRAGMA foreign_key_check"));
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void V15_database_upgrades_to_v16_adding_AdoptedEncode()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "dmc-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "schema"));
+        try
+        {
+            File.Copy(TestDatabase.Locate(), Path.Combine(dir, "schema", ResourceDatabase.FileName));
+
+            var first = ResourceDatabase.Prepare(dir);
+            using (var connection = first.Open())
+            {
+                Run(connection, "INSERT INTO File (Sha256, Size, LastModified, Mime, Imported) VALUES ('abc', 5, 0, 'video/mp4', 1)");
+                Run(connection, "DROP TABLE AdoptedEncode");
+                Run(connection, "PRAGMA user_version = 15");
+            }
+            SqliteConnection.ClearAllPools();
+
+            var upgraded = ResourceDatabase.Prepare(dir);
+            Assert.Equal(15L, upgraded.UpgradedFrom);
+            using (var connection = upgraded.Open())
+            {
+                Assert.Equal(16L, Scalar(connection, "PRAGMA user_version"));
+                Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM File WHERE Sha256 = 'abc' AND Size = 5"));
+                Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'AdoptedEncode'"));
                 Assert.Empty(Strings(connection, "PRAGMA foreign_key_check"));
             }
         }

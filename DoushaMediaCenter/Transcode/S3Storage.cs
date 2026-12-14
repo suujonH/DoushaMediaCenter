@@ -100,7 +100,11 @@ public sealed class S3Storage : IStorageClient, ISourceBucket
     }
 
     /// <summary>Uploads a file (multipart for large files), reporting bytes sent; the sha256 is not used.</summary>
-    public async Task PutFileAsync(string path, string key, string sha256, Action<long, long, string> progress, CancellationToken ct)
+    public Task PutFileAsync(string path, string key, string sha256, Action<long, long, string> progress, CancellationToken ct) =>
+        PutFileWithTypeAsync(path, key, "application/octet-stream", progress, ct);
+
+    /// <summary>Like <see cref="PutFileAsync"/> but with the given Content-Type.</summary>
+    public async Task PutFileWithTypeAsync(string path, string key, string contentType, Action<long, long, string> progress, CancellationToken ct)
     {
         using var transfer = new TransferUtility(_client);
         var request = new TransferUtilityUploadRequest
@@ -109,7 +113,7 @@ public sealed class S3Storage : IStorageClient, ISourceBucket
             Key = key,
             FilePath = path,
             PartSize = PartSize,
-            ContentType = "application/octet-stream",
+            ContentType = contentType,
         };
         // The SDK raises this as it reads each chunk to send; blocking here paces all parts together.
         long counted = 0;

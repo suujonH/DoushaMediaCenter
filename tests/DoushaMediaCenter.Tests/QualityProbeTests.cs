@@ -272,17 +272,17 @@ public sealed class QualityProbeTests : IDisposable
     }
 
     [Fact]
-    public async Task Cpu_h264_sample_measures_four_spans_with_vmaf()
+    public async Task Cpu_h264_sample_measures_two_spans_with_vmaf()
     {
         if (await MakeClipAsync() is not { } clip)
             return;
         var progress = new List<double>();
         var r = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung("h264", 640, 360, 26, 0), 26,
             ProbeEncoder.Cpu, ProbeScope.Sample, 20, (p, _) => progress.Add(p), CancellationToken.None);
-        Assert.Equal(4, r.Spans.Count);
+        Assert.Equal(2, r.Spans.Count);
         Assert.Equal(ProbeScope.Sample, r.Scope);
         Assert.Equal(QualityProbe.QualityId(Plan("ultrafast"), Rung("h264", 640, 360, 26, 0)), r.Key.Quality);
-        Assert.InRange(r.Frames.Length, 4 * 2.5 * 24 - 8, 4 * 2.5 * 24 + 8);
+        Assert.InRange(r.Frames.Length, 2 * 5 * 24 - 8, 2 * 5 * 24 + 8);
         Assert.All(r.Frames, f =>
         {
             Assert.InRange(f.Vmaf, 0f, 100f);
@@ -307,6 +307,37 @@ public sealed class QualityProbeTests : IDisposable
         Assert.Equal(r.Bytes, r.EstBytes);
         Assert.All(r.Frames, f => Assert.InRange(f.Vmaf, 0f, 100f));
         Assert.InRange(r.Frames[^1].Time, 19.8, 20.1);
+    }
+
+    [Fact]
+    public async Task Full_keeps_the_encode_when_asked()
+    {
+        if (await MakeClipAsync() is not { } clip)
+            return;
+        var kept = Path.Combine(_dir, "kept", "full.mp4");
+        await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung("h264", 640, 360, 26, 0), 26,
+            ProbeEncoder.Cpu, ProbeScope.Full, 20, (_, _) => { }, CancellationToken.None, kept);
+        Assert.True(File.Exists(kept));
+        Assert.False(File.Exists(kept + ".tmp"));
+        var streams = 0;
+        var start = new ProcessStartInfo(Ffprobe.LocateTool("ffprobe.exe"))
+            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var a in new[] { "-v", "error", "-select_streams", "v", "-show_entries", "stream=index", "-of", "csv=p=0", kept })
+            start.ArgumentList.Add(a);
+        using (var process = Process.Start(start)!)
+        {
+            var err = process.StandardError.ReadToEndAsync();
+            while (await process.StandardOutput.ReadLineAsync() is { Length: > 0 })
+                streams++;
+            await process.WaitForExitAsync();
+            Assert.True(process.ExitCode == 0, await err);
+        }
+        Assert.Equal(1, streams);
+
+        var skipped = Path.Combine(_dir, "kept", "sample.mp4");
+        await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung("h264", 640, 360, 26, 0), 26,
+            ProbeEncoder.Cpu, ProbeScope.Sample, 20, (_, _) => { }, CancellationToken.None, skipped);
+        Assert.False(File.Exists(skipped));
     }
 
     [Fact]

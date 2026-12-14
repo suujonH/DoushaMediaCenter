@@ -8,9 +8,9 @@ using DoushaMediaCenter.Logging;
 namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
-/// Quality measurement of one (source, quality, CRF, encoder): encodes 10 s of samples or the whole file, reads every
-/// frame's encoded size and measures every frame's VMAF against the same frames scaled but not encoded. The encoded
-/// files are deleted; only the numbers are kept.
+/// Quality measurement of one (source, quality, CRF, encoder): encodes 10 s of samples (2 spans) or the whole file, reads
+/// every frame's encoded size and measures every frame's VMAF against the same frames scaled but not encoded. The sample's
+/// files are deleted; a whole-file encode can be kept (<c>keepEncodeAs</c>). The numbers are always kept.
 /// </summary>
 public static class QualityProbe
 {
@@ -20,6 +20,9 @@ public static class QualityProbe
     private const string EightBit = "yuv420p";
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private static readonly Lazy<Task<string>> Encoders = new(ListEncodersAsync);
+
+    public const int SampleSpans = 2;
+    public const double SampleSeconds = 5;
 
     /// <summary>One row of the H.264 level table (DoushaMediaWorker AvcLevels.Table).</summary>
     internal readonly record struct AvcLevel(int Idc, int MaxMbps, int MaxFrameMbs, int MaxDpbMbs, int MaxKbps, int MaxCpbKbits);
@@ -49,11 +52,11 @@ public static class QualityProbe
     /// Encodes (CPU: Worker args; GPU: NVENC), reads per-frame sizes (ffprobe on the output), measures per-frame VMAF.
     /// </summary>
     public static async Task<QualityRecord> RunAsync(string sha256, string source, TranscodePlan plan, VideoRung rung, double crf,
-        ProbeEncoder encoder, ProbeScope scope, double duration, Action<double, string> onProgress, CancellationToken ct)
+        ProbeEncoder encoder, ProbeScope scope, double duration, Action<double, string> onProgress, CancellationToken ct, string? keepEncodeAs = null)
     {
         if (duration <= 0)
             throw new InvalidOperationException("时长未知，无法测量");
-        var spans = scope == ProbeScope.Full ? [(0.0, duration)] : EncodeSpans.Auto(duration, 4, 2.5);
+        var spans = scope == ProbeScope.Full ? [(0.0, duration)] : EncodeSpans.Auto(duration, SampleSpans, SampleSeconds);
         if (spans.Count == 0)
             throw new InvalidOperationException("时长未知，无法测量");
         var gpu = encoder == ProbeEncoder.Gpu;
@@ -67,6 +70,7 @@ public static class QualityProbe
         var total = spans.Sum(s => s.End - s.Start);
         var temp = Path.Combine(Path.GetTempPath(), "dousha-quality", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
+        var ext = scope == ProbeScope.Full ? "mp4" : "mkv";  // MP4 keeps the encoder's time base for the later lossless fMP4 remux
         try
         {
             var sizes = new List<(double Time, int Size)>[spans.Count];
@@ -83,9 +87,9 @@ public static class QualityProbe
                 args.AddRange(["-i", source, "-filter_complex", $"[0:V:0]{chain}[e]", "-map", "[e]", "-an", "-sn", "-dn",
                     "-map_metadata", "-1", "-map_chapters", "-1"]);
                 args.AddRange(encodeArgs);
-                args.Add($"s{k}.mkv");
+                args.Add($"s{k}.{ext}");
                 await RunFfmpegAsync(args, temp, secs => onProgress(encodeShare * (baseDone + Math.Min(secs, length)) / total, label), ct);
-                sizes[k] = (await ReadSizesAsync(Path.Combine(temp, $"s{k}.mkv"), ct)).Select(p => (p.Time + start, p.Size)).ToList();
+                sizes[k] = (await ReadSizesAsync(Path.Combine(temp, $"s{k}.{ext}"), ct)).Select(p => (p.Time + start, p.Size)).ToList();
                 done += length;
             }
             onProgress(encodeShare, "计算 VMAF");
@@ -105,7 +109,7 @@ public static class QualityProbe
                     var args = Head();
                     AddRange(args, scope, start, length);
                     var compare = $"format={vmafFormat},settb=1/25,setpts=N";
-                    args.AddRange(["-i", source, "-i", $"s{k}.mkv", "-filter_complex",
+                    args.AddRange(["-i", source, "-i", $"s{k}.{ext}", "-filter_complex",
                         $"[0:V:0]{chain},{compare}[r];[1:v]{compare}[d];[d][r]libvmaf=log_fmt=json:log_path=v{k}.json:n_threads={threads}",
                         "-f", "null", "-"]);
                     await RunFfmpegAsync(args, temp,
@@ -122,6 +126,12 @@ public static class QualityProbe
                     frames.Add(new ProbeFrame(time, size, scores != null && i < scores.Length ? scores[i] : float.NaN));
                 }
                 done += length;
+            }
+            if (scope == ProbeScope.Full && keepEncodeAs != null)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(keepEncodeAs)!);
+                File.Move(Path.Combine(temp, "s0.mp4"), keepEncodeAs + ".tmp", overwrite: true);
+                File.Move(keepEncodeAs + ".tmp", keepEncodeAs, overwrite: true);
             }
             onProgress(1, "完成");
             return new QualityRecord
@@ -317,11 +327,11 @@ public static class QualityProbe
             throw new InvalidOperationException($"ffmpeg 失败：{Tail(error)}");
     }
 
-    private static string Tail(string text) =>
+    internal static string Tail(string text) =>
         string.Join(" ", text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).TakeLast(5));
 
     /// <summary>Runs a tool, feeding stdout lines to <paramref name="onLine"/>; cancelling kills the whole process tree.</summary>
-    private static async Task<(int Exit, string Error)> RunToolAsync(string exe, IEnumerable<string> args, string? workDir,
+    internal static async Task<(int Exit, string Error)> RunToolAsync(string exe, IEnumerable<string> args, string? workDir,
         Action<string> onLine, CancellationToken ct)
     {
         var start = new ProcessStartInfo(Ffprobe.LocateTool(exe))

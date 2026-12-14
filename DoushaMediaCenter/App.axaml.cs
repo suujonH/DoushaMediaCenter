@@ -17,6 +17,7 @@ using DoushaMediaCenter.Sync;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Theming;
 using DoushaMediaCenter.Transcode;
+using DoushaMediaCenter.Transcode.Adopt;
 
 namespace DoushaMediaCenter;
 
@@ -64,6 +65,8 @@ public partial class App : Application
         // Libraries must exist before DispatchService: the dispatch storage reads library data.
         Libraries = new LibraryService(Database, Pipeline);
         Libraries.Store.Changed += Organizer.RequestAll;
+        Adoptions = new AdoptionService(Database, Transcode, Libraries.Store, Storages, Purge, Tasks);
+        Transcode.FileRekeyed += Adoptions.OnFileReplaced;
         Transcode.ArchiveCompleted += _ => Organizer.RequestAll();
         DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch,
             new StorageDispatchStorage(Storages, Transcode, Libraries.Store), purge: Purge,
@@ -103,6 +106,8 @@ public partial class App : Application
 
     public static new App Current => (App)Application.Current!;
 
+    private System.Threading.Timer? _adoptionTimer;
+
     public JsonSettings<AppSettings> AppSettings { get; }
 
     public AppDatabase AppDatabase { get; }
@@ -134,6 +139,8 @@ public partial class App : Application
     public LibraryService Libraries { get; }
 
     public PurgeStore Purge { get; }
+
+    public AdoptionService Adoptions { get; }
 
     public PurgeService PurgeService { get; }
 
@@ -195,6 +202,13 @@ public partial class App : Application
         _ = Mcp.Server.ApplyAsync();
         // Unfinished jobs pick up archiving / uploading again (stages a previous session left Running).
         _ = Task.Run(Transcode.StartPendingWork);
+        // Only the GUI process confirms and uploads adopted encodes (a stdio MCP process would race it).
+        Libraries.Store.Changed += Adoptions.RequestCheck;
+        Storages.Changed += Adoptions.RequestCheck;
+        PipelineSettingsChanged += Adoptions.RequestCheck;
+        Adoptions.Start();
+        // Placements made by another process (stdio MCP, sync) raise no event here: look again every minute.
+        _adoptionTimer = new System.Threading.Timer(_ => Adoptions.RequestCheck(), null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
         PurgeService.Start();
         Organizer.RequestAll();
         Sync.Start();
@@ -207,6 +221,7 @@ public partial class App : Application
             desktop.Exit += (_, _) => Dispatch.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
             desktop.Exit += (_, _) => Mcp.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
             desktop.Exit += (_, _) => PurgeService.Dispose();
+            desktop.Exit += (_, _) => _adoptionTimer?.Dispose();
             desktop.Exit += (_, _) => Publishing.Dispose();
             desktop.Exit += (_, _) => Sync.Dispose();
             // Registered last so the shutdown messages above are persisted too.

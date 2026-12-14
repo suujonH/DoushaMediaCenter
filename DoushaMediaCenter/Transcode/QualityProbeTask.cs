@@ -7,7 +7,8 @@ namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
 /// One quality measurement (10 s sample or whole file). Runs one at a time (the encoder pool); the GPU variant also takes
-/// the GPU slot of the editing tasks. The result is saved in <see cref="QualityStore.Default"/>.
+/// the GPU slot of the editing tasks. The result is saved in <see cref="QualityStore.Default"/>; a whole-file run keeps
+/// its encode next to the record.
 /// </summary>
 public sealed class QualityProbeTask : TrackedTask
 {
@@ -62,7 +63,8 @@ public sealed class QualityProbeTask : TrackedTask
     protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
     {
         Task<QualityRecord> Work() => QualityProbe.RunAsync(Key.Sha256, _source, _plan, _rung, Key.Crf, Key.Encoder, Scope, _duration,
-            (p, text) => progress.Report(p, text), cancellationToken);
+            (p, text) => progress.Report(p, text), cancellationToken,
+            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null);
 
         QualityRecord record;
         if (Key.Encoder == ProbeEncoder.Gpu)

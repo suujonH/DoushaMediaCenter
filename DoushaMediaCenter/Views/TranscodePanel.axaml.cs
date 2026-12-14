@@ -66,6 +66,11 @@ public partial class TranscodePanel : UserControl
         });
         // Also tick now and then: "x 秒前" texts and worker names change without store writes.
         new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => Reload()).Start();
+        App.Current.Adoptions.Changed += () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_refresh.IsEnabled)
+                _refresh.Start();
+        });
 
         ConfirmItem.Click += (_, _) => ForSelected(r => r.State == JobState.Pending, service.Confirm);
         RetryItem.Click += (_, _) => ForSelected(r => r.State is JobState.Failed or JobState.Canceled, service.Retry);
@@ -250,10 +255,12 @@ public partial class TranscodePanel : UserControl
     {
         IReadOnlyList<TranscodeJobRecord> jobs;
         Dictionary<string, string> workers;
+        IReadOnlySet<string> waiting;
         try
         {
             jobs = _service.Store.List();
             workers = App.Current.Workers.ListWorkers().ToDictionary(w => w.Id, w => w.Name);
+            waiting = App.Current.Adoptions.Store.WaitingJobIds();
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {
@@ -268,6 +275,7 @@ public partial class TranscodePanel : UserControl
             var job = jobs[i];
             if (byId.Remove(job.Id, out var row))
             {
+                row.AwaitingLibrary = waiting.Contains(job.Id);
                 row.Update(job, workers);
                 var index = _rows.IndexOf(row);
                 if (index != i)
@@ -275,7 +283,7 @@ public partial class TranscodePanel : UserControl
             }
             else
             {
-                _rows.Insert(i, new JobRow(job, workers));
+                _rows.Insert(i, new JobRow(job, workers) { AwaitingLibrary = waiting.Contains(job.Id) });
             }
         }
         foreach (var gone in byId.Values)
@@ -316,7 +324,9 @@ public sealed class JobRow : INotifyPropertyChanged
     public JobState State => _record.State;
     public string FileName => _record.FileName;
     public string Preset => _record.Preset;
-    public string StateText => StateName(_record.State);
+    /// <summary>A local encode waits for the file to leave Unsorted; the job starts once it is placed.</summary>
+    public bool AwaitingLibrary { get; set; }
+    public string StateText => AwaitingLibrary && _record.State == JobState.Pending ? "入库后开始" : StateName(_record.State);
     public string? Error => _record.Error;
     public bool IsBusy => _record.State is JobState.Archiving or JobState.Running;
     public bool IsIndeterminate => IsBusy && _record.Progress == null;

@@ -138,6 +138,10 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     public TimeSpan? RecordedDuration(string sha256) =>
         _media.LoadSource(sha256)?.DurationMs is { } ms ? TimeSpan.FromMilliseconds(ms) : null;
 
+    /// <summary>The video's source bit rate in bit/s as probed when it was added; null if unknown.</summary>
+    public long? RecordedBitRate(string sha256) =>
+        _media.LoadSource(sha256)?.BitRate is > 0 and var b ? b : null;
+
     /// <summary>The file as it is (metadata panel, view only).</summary>
     public IReadOnlyList<Playback.MetadataEntry> DescribeFile(string sha256, string? fileName) =>
         WithArchive(_media.Describe(sha256, fileName, DescribeMode.Metadata), sha256, fileName);
@@ -367,6 +371,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             }
             FileRekey.Run(database, sha256, record, localTarget, newFileName, plan.Applied, newKey);
             committed = true;
+            NotifyRekeyed(sha256, newSha);
             if (trash != null)
                 _purge.Add(archived!.StorageId, trash, false, "trash", DateTimeOffset.UtcNow.AddDays(30), afterOutputOf: newSha);
 
@@ -598,6 +603,23 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         }
     }
 
+    private readonly object _addGate = new();
+
+    /// <summary>Raised (old sha, new sha) after a content replace moved the file's records to the new sha.</summary>
+    public event Action<string, string>? FileRekeyed;
+
+    private void NotifyRekeyed(string oldSha, string newSha)
+    {
+        try
+        {
+            FileRekeyed?.Invoke(oldSha, newSha);
+        }
+        catch (Exception e)
+        {
+            Log.Warning("Transcode", $"A file-replaced listener failed: {e.Message}");
+        }
+    }
+
     /// <summary>Adds a recorded file; a file already in the list (not finished) is not added twice.</summary>
     public string AddRecorded(string sha256, string? path, TranscodePreset preset, bool confirm)
     {
@@ -609,10 +631,17 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             Log.Info("Transcode", $"Already in the transcode list: {existing.FileName}");
             return existing.Id;
         }
-        var plan = CreatePlan(sha256, preset);
-        var id = Guid.CreateVersion7().ToString();
-        var name = path != null ? Path.GetFileName(path) : sha256;
-        Store.Add(id, sha256, name, path, preset.Name, plan, JobState.Pending);
+        string id, name;
+        lock (_addGate)
+        {
+            // Check and insert together: two callers for one file (import window, MCP) must not both add a job.
+            if (Store.FindActive(sha256) is { } raced)
+                return raced.Id;
+            var plan = CreatePlan(sha256, preset);
+            id = Guid.CreateVersion7().ToString();
+            name = path != null ? Path.GetFileName(path) : sha256;
+            Store.Add(id, sha256, name, path, preset.Name, plan, JobState.Pending);
+        }
         Log.Info("Transcode", $"Added {name} with preset {preset.Name}");
         // Nothing is archived or uploaded until 确认编码: edits (repair, cut, settings, covers) stay on this computer.
         if (confirm)

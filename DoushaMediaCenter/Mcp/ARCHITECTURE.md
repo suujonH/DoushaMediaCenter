@@ -32,8 +32,9 @@
 | 排队 | MediaCenter | Confirm + Bucket 完成 → Queued。没有默认流媒体存储时不发任务（「未设置默认流媒体存储」）。 |
 | 领取 | 转码 Worker | 源 URL = 预签名（归档对象或 `source/<sha256>`）；输出存储 = 该媒体单独指定的流媒体存储，否则默认流媒体存储（由 MediaCenter 决定）；输出前缀 `media/<jobId>-<attempt>/`（每次领取不同）。记 `TranscodeJob.OutputStorageId`。 |
 | 完成 | MediaCenter | 一个事务：任务 Completed；新增 `TranscodeOutput`（Id = `<jobId>-<attempt>`）；`File.OutputId` 指向新产物，旧产物 Retired 并排入清理（1 小时后删前缀）；释放等待该 sha 的旧归档回收站；文件不在任何条目 → 在「未分类」库建 Video 条目（真实 uuid，替换后不变）。删除 `source/<sha256>`。触发发布。 |
+| 本机转码设置 | 用户 / MediaCenter | 导入窗口可批量 GPU 测试（2 段共 10 秒）与整片转码（保留编码结果）；「设置」后本地封装成与 Worker 相同的产物布局，任务按初始 CRF 待确认并显示「入库后开始」；导入「确定」时删除该文件其他保留的整片编码；文件进入「未分类」以外的库后自动确认（归档、分发、排队），并把本地包上传到 media/adopt-<guid>/、写 TranscodeOutput 先行播放；Worker 完成后按「完成」规则替换并清理。 |
 | 失败 / 失联 / 暂停 / 取消 | MediaCenter | 状态同 §4 约定；本次领取的输出前缀排入清理（10 分钟后删除，等 Worker 收到 409 停手）。 |
-| 整理 | 用户 | 媒体库面板：「未分类」只含已转码条目；拖入媒体后归档按固定格式重命名（`ArchiveOrganizer`，只按 DB 计算，移动后改 DB，规则见 §5）。 |
+| 整理 | 用户 | 媒体库面板：「未分类」只含已转码条目；拖入媒体后归档按固定格式重命名（`ArchiveOrganizer`，只按 DB 计算，移动后改 DB，规则见 §5）。导入窗口里「设置」了本机整片转码的文件也会先进「未分类」。 |
 | 替换（删除属性） | MediaCenter | 任何状态都可以：停掉本地归档/上传，运行中的任务收回（409）并清理部分产物；旧归档移到 `.replaced/` 回收站，新内容写到同一命名位置；`FileRekey` 迁到新 sha（`Uid`、`OutputId`、条目都跟着走）；旧产物继续提供播放；没有未完成任务时自动加一个 Pending 任务（仍需用户确认编码）。新产物完成 → 旧产物与回收站清理。 |
 | 缩略图（用户手动开始） | MediaCenter | 通过 HTTP Range 拉取 HLS 产物截取原图，原图存本地 `resource.db`，按设置缩小后存进 catalog.db。 |
 | VMAF（按需） | MediaCenter | 下载产物自行计算，永久保存在本地 `resource.db`。 |
@@ -54,7 +55,7 @@
 | 库 | 所在 | 内容 |
 | --- | --- | --- |
 | `app.db`（MediaCenter 库，与媒体无关） | MediaCenter 运行目录 | `Setting`（pipeline / app / mcp 三份设置的 JSON，密钥为 `dpapi:` 前缀的 DPAPI 字符串）、`Storage`（存储表，含外部访问配置，见 §5）、`Worker`（转码 Worker 注册表）、`Log`（每次运行的全部日志，界面只显示本次）。窗口与界面状态（`ui.json`、`layout.json`）仍是文件 |
-| `resource.db`（媒体资源库，本地权威） | MediaCenter 运行目录 | 同步的表（见下）+ 本地专用表：`TranscodeJob`、`JobStage`（转码任务与阶段，按文件 sha 关联，替换时随文件改键）、`ChangeLog`、`SyncState`、`PendingPurge`（待清理的对象 / 前缀，带到期时间）、`ImageUpload`（已上传到流媒体存储的图片记录，v15）；另有 FileDerivation、每秒码率、原图缩略图、VMAF 等只供管理用的数据 |
+| `resource.db`（媒体资源库，本地权威） | MediaCenter 运行目录 | 同步的表（见下）+ 本地专用表：`TranscodeJob`、`JobStage`（转码任务与阶段，按文件 sha 关联，替换时随文件改键）、`ChangeLog`、`SyncState`、`PendingPurge`（待清理的对象 / 前缀，带到期时间）、`ImageUpload`（已上传到流媒体存储的图片记录，v15）、`AdoptedEncode`（导入窗口「设置」的本机整片转码：质量、CRF、CPU/GPU、本地包、上传后的产物，v16）；另有 FileDerivation、每秒码率、原图缩略图、VMAF 等只供管理用的数据 |
 | 远端（D1 或 SQLite，Backend 持有） | Cloudflare Worker / Node 进程 | 12 个同步表，列与 `resource.db` 相同（本地专用列为 NULL），**无类型、无外键、无触发器**（每表 `WITHOUT ROWID`，主键同本地）；另有同列无主键的暂存表 `Snap_<表>`（快照用）、`SyncMeta`（`AppliedSeq`、`SchemaVersion`、`CatalogVersion`、`LastSyncAt` 等）、`SyncLease`、`RemoteChange`（远端报告等待 MediaCenter 拉取），以及 Jellyfin 用的 `User`、`Token`、`UserData`、`DisplayPreferences`。只接受 1 个 MediaCenter（租约），见 §10 |
 | `catalog.db`（**遗留**，旧 C# Backend 用） | MediaCenter 曾生成并上传 | 结构见 §6；新后端不使用，旧版是否退役待用户决定 |
 
@@ -356,7 +357,7 @@ CREATE TABLE Trickplay (                           -- 进度条缩略图（拼�
 - `PUT /config {token, storages:[…], workers:[…]}` → 200 `{}`。`storages` 只含 `AccessMode ≠ None` 的 R2/S3 存储：`{id, kind, bucket?, endpoint?, region?, useHttp, forcePathStyle, accessMode: "Backend"|"Worker", delivery: "Hmac"|"Proxy", hmacTtlSeconds, cacheControl?, isDefaultStreaming}`（R2 已填实际值 `<accountId>.r2.cloudflarestorage.com` / `auto`；`endpoint` 为 null 表示 AWS，主机 `s3.<region>.amazonaws.com`）。`workers` 为 `[{id, name, tokenHash}]`，`tokenHash` = 调度令牌 UTF-8 的 SHA-256 小写十六进制，供 §11 鉴权。密钥不在其中（§5）。
 - 图片：推送 `ItemImage` / `ImageInfo` 前，`ImagePublisher` 把引用到的图片缩小后上传到默认流媒体存储 `images/<sha256>/1280|2560`，用 `ImageUpload` 记录已上传的（§5）。
 - 客户端流程（`SyncService`）：取租约 → `appliedSeq < PushedSeq` 或 `schemaVersion` 不符 → 发送快照；`appliedSeq > PushedSeq` → 以远端为准对齐 → `PUT /config` → 拉取远端变更、应用、`ack` → 循环推送（412 回到对齐步骤）。变更来自 `ChangeLog`（本地序号 `Seq`），`SyncState` 记 `PushedSeq / PulledSeq / LastError`；每批成功后清理已推送的 `ChangeLog`。网络错误显示「离线」并保留变更，下次重试；租约被占用时只显示状态、不推送；后端 `syncSchemaVersion` 与本机不一致时提示更新后端。
-- 同步表结构版本 `SyncSchema.Version`（当前 14）只在同步表结构变化时提升，与 `resource.db` 的 user_version（当前 15）脱钩；后端 `SYNC_SCHEMA_VERSION`、Worker 包的 `manifest.json`（`syncSchemaVersion`）都要与之一致。
+- 同步表结构版本 `SyncSchema.Version`（当前 14）只在同步表结构变化时提升，与 `resource.db` 的 user_version（当前 16）脱钩；后端 `SYNC_SCHEMA_VERSION`、Worker 包的 `manifest.json`（`syncSchemaVersion`）都要与之一致。
 
 ## 11. 远端报告（转码 Worker → Backend，MediaCenter 离线期间）
 

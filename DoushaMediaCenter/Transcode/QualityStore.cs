@@ -49,6 +49,27 @@ public sealed class QualityRecord
         }
     }
 
+    /// <summary>Min / mean / max VMAF; min and max are of 1-second window averages so one odd frame does not decide.</summary>
+    public (double Min, double Mean, double Max)? VmafRange
+    {
+        get
+        {
+            var windows = new Dictionary<int, (double Sum, int Count)>();
+            foreach (var f in Frames)
+            {
+                if (float.IsNaN(f.Vmaf))
+                    continue;
+                var second = (int)Math.Floor(f.Time);
+                windows.TryGetValue(second, out var w);
+                windows[second] = (w.Sum + f.Vmaf, w.Count + 1);
+            }
+            if (windows.Count == 0 || MeanVmaf is not { } mean)
+                return null;
+            var averages = windows.Values.Select(w => w.Sum / w.Count).ToList();
+            return (averages.Min(), mean, averages.Max());
+        }
+    }
+
     public double? MeanVmaf
     {
         get
@@ -67,10 +88,14 @@ public sealed class QualityRecord
     }
 }
 
-/// <summary>Records of quality measurements: cache/quality/&lt;sha&gt;/&lt;hash of quality, CRF and encoder&gt;.dqp (compact binary).</summary>
+/// <summary>
+/// Records of quality measurements: cache/quality/&lt;sha&gt;/&lt;hash of quality, CRF and encoder&gt;.dqp (compact binary);
+/// a Full measurement also keeps its encoded video next to the record (.mp4).
+/// </summary>
 public sealed class QualityStore(string directory)
 {
-    private const int Magic = 0x31505144;  // "DQP1"
+    private const int Magic = 0x31505144;  // "DQP1": Sample records of this version are obsolete (4 spans)
+    private const int MagicV2 = 0x32505144;  // "DQP2"
     private const int MaxSpans = 4096;
     private const int FrameBytes = 16;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -125,6 +150,57 @@ public sealed class QualityStore(string directory)
         }
     }
 
+    public string EncodePathOf(QualityKey key) => Path.ChangeExtension(PathOf(key), ".mp4");
+
+    public bool HasEncode(QualityKey key) => File.Exists(EncodePathOf(key));
+
+    /// <summary>Whether the record of this key is a Full measurement (reads only the header).</summary>
+    public bool HasFull(QualityKey key)
+    {
+        try
+        {
+            using var stream = File.OpenRead(PathOf(key));
+            using var r = new BinaryReader(stream, Encoding.UTF8);
+            var magic = r.ReadInt32();
+            var quality = r.ReadString();
+            var crf = r.ReadDouble();
+            var encoder = (ProbeEncoder)r.ReadByte();
+            var scope = (ProbeScope)r.ReadByte();
+            return (magic == Magic || magic == MagicV2) && quality == key.Quality && CrfText(crf) == CrfText(key.Crf)
+                   && encoder == key.Encoder && scope == ProbeScope.Full;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or EndOfStreamException
+                                       or InvalidDataException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Deletes the kept encodes of a file except <paramref name="keepPath"/>; the records stay. Returns the count deleted.</summary>
+    public int DeleteEncodesExcept(string sha256, string? keepPath)
+    {
+        var folder = FolderOf(sha256);
+        if (!Directory.Exists(folder))
+            return 0;
+        var keep = keepPath == null ? null : Path.GetFullPath(keepPath);
+        var deleted = 0;
+        foreach (var file in Directory.EnumerateFiles(folder, "*.mp4").ToList())
+        {
+            if (keep != null && string.Equals(Path.GetFullPath(file), keep, StringComparison.OrdinalIgnoreCase))
+                continue;
+            try
+            {
+                File.Delete(file);
+                deleted++;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning("Quality", $"Could not delete kept encode {file}: {e.Message}");
+            }
+        }
+        return deleted;
+    }
+
     private static string CrfText(double crf) => crf.ToString("0.##", Inv);
 
     private string FolderOf(string sha256)
@@ -143,7 +219,7 @@ public sealed class QualityStore(string directory)
     private static void Write(Stream stream, QualityRecord r)
     {
         using var w = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-        w.Write(Magic);
+        w.Write(MagicV2);
         w.Write(r.Key.Quality);
         w.Write(r.Key.Crf);
         w.Write((byte)r.Key.Encoder);
@@ -174,7 +250,8 @@ public sealed class QualityStore(string directory)
         {
             using var stream = File.OpenRead(path);
             using var r = new BinaryReader(stream, Encoding.UTF8);
-            if (r.ReadInt32() != Magic)
+            var magic = r.ReadInt32();
+            if (magic != Magic && magic != MagicV2)
                 throw new InvalidDataException("bad magic");
             var quality = r.ReadString();
             var crf = r.ReadDouble();
@@ -182,6 +259,8 @@ public sealed class QualityStore(string directory)
             var scope = (ProbeScope)r.ReadByte();
             if (!Enum.IsDefined(encoder) || !Enum.IsDefined(scope))
                 throw new InvalidDataException("bad enum");
+            if (magic == Magic && scope == ProbeScope.Sample)
+                return null;  // obsolete 4-span sample; a new test overwrites it
             var duration = r.ReadDouble();
             var maxKbps = r.ReadInt32();
             var created = new DateTimeOffset(r.ReadInt64(), TimeSpan.Zero);

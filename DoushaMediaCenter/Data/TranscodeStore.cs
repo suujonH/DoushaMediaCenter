@@ -249,6 +249,23 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             fileName = reader.GetString(3);
             prefix = StorageKeys.OutputPrefix(id, reader.GetInt32(1));
         }
+        ReplaceOutput(connection, sha, outputId, id, outputStorage, prefix, manifest, fileName, now, releaseHeldPurges: true);
+        Upsert(connection, id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
+        Upsert(connection, id, new StageRecord(JobStage.Process, StageState.Done, 100));
+        transaction.Commit();
+        Notify(progressOnly: false);
+        return true;
+    }
+
+    /// <summary>
+    /// Inserts an output and makes it the file's current one, retiring the previous output. Runs inside the caller's
+    /// transaction (a completed job, or an output adopted from a local encode).
+    /// <paramref name="releaseHeldPurges"/>: only a Worker output frees the rows held for the sha's next output (an adopted
+    /// interim package must not).
+    /// </summary>
+    internal static void ReplaceOutput(SqliteConnection connection, string sha, string outputId, string jobId, string? storageId,
+        string prefix, string manifest, string fileName, long now, bool releaseHeldPurges)
+    {
         // Every attempt writes its own prefix, so the new output never overwrites the one being watched. The old one is
         // retired (still served until File.OutputId moves) and its objects are purged after a grace period.
         string? oldId = null, oldStorage = null, oldPrefix = null;
@@ -267,7 +284,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
         Run(connection,
             "INSERT INTO TranscodeOutput (Id, Sha256, JobId, StorageId, Prefix, Manifest, CompletedAt) " +
             "VALUES ($out, $sha, $job, $storage, $prefix, $manifest, $now)",
-            ("$out", outputId), ("$sha", sha), ("$job", id), ("$storage", outputStorage), ("$prefix", prefix),
+            ("$out", outputId), ("$sha", sha), ("$job", jobId), ("$storage", storageId), ("$prefix", prefix),
             ("$manifest", manifest), ("$now", now));
         if (oldId != null && oldId != outputId)
         {
@@ -276,17 +293,26 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
                 PurgeStore.Insert(connection, oldStorage, oldPrefix, true, "retired", now + (long)TimeSpan.FromHours(1).TotalMilliseconds);
         }
         Run(connection, "UPDATE File SET OutputId = $out WHERE Sha256 = $sha", ("$out", outputId), ("$sha", sha));
-        PurgeStore.ReleaseAfterOutput(connection, sha, now);
+        if (releaseHeldPurges)
+            PurgeStore.ReleaseAfterOutput(connection, sha, now);
         AdoptUnsorted(connection, sha, fileName, now);
-        Upsert(connection, id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
-        Upsert(connection, id, new StageRecord(JobStage.Process, StageState.Done, 100));
-        transaction.Commit();
-        Notify(progressOnly: false);
-        return true;
+    }
+
+    /// <summary>Rows written in another store's transaction (e.g. an adopted output) need this to reach the listeners.</summary>
+    public void NotifyContentChanged() => Notify(progressOnly: false);
+
+    /// <summary>The file's current output id and completion time, or null when it has none.</summary>
+    public (string Id, DateTimeOffset CompletedAt)? CurrentOutput(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = Command(connection,
+            "SELECT o.Id, o.CompletedAt FROM File f JOIN TranscodeOutput o ON o.Id = f.OutputId WHERE f.Sha256 = $sha", ("$sha", sha256));
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? (reader.GetString(0), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(1))) : null;
     }
 
     /// <summary>A file with no library item (replaced or orphaned) gets a video in 未分类 so it stays reachable.</summary>
-    private static void AdoptUnsorted(SqliteConnection connection, string sha, string fileName, long now)
+    internal static void AdoptUnsorted(SqliteConnection connection, string sha, string fileName, long now)
     {
         using (var exists = Command(connection, "SELECT 1 FROM ItemFile WHERE Sha256 = $sha", ("$sha", sha)))
         {

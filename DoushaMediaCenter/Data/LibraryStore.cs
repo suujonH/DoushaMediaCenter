@@ -197,6 +197,26 @@ public sealed class LibraryStore(ResourceDatabase database)
         return stored;
     }
 
+    /// <summary>
+    /// Makes sure the file is in some item: when it is in none, a video is created in 未分类 (same rule as a finished
+    /// transcode). Returns true when it was created.
+    /// </summary>
+    public bool EnsureUnsorted(string sha256, string fileName)
+    {
+        bool created;
+        using (var connection = database.Open())
+        using (var transaction = connection.BeginTransaction())
+        {
+            created = Scalar(connection, "SELECT 1 FROM ItemFile WHERE Sha256 = $sha", ("$sha", sha256)) == null;
+            if (created)
+                TranscodeStore.AdoptUnsorted(connection, sha256, fileName, Now());
+            transaction.Commit();
+        }
+        if (created)
+            Changed?.Invoke();
+        return created;
+    }
+
     /// <summary>Saves the metadata of an existing item (not its library, parent or order).</summary>
     public void UpdateItem(ItemRecord item) =>
         Execute("UPDATE Item SET Kind = $kind, Name = $name, SortName = $sortName, Overview = $overview, Year = $year, " +
