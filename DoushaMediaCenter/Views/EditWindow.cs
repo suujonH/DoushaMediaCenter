@@ -88,6 +88,14 @@ public sealed class EditWindow : ChromeWindow
     private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 1, Height = 4, IsVisible = false };
     private readonly Button _cancel = new() { Content = "取消", Padding = new Thickness(16, 5), IsVisible = false };
+    // LTX prompt and seed, the same values as in Settings › 编辑; shown only for the LTX engine.
+    private readonly Button _ltxButton = new() { Content = "LTX 参数", Padding = new Thickness(16, 5) };
+    private readonly TextBox _ltxPrompt = new()
+    {
+        Width = 360, Height = 96, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+        PlaceholderText = "Cinematic film footage. The scene continues naturally…",
+    };
+    private readonly NumericUpDown _ltxSeed = new() { Minimum = 0, Maximum = int.MaxValue, Increment = 1, FormatString = "0", Width = 160, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly Button _trialButton = new() { Content = "试看", Padding = new Thickness(16, 5) };
     private readonly Button _previewButton = new() { Content = "预览去除", Classes = { "accent" }, Padding = new Thickness(16, 5) };
     private readonly ToggleButton _original = new() { Content = "原片", Padding = new Thickness(16, 5) };
@@ -213,7 +221,7 @@ public sealed class EditWindow : ChromeWindow
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center,
-            Children = { _cancel, _trialButton, _previewButton, _original, _processed, _discard, _back, _replace },
+            Children = { _cancel, _ltxButton, _trialButton, _previewButton, _original, _processed, _discard, _back, _replace },
         };
         var info = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { _status, _bar } };
         var bottom = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 4, 0, 0) };
@@ -240,7 +248,42 @@ public sealed class EditWindow : ChromeWindow
         grid.Children.Add(center);
         grid.Children.Add(right);
         _video = grid;
+        BuildLtxFlyout();
         UpdateUi();
+    }
+
+    private void BuildLtxFlyout()
+    {
+        var settings = App.Current.Pipeline;
+        var panel = new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                new TextBlock { Text = "提示词" },
+                _ltxPrompt,
+                new TextBlock { Text = "只描述画面，写出文字或台标会让模型画出字；留空使用默认", Opacity = 0.6, FontSize = 12, Width = 360, TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = "种子", Margin = new Thickness(0, 6, 0, 0) },
+                _ltxSeed,
+            },
+        };
+        var flyout = new Flyout { Content = panel, Placement = PlacementMode.TopEdgeAlignedRight };
+        flyout.Opening += (_, _) =>
+        {
+            _ltxPrompt.Text = settings.Value.Edit.LtxPrompt;
+            _ltxSeed.Value = settings.Value.Edit.LtxSeed;
+        };
+        flyout.Closed += (_, _) =>
+        {
+            var edit = settings.Value.Edit;
+            var prompt = _ltxPrompt.Text?.Trim() ?? "";
+            var seed = (int)(_ltxSeed.Value ?? 0);
+            if (prompt == edit.LtxPrompt && seed == edit.LtxSeed) return;
+            edit.LtxPrompt = prompt;
+            edit.LtxSeed = seed;
+            settings.Save();
+        };
+        _ltxButton.Flyout = flyout;
     }
 
     private static Control Titled(string title, Control body)
@@ -1060,6 +1103,8 @@ public sealed class EditWindow : ChromeWindow
         _overlay.CanDraw = free && _list.Selected is { Definition: { } d } && d.Mode != SelectionMode.Mosaic;
         _playbar.IsEnabled = ready && !running;
         _trialButton.IsVisible = _previewButton.IsVisible = edit;
+        _ltxButton.IsVisible = edit && App.Current.Pipeline.Value.Edit.Engine == "ltx";
+        _ltxButton.IsEnabled = free;
         _trialButton.IsEnabled = _previewButton.IsEnabled = free && _list.Slots.Any(s => s.Ranges.Count > 0);
         _cancel.IsVisible = running;
         _original.IsVisible = _processed.IsVisible = _back.IsVisible = !edit;
