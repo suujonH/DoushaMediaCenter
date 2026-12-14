@@ -55,24 +55,6 @@ public sealed class EditSessionTests
     }
 
     [Fact]
-    public void Pending_edits_are_selections_with_boxes_until_the_session_is_deleted()
-    {
-        using var db = new TestDatabase();
-        var store = new EditSessionStore(() => db.Directory);
-        var changed = new List<string>();
-        store.Changed += changed.Add;
-        Assert.False(store.HasPendingEdits(Sha));
-        store.Save(Sha, new EditSessionFile { Selections = [new SelectionDefinition { Mode = SelectionMode.Area }] });
-        Assert.False(store.HasPendingEdits(Sha));
-        File.SetLastWriteTimeUtc(Path.Combine(store.DirectoryOf(Sha), "session.json"), DateTime.UtcNow.AddMinutes(-1));
-        store.Save(Sha, new EditSessionFile { Selections = [new SelectionDefinition { Mode = SelectionMode.Area, Boxes = [new BoxAt(1, 0, 0, 10, 10)] }] });
-        Assert.True(store.HasPendingEdits(Sha));
-        store.Delete(Sha);
-        Assert.False(store.HasPendingEdits(Sha));
-        Assert.Equal([Sha, Sha, Sha], changed);
-    }
-
-    [Fact]
     public void Mosaic_selections_of_old_sessions_are_dropped()
     {
         using var db = new TestDatabase();

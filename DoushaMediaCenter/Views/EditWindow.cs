@@ -120,11 +120,6 @@ public sealed class EditWindow : ChromeWindow
     private string? _trialFile;
     private (string Path, double At)? _pendingSeek;
 
-    // Files with an edit window open (UI thread only): their session must not be discarded from the list.
-    private static readonly HashSet<string> Open = [];
-
-    public static bool IsOpen(string sha256) => Open.Contains(sha256);
-
     private EditService Svc => App.Current.Edit;
     private double Position => _player.State.Position.TotalSeconds;
     private double Duration => _geometry?.Duration ?? _player.State.Duration.TotalSeconds;
@@ -133,7 +128,6 @@ public sealed class EditWindow : ChromeWindow
     {
         _job = job;
         _replaced = replaced;
-        Open.Add(job.Sha256);
         // The edit window never plays sound (audio editing has its own tab).
         _player.SetMuted(true);
         Title = $"编辑 · {job.FileName}";
@@ -1297,7 +1291,6 @@ public sealed class EditWindow : ChromeWindow
 
     protected override void OnClosed(EventArgs e)
     {
-        Open.Remove(_job.Sha256);
         base.OnClosed(e);
         _closed = true;
         CancelAll();

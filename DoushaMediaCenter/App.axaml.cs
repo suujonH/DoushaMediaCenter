@@ -89,7 +89,6 @@ public partial class App : Application
         Transcode.Store.ContentChanged += Publishing.Kick;
         Libraries.Store.Changed += Publishing.Kick;
         Edit = new EditService(Pipeline);
-        Transcode.EditPending = Edit.Sessions.HasPendingEdits;
         Mcp = new McpHost(this);
     }
 

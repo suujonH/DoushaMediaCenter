@@ -73,29 +73,12 @@ public partial class TranscodePanel : UserControl
         // Also tick now and then: "x 秒前" texts and worker names change without store writes.
         new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => Reload()).Start();
 
-        ConfirmItem.Click += (_, _) => ForSelected(r => r.State == JobState.Pending && !r.EditPending, service.Confirm);
-        RetryItem.Click += (_, _) => ForSelected(r => r.State is JobState.Failed or JobState.Canceled && !r.EditPending, service.Retry);
+        ConfirmItem.Click += (_, _) => ForSelected(r => r.State == JobState.Pending, service.Confirm);
+        RetryItem.Click += (_, _) => ForSelected(r => r.State is JobState.Failed or JobState.Canceled, service.Retry);
         CancelItem.Click += (_, _) => ForSelected(r => !r.Record.IsFinished, service.Cancel);
         RemoveItem.Click += (_, _) => ForSelected(r => r.Record.IsFinished, service.Remove);
-        UploadItem.Click += (_, _) => ForSelected(r => r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running) && !r.EditPending,
+        UploadItem.Click += (_, _) => ForSelected(r => r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running),
             service.UploadToBucket);
-        DiscardEditItem.Click += async (_, _) =>
-        {
-            var rows = SelectedRows().Where(r => r.EditPending && !EditWindow.IsOpen(r.Record.Sha256)).ToList();
-            if (rows.Count == 0 || TopLevel.GetTopLevel(this) is not Window owner)
-                return;
-            var text = rows.Count == 1 ? $"放弃「{rows[0].FileName}」的编辑？选区和训练结果都会删除。" : $"放弃 {rows.Count} 个文件的编辑？选区和训练结果都会删除。";
-            if (!await new ConfirmDialog("放弃编辑", text, "放弃").ShowDialog<bool>(owner))
-                return;
-            var shas = rows.Select(r => r.Record.Sha256).ToList();
-            _ = Task.Run(() => shas.ForEach(App.Current.Edit.Sessions.Delete));
-        };
-        // Saving or discarding edits greys rows out or back in.
-        App.Current.Edit.Sessions.Changed += _ => Dispatcher.UIThread.Post(() =>
-        {
-            if (!_refresh.IsEnabled)
-                _refresh.Start();
-        });
         // Stage icons: running -> pause, paused -> resume, failed -> retry.
         Jobs.AddHandler(TappedEvent, (_, e) =>
         {
@@ -203,17 +186,15 @@ public partial class TranscodePanel : UserControl
         var editable = SelectedRows().Any(r => r.State is JobState.Pending or JobState.Failed or JobState.Canceled);
         PresetItem.IsEnabled = editable;
         SettingsItem.IsEnabled = SelectedRows().Any();
-        ConfirmItem.IsEnabled = SelectedRows().Any(r => r.State == JobState.Pending && !r.EditPending);
-        RetryItem.IsEnabled = SelectedRows().Any(r => r.State is JobState.Failed or JobState.Canceled && !r.EditPending);
-        DiscardEditItem.IsVisible = SelectedRows().Any(r => r.EditPending);
-        DiscardEditItem.IsEnabled = SelectedRows().Any(r => r.EditPending && !EditWindow.IsOpen(r.Record.Sha256));
+        ConfirmItem.IsEnabled = SelectedRows().Any(r => r.State == JobState.Pending);
+        RetryItem.IsEnabled = SelectedRows().Any(r => r.State is JobState.Failed or JobState.Canceled);
         CancelItem.IsEnabled = SelectedRows().Any(r => !r.Record.IsFinished);
         RemoveItem.IsEnabled = SelectedRows().Any(r => r.Record.IsFinished);
         CopyErrorItem.IsEnabled = SelectedRows().Any(r => r.Error != null);
         LibraryItem.IsEnabled = SelectedRows().Count > 0;
         // Any job state; the window locates the file itself (no NAS access here).
         ProcessItem.IsEnabled = SelectedRows().LastOrDefault() != null;
-        UploadItem.IsEnabled = SelectedRows().Any(r => r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running) && !r.EditPending);
+        UploadItem.IsEnabled = SelectedRows().Any(r => r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running));
     }
 
     private JobRow? _shown;
@@ -261,19 +242,6 @@ public partial class TranscodePanel : UserControl
             return;
         }
 
-        var sessions = App.Current.Edit.Sessions;
-        bool pending(string sha)
-        {
-            try
-            {
-                return sessions.HasPendingEdits(sha);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                return false;
-            }
-        }
-
         // Update rows in place so selection and scroll position survive.
         var byId = _rows.ToDictionary(r => r.Id);
         for (var i = 0; i < jobs.Count; i++)
@@ -281,14 +249,14 @@ public partial class TranscodePanel : UserControl
             var job = jobs[i];
             if (byId.Remove(job.Id, out var row))
             {
-                row.Update(job, workers, pending(job.Sha256));
+                row.Update(job, workers);
                 var index = _rows.IndexOf(row);
                 if (index != i)
                     _rows.Move(index, i);
             }
             else
             {
-                _rows.Insert(i, new JobRow(job, workers, pending(job.Sha256)));
+                _rows.Insert(i, new JobRow(job, workers));
             }
         }
         foreach (var gone in byId.Values)
@@ -312,10 +280,9 @@ public sealed class JobRow : INotifyPropertyChanged
     private TranscodeJobRecord _record;
     private string? _worker;
 
-    public JobRow(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers, bool editPending)
+    public JobRow(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers)
     {
         _record = record;
-        EditPending = editPending;
         _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
         SyncStages();
     }
@@ -323,9 +290,6 @@ public sealed class JobRow : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public TranscodeJobRecord Record => _record;
-    /// <summary>Edits not output yet: shown grey, not queued until output or discarded.</summary>
-    public bool EditPending { get; private set; }
-    public double RowOpacity => EditPending ? 0.45 : 1;
     public string Id => _record.Id;
     public JobState State => _record.State;
     public string FileName => _record.FileName;
@@ -349,8 +313,6 @@ public sealed class JobRow : INotifyPropertyChanged
         get
         {
             var parts = new List<string> { Library.Size.Format(_record.SourceSize) };
-            if (EditPending)
-                parts.Insert(0, "编辑未输出");
             if (IsBusy && _record.Phase is { } phase)
                 parts.Add($"{PhaseName(phase)} {_record.Progress ?? 0:0.#}%" + Speed(phase, _record.Speed));
             if (_worker != null && _record.State == JobState.Running)
@@ -421,10 +383,9 @@ public sealed class JobRow : INotifyPropertyChanged
             item.Set(_record.Stages.FirstOrDefault(r => r.Stage == item.Stage));
     }
 
-    public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers, bool editPending)
+    public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers)
     {
         _record = record;
-        EditPending = editPending;
         _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
         SyncStages();
         // Everything derives from the record.
