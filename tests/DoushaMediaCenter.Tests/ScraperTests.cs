@@ -323,6 +323,6 @@ public sealed class ScraperTests
         var (http, _) = Fake(MetaFixture);
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             new MetaTubeProvider(http, () => new ScrapeSettings(), "FANZA").SearchAsync("x", null));
-        Assert.Equal("未设置 MetaTube 服务器地址（设置 › 刮削）", ex.Message);
+        Assert.Equal("未设置 MetaTube 服务器地址（在刮削窗口中填写）", ex.Message);
     }
 }
