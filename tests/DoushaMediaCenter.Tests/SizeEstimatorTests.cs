@@ -140,8 +140,8 @@ public sealed class SizeEstimatorTests : IDisposable
     [Fact]
     public void Crfs_surround_the_preset_and_clamp()
     {
-        Assert.Equal([24.0, 26.0, 28.0], SizeEstimator.Crfs(Rung(crf: 26)));
-        Assert.Equal([0.0, 1.0, 3.0], SizeEstimator.Crfs(Rung(crf: 1)));
+        Assert.Equal([24.0, 25.0, 26.0, 27.0, 28.0], SizeEstimator.Crfs(Rung(crf: 26)));
+        Assert.Equal([0.0, 1.0, 2.0, 3.0], SizeEstimator.Crfs(Rung(crf: 1)));
     }
 
     [Fact]
@@ -182,10 +182,13 @@ public sealed class SizeEstimatorTests : IDisposable
         var plan = Plan();
         var rung = Rung("h264", 640, 360, 26, 0);
         var estimate = await estimator.EstimateAsync("sha", clip, plan, rung, 20, _ => { }, CancellationToken.None, EstimateEncoder.X264);
-        Assert.Equal(3, estimate.Points.Count);
+        Assert.Equal(5, estimate.Points.Count);
         Assert.Equal("CPU 估算", estimate.Label);
-        Assert.True(estimate.Points[0].EstBytes > estimate.Points[1].EstBytes);
-        Assert.True(estimate.Points[1].EstBytes > estimate.Points[2].EstBytes);
+        for (var i = 1; i < estimate.Points.Count; i++)
+            Assert.True(estimate.Points[i - 1].EstBytes > estimate.Points[i].EstBytes);
+        // Every CRF is measured on the same frames: VMAF is set, in range, and does not rise with the CRF.
+        Assert.All(estimate.Points, p => Assert.InRange(p.Vmaf ?? -1, 0, 100));
+        Assert.True(estimate.Points[0].Vmaf >= estimate.Points[^1].Vmaf);
         var cached = estimator.LoadCached("sha", plan, rung, 20);
         Assert.NotNull(cached);
         Assert.Equal(estimate.Points, cached.Points);
@@ -193,7 +196,7 @@ public sealed class SizeEstimatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Default_encoder_estimate_yields_three_points_with_or_without_nvenc()
+    public async Task Default_encoder_estimate_yields_five_points_with_vmaf_with_or_without_nvenc()
     {
         var clip = Path.Combine(_dir, "clip.mkv");
         if (!await TryRunFfmpeg("-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=20",
@@ -201,7 +204,8 @@ public sealed class SizeEstimatorTests : IDisposable
             return;
         var estimator = new SizeEstimator(Path.Combine(_dir, "estimates"));
         var estimate = await estimator.EstimateAsync("sha", clip, Plan(), Rung("h265", 640, 360, 26, 0), 20, _ => { }, CancellationToken.None);
-        Assert.Equal(3, estimate.Points.Count);
+        Assert.Equal(5, estimate.Points.Count);
+        Assert.All(estimate.Points, p => Assert.NotNull(p.Vmaf));
         Assert.Contains(estimate.Label, new[] { "GPU 估算", "CPU 估算" });
     }
 

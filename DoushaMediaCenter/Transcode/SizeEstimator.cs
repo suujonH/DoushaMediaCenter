@@ -11,16 +11,21 @@ namespace DoushaMediaCenter.Transcode;
 
 public enum EstimateEncoder { HevcNvenc, H264Nvenc, X265, X264 }
 
-public sealed record SizeEstimatePoint(double Crf, double Kbps, long EstBytes, bool Capped);
+/// <param name="Vmaf">Mean VMAF of the samples against the same frames before encoding; null when it could not be measured.</param>
+public sealed record SizeEstimatePoint(double Crf, double Kbps, long EstBytes, bool Capped, double? Vmaf = null);
 
 /// <param name="Label">「GPU 估算」 or 「CPU 估算」.</param>
 public sealed record SizeEstimate(string RungId, int Width, int Height, int MaxKbps, double PresetCrf, string Label,
     IReadOnlyList<SizeEstimatePoint> Points);
 
-/// <summary>Quick video-size estimate: encodes ~10 s of samples at CRF -2/0/+2 (NVENC when available, else x265/x264 ultrafast) and scales to the full duration.</summary>
+/// <summary>
+/// Quick video-size estimate: encodes the same ~10 s of samples at CRF -2…+2 in steps of 1 (NVENC when available, else
+/// x265/x264 ultrafast), scales the size to the full duration and measures each one's VMAF against the same frames
+/// scaled but not encoded.
+/// </summary>
 public sealed class SizeEstimator(string cacheDirectory)
 {
-    public const int Version = 1;
+    public const int Version = 2;
     public static SizeEstimator Default { get; } = new(Path.Combine(AppContext.BaseDirectory, "cache", "estimates"));
 
     private const string Tonemap = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv";
@@ -50,6 +55,7 @@ public sealed class SizeEstimator(string cacheDirectory)
     {
         if (duration <= 0)
             throw new InvalidOperationException("时长未知，无法估算");
+        // One set of positions for every CRF, so sizes and VMAF compare like with like.
         var spans = EncodeSpans.Auto(duration, 4, 2.5);
         if (spans.Count == 0)
             throw new InvalidOperationException("时长未知，无法估算");
@@ -61,18 +67,30 @@ public sealed class SizeEstimator(string cacheDirectory)
         try
         {
             long[] bytes;
+            // Encoding is the first half of the progress, VMAF the second.
+            Action<double> encodeProgress = p => onProgress(p / 2);
             try
             {
-                bytes = await EncodeSamplesAsync(source, plan, rung, encoder, spans, crfs, temp, onProgress, cancellationToken);
+                bytes = await EncodeSamplesAsync(source, plan, rung, encoder, spans, crfs, temp, encodeProgress, cancellationToken);
             }
             catch (Exception e) when (IsGpu(encoder) && e is not OperationCanceledException and not FileNotFoundException)
             {
                 _nvencBroken = true;
                 Log.Warning("Estimate", $"NVENC 不可用，改用 CPU：{e.Message}");
                 encoder = encoder == EstimateEncoder.H264Nvenc ? EstimateEncoder.X264 : EstimateEncoder.X265;
-                bytes = await EncodeSamplesAsync(source, plan, rung, encoder, spans, crfs, temp, onProgress, cancellationToken);
+                bytes = await EncodeSamplesAsync(source, plan, rung, encoder, spans, crfs, temp, encodeProgress, cancellationToken);
             }
-            var points = crfs.Select((c, j) => Extrapolate(c, bytes[j], sampleSeconds, rung.MaxKbps, duration)).ToList();
+            double?[] vmaf;
+            try
+            {
+                vmaf = await MeasureVmafAsync(source, plan, rung, encoder, spans, crfs, temp, p => onProgress(0.5 + p / 2), cancellationToken);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Log.Warning("Estimate", $"VMAF 未能计算：{e.Message}");
+                vmaf = new double?[crfs.Count];
+            }
+            var points = crfs.Select((c, j) => Extrapolate(c, bytes[j], sampleSeconds, rung.MaxKbps, duration) with { Vmaf = vmaf[j] }).ToList();
             var result = new SizeEstimate(rung.Id, rung.Width, rung.Height, rung.MaxKbps, rung.Crf,
                 IsGpu(encoder) ? "GPU 估算" : "CPU 估算", points);
             SaveCache(CachePath(sha256, plan, rung, duration), result);
@@ -115,13 +133,82 @@ public sealed class SizeEstimator(string cacheDirectory)
         return bytes;
     }
 
-    private static async Task RunFfmpegAsync(IReadOnlyList<string> args, CancellationToken cancellationToken)
+    /// <summary>
+    /// VMAF of each CRF's samples against the source frames through the same filters (scaled, not encoded). Frames are
+    /// paired by index. Returns the frame-weighted mean per CRF.
+    /// </summary>
+    private static async Task<double?[]> MeasureVmafAsync(string source, TranscodePlan plan, VideoRung rung, EstimateEncoder encoder,
+        List<(double Start, double End)> spans, IReadOnlyList<double> crfs, string temp, Action<double> onProgress,
+        CancellationToken cancellationToken)
+    {
+        var sum = new double[crfs.Count];
+        var frames = new int[crfs.Count];
+        var compare = VmafFormat(encoder) + ",settb=1/25,setpts=N";
+        var threads = Math.Max(1, Environment.ProcessorCount / 2).ToString(Inv);
+        var input = encoder is EstimateEncoder.H264Nvenc or EstimateEncoder.X264 ? "h264" : "hevc";
+        for (var k = 0; k < spans.Count; k++)
+        {
+            var (start, end) = spans[k];
+            var refs = string.Concat(Enumerable.Range(0, crfs.Count).Select(j => $"[r{j}]"));
+            var graph = new StringBuilder($"[0:V:0]{FilterChain(plan, rung, encoder)},{compare},split={crfs.Count}{refs}");
+            var args = new List<string>
+            {
+                "-hide_banner", "-nostdin", "-y", "-v", "error",
+                "-ss", start.ToString("0.###", Inv), "-t", (end - start).ToString("0.###", Inv), "-i", source,
+            };
+            for (var j = 0; j < crfs.Count; j++)
+            {
+                args.AddRange(["-f", input, "-i", $"{k}-{j}.bin"]);
+                // Log paths are relative to the working directory (temp): no escaping needed in the filter graph.
+                graph.Append($";[{j + 1}:v]{compare}[d{j}];[d{j}][r{j}]libvmaf=log_fmt=json:log_path=v{k}-{j}.json:n_threads={threads}[m{j}]");
+            }
+            args.AddRange(["-filter_complex", graph.ToString()]);
+            for (var j = 0; j < crfs.Count; j++)
+                args.AddRange(["-map", $"[m{j}]", "-f", "null", $"null{j}"]);
+            await RunFfmpegAsync(args, cancellationToken, temp);
+            for (var j = 0; j < crfs.Count; j++)
+            {
+                if (ReadVmaf(Path.Combine(temp, $"v{k}-{j}.json")) is var (mean, count) && count > 0)
+                {
+                    sum[j] += mean * count;
+                    frames[j] += count;
+                }
+            }
+            onProgress((k + 1.0) / spans.Count);
+        }
+        return Enumerable.Range(0, crfs.Count).Select(j => frames[j] > 0 ? Math.Round(sum[j] / frames[j], 2) : (double?)null).ToArray();
+    }
+
+    /// <summary>libvmaf takes planar YUV only (not NVENC's p010).</summary>
+    private static string VmafFormat(EstimateEncoder encoder) =>
+        encoder is EstimateEncoder.HevcNvenc or EstimateEncoder.X265 ? "format=yuv420p10le" : "format=yuv420p";
+
+    /// <summary>Pooled mean VMAF and frame count from a libvmaf JSON log.</summary>
+    internal static (double Mean, int Frames)? ReadVmaf(string path)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            var root = doc.RootElement;
+            var mean = root.GetProperty("pooled_metrics").GetProperty("vmaf").GetProperty("mean").GetDouble();
+            var count = root.TryGetProperty("frames", out var list) ? list.GetArrayLength() : 0;
+            return (mean, count);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException
+                                       or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task RunFfmpegAsync(IReadOnlyList<string> args, CancellationToken cancellationToken, string? workingDirectory = null)
     {
         var start = new ProcessStartInfo(Ffprobe.LocateTool("ffmpeg.exe"))
         {
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            WorkingDirectory = workingDirectory ?? "",
         };
         foreach (var argument in args)
             start.ArgumentList.Add(argument);
@@ -182,7 +269,7 @@ public sealed class SizeEstimator(string cacheDirectory)
 
     internal static bool IsGpu(EstimateEncoder encoder) => encoder is EstimateEncoder.HevcNvenc or EstimateEncoder.H264Nvenc;
 
-    internal static IReadOnlyList<double> Crfs(VideoRung rung) => EncodeCrfs.Around(rung.Crf);
+    internal static IReadOnlyList<double> Crfs(VideoRung rung) => EncodeCrfs.Spread(rung.Crf, 2);
 
     internal static string CacheKey(TranscodePlan plan, VideoRung rung, double duration)
     {

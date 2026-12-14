@@ -539,7 +539,7 @@ public sealed class ImportWindow : ChromeWindow
         var result = row.Estimate;
         var rung = row.EstimateRung;
         _estimateTitle.Text = rung == null ? "体积估算"
-            : $"{rung.Id} · {rung.Width}×{rung.Height} · 体积估算（{result?.Label ?? "估算"}，仅视频）";
+            : $"{rung.Id} · {rung.Width}×{rung.Height} · 体积与 VMAF（{result?.Label ?? "估算"}，仅视频）";
         _estimateStatus.Text = row.EstimateStatus;
         if (result == null)
             return;
@@ -549,6 +549,7 @@ public sealed class ImportWindow : ChromeWindow
             line.Children.Add(new TextBlock { Text = $"CRF {point.Crf:0.#}", MinWidth = 80 });
             line.Children.Add(new TextBlock { Text = point.Capped ? $"{point.Kbps:N0} kbps（达上限）" : $"{point.Kbps:N0} kbps", MinWidth = 150 });
             line.Children.Add(new TextBlock { Text = $"约 {LibSize.Format(point.EstBytes)}", MinWidth = 110 });
+            line.Children.Add(new TextBlock { Text = point.Vmaf is { } v ? $"VMAF {v:0.0}" : "VMAF —", MinWidth = 90 });
             if (point.Crf == result.PresetCrf)
                 line.Children.Add(new TextBlock { Text = "当前", Opacity = 0.6 });
             _estimateRows.Children.Add(line);
