@@ -22,6 +22,7 @@
                         <MenuItem x:Name="UploadItem" Header="上传到分发桶" />
                         <MenuItem x:Name="LibraryItem" Header="加入媒体库…" />
                         <MenuItem x:Name="ProcessItem" Header="编辑…" />
+                        <MenuItem x:Name="DiscardEditItem" Header="放弃编辑" />
                         <Separator />
                         <MenuItem x:Name="CopyErrorItem" Header="复制错误信息" />
                         <MenuItem x:Name="RemoveItem" Header="从列表移除" />
@@ -29,7 +30,7 @@
                 </ListBox.ContextMenu>
                 <ListBox.ItemTemplate>
                     <DataTemplate x:DataType="views:JobRow">
-                        <Grid Margin="2,4" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
+                        <Grid Margin="2,4" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" Opacity="{Binding RowOpacity}">
                             <DockPanel>
                                 <Border DockPanel.Dock="Left" Padding="5,0" CornerRadius="3" VerticalAlignment="Center" Margin="0,0,8,0"
                                         Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">

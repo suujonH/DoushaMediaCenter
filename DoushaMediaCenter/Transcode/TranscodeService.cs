@@ -109,10 +109,22 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         }
     }
 
+    /// <summary>The file has edits that were not output (set by the app); such jobs are not confirmed, retried or uploaded.</summary>
+    public Func<string, bool>? EditPending { get; set; }
+
+    private bool IsEditPending(TranscodeJobRecord job)
+    {
+        if (EditPending?.Invoke(job.Sha256) != true)
+            return false;
+        Log.Info("Transcode", $"有未输出的编辑，未加入任务：{job.FileName}");
+        return true;
+    }
+
     /// <summary>Uploads the job's source to the distribution bucket now, whatever the auto-upload setting says.</summary>
     public void UploadToBucket(string jobId)
     {
-        if (Store.Get(jobId) is not { } job || job.State == JobState.Completed || job.Stage(JobStage.Bucket).State is StageState.Running or StageState.Done)
+        if (Store.Get(jobId) is not { } job || job.State == JobState.Completed || job.Stage(JobStage.Bucket).State is StageState.Running or StageState.Done
+            || IsEditPending(job))
             return;
         // A job that failed on the bucket becomes active again; the upload's result settles its state.
         if (job.State == JobState.Failed && job.Stage(JobStage.Bucket).State == StageState.Failed)
@@ -928,7 +940,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// </summary>
     public void Confirm(string id)
     {
-        if (Store.Get(id) is not { State: JobState.Pending or JobState.Failed or JobState.Canceled } job)
+        if (Store.Get(id) is not { State: JobState.Pending or JobState.Failed or JobState.Canceled } job || IsEditPending(job))
             return;
         if (job.SourcePath is null && Library.LocalPaths.Find(job.Sha256) is { } seen)
         {
@@ -950,7 +962,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// <summary>Retries a failed or canceled job (the stage that failed), or confirms a pending one.</summary>
     public void Retry(string id)
     {
-        if (Store.Get(id) is not { } job)
+        if (Store.Get(id) is not { } job || IsEditPending(job))
             return;
         if (job.State == JobState.Failed && job.Stages.LastOrDefault(s => s.State == StageState.Failed) is { } failed)
             RetryStage(job, failed.Stage);
