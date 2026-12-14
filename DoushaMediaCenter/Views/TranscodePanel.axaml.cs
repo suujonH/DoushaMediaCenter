@@ -132,26 +132,34 @@ public partial class TranscodePanel : UserControl
     }
 
     /// <summary>
-    /// Adds dropped files or folders with the default preset and selects the first one added. Nothing is archived
-    /// or uploaded until the user's 确认编码.
+    /// Dropped files or folders open the import window; its 确定 adds them with the default preset and selects the
+    /// first one. Nothing is archived or uploaded until the user's 确认编码.
     /// </summary>
-    public Task AddDroppedAsync(IReadOnlyList<string> paths) =>
-        AddAsync(paths, _service.Settings.Value.FindPreset(null), confirm: false, showImport: true);
-
-    private async Task AddAsync(IReadOnlyList<string> paths, TranscodePreset preset, bool confirm, bool showImport = false)
+    public async Task AddDroppedAsync(IReadOnlyList<string> paths)
     {
         if (!await StorageRequiredDialog.CheckAsync(this))
             return;
-        // Folders add the videos inside them.
-        var files = paths.SelectMany(p => Directory.Exists(p)
-                ? Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories)
-                    .Where(f => VideoExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
-                : File.Exists(p) ? [p] : [])
-            .ToList();
+        var files = VideoFiles(paths);
         if (files.Count == 0)
             return;
-        if (showImport)
-            ImportWindow.Append(files, TopLevel.GetTopLevel(this) as Window);
+        ImportWindow.Append(files, TopLevel.GetTopLevel(this) as Window,
+            chosen => AddAsync(chosen, _service.Settings.Value.FindPreset(null), confirm: false));
+    }
+
+    /// <summary>The files given and the videos inside the folders given.</summary>
+    private static List<string> VideoFiles(IReadOnlyList<string> paths) => paths.SelectMany(p => Directory.Exists(p)
+            ? Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories)
+                .Where(f => VideoExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
+            : File.Exists(p) ? [p] : [])
+        .ToList();
+
+    private async Task AddAsync(IReadOnlyList<string> paths, TranscodePreset preset, bool confirm)
+    {
+        if (!await StorageRequiredDialog.CheckAsync(this))
+            return;
+        var files = VideoFiles(paths);
+        if (files.Count == 0)
+            return;
         Summary.Text = $"正在读取 {files.Count} 个文件的信息…";
         var ids = (await Task.WhenAll(files.Select(f => _service.AddFileAsync(f, preset, confirm)))).OfType<string>().ToList();
         Log.Info("Transcode", $"Added {ids.Count} of {files.Count} file(s) with preset {preset.Name}");

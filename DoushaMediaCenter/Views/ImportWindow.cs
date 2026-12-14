@@ -17,9 +17,9 @@ using LibSize = DoushaMediaCenter.Library.Size;
 namespace DoushaMediaCenter.Views;
 
 /// <summary>
-/// Overview of the files dropped on the transcode list: metadata progress per file, the bit rate chart of the selected
-/// one (live while its packets are being read) and a size estimate of the default rung. The files are queued for
-/// transcoding as usual; this window only watches.
+/// Files dropped on the transcode list, before they are added: each is read (hash, metadata, frame sizes), the bit rate
+/// chart of the selected one shows (live while its packets are read) with a size estimate of the default rung.
+/// 确定 adds the listed files to the transcode list; closing adds nothing.
 /// </summary>
 public sealed class ImportWindow : ChromeWindow
 {
@@ -34,12 +34,17 @@ public sealed class ImportWindow : ChromeWindow
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly Dictionary<ImportRow, PacketSizes?> _packets = [];
     private readonly HashSet<ImportRow> _loadingPackets = [];
+    private readonly TextBlock _summary = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7 };
     private ImportRow? _shown;
     private int _tick;
     private bool _closed;
+    private Func<IReadOnlyList<string>, Task>? _add;
 
-    /// <summary>Shows the import overview (one window per app) and appends the files not listed yet.</summary>
-    public static void Append(IReadOnlyList<string> paths, Window? owner)
+    /// <summary>
+    /// Shows the import window (one per app) and appends the files not listed yet; <paramref name="add"/> gets the
+    /// listed files on 确定.
+    /// </summary>
+    public static void Append(IReadOnlyList<string> paths, Window? owner, Func<IReadOnlyList<string>, Task> add)
     {
         var window = _current;
         if (window == null)
@@ -55,6 +60,7 @@ public sealed class ImportWindow : ChromeWindow
         {
             window.Activate();
         }
+        window._add = add;
         window.AddPaths(paths);
     }
 
@@ -93,9 +99,43 @@ public sealed class ImportWindow : ChromeWindow
         right.Children.Add(estimate);
         Grid.SetColumn(right, 1);
 
-        var root = new Grid { ColumnDefinitions = new ColumnDefinitions("340,*"), Margin = new Avalonia.Thickness(12, 4, 12, 12) };
-        root.Children.Add(_list);
+        // Delete takes a file off the list.
+        _list.KeyDown += (_, e) =>
+        {
+            if (e.Key != Avalonia.Input.Key.Delete || _list.SelectedItem is not ImportRow row)
+                return;
+            e.Handled = true;
+            var index = _rows.IndexOf(row);
+            _rows.Remove(row);
+            _list.SelectedIndex = Math.Min(index, _rows.Count - 1);
+            UpdateSummary();
+        };
+        var tip = new TextBlock { Text = "Delete 键从列表移除", FontSize = 11, Opacity = 0.5, Margin = new Avalonia.Thickness(0, 4, 0, 0) };
+        var left = new DockPanel();
+        DockPanel.SetDock(tip, Avalonia.Controls.Dock.Bottom);
+        left.Children.Add(tip);
+        left.Children.Add(_list);
+
+        var ok = new Button { Content = "确定", IsDefault = true, Padding = new Avalonia.Thickness(18, 5), Classes = { "accent" } };
+        var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Avalonia.Thickness(16, 5) };
+        ok.Click += (_, _) => Confirm();
+        cancel.Click += (_, _) => Close();
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancel, ok } };
+        var bottom = new DockPanel { Margin = new Avalonia.Thickness(0, 10, 0, 0) };
+        DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Right);
+        bottom.Children.Add(buttons);
+        bottom.Children.Add(_summary);
+
+        var root = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("340,*"), RowDefinitions = new RowDefinitions("*,Auto"),
+            Margin = new Avalonia.Thickness(12, 4, 12, 12),
+        };
+        root.Children.Add(left);
         root.Children.Add(right);
+        Grid.SetRow(bottom, 1);
+        Grid.SetColumnSpan(bottom, 2);
+        root.Children.Add(bottom);
         Content = root;
 
         _panel.Placeholder = "把文件拖进来后在这里显示码率图";
@@ -137,9 +177,54 @@ public sealed class ImportWindow : ChromeWindow
             var row = new ImportRow(full);
             _rows.Add(row);
             firstNew ??= row;
+            if (!row.Missing)
+                _ = RecordAsync(row);
         }
         if (_list.SelectedItem == null && firstNew != null)
             _list.SelectedItem = firstNew;
+        UpdateSummary();
+    }
+
+    /// <summary>Reads the file (hash, metadata, frame sizes) without adding it anywhere; the window follows the progress.</summary>
+    private async Task RecordAsync(ImportRow row)
+    {
+        try
+        {
+            var sha = await App.Current.Files.EnsureRecordedAsync(row.Path);
+            if (_closed)
+                return;
+            if (sha == null)
+            {
+                row.Unreadable = true;
+                row.SetProgress(false, 0, false, "不是可读取的视频");
+                UpdateSummary();
+                return;
+            }
+            row.Sha256 ??= sha;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (!_closed)
+                row.SetProgress(false, 0, false, "读取失败：" + e.Message);
+        }
+    }
+
+    private IReadOnlyList<string> Addable() => _rows.Where(r => !r.Missing && !r.Unreadable).Select(r => r.Path).ToList();
+
+    private void UpdateSummary()
+    {
+        var count = Addable().Count;
+        _summary.Text = count == 0 ? "没有可加入的视频" : $"确定后将 {count} 个视频加入转码列表";
+    }
+
+    /// <summary>Adds the listed files (those still reading are added once read) and closes.</summary>
+    private void Confirm()
+    {
+        var paths = Addable();
+        var add = _add;
+        Close();
+        if (paths.Count > 0 && add != null)
+            _ = add(paths);
     }
 
     protected override void OnClosed(EventArgs e)
@@ -269,7 +354,7 @@ public sealed class ImportWindow : ChromeWindow
                 if (data != null)
                     _panel.Show(data);
                 else
-                    _panel.Placeholder = "没有帧数据（可在右键菜单「码率图…」中补算）";
+                    _panel.Placeholder = "没有帧数据";
             }
             else
             {
@@ -307,10 +392,6 @@ public sealed class ImportWindow : ChromeWindow
     {
         if (!row.Settled || row.EstimateBusy || row.EstimateDone)
             return;
-        // The job is created right after the metadata; give it some time to appear.
-        if (row.EstimateLastTry is { } last && DateTime.UtcNow - last < TimeSpan.FromSeconds(2))
-            return;
-        row.EstimateLastTry = DateTime.UtcNow;
         row.EstimateBusy = true;
         _ = EstimateAsync(row);
     }
@@ -321,30 +402,21 @@ public sealed class ImportWindow : ChromeWindow
         {
             var sha = row.Sha256!;
             var duration = row.Duration ?? 0;
-            var prepared = await Task.Run<(bool Wait, string Status, TranscodePlan? Plan, VideoRung? Rung, SizeEstimate? Cached)>(() =>
+            var prepared = await Task.Run<(string Status, TranscodePlan? Plan, VideoRung? Rung, SizeEstimate? Cached)>(() =>
             {
-                var job = App.Current.Transcode.Store.FindActive(sha);
-                if (job == null)
-                    return (true, "等待转码任务…", null, null, null);
-                var plan = PlanCrf.Read(job.Plan);
+                // The plan the file would get: its job's if it is listed already, else one from the default preset.
+                var service = App.Current.Transcode;
+                var json = service.Store.FindActive(sha)?.Plan ?? service.CreatePlan(sha, service.Settings.Value.FindPreset(null));
+                var plan = PlanCrf.Read(json);
                 if (plan == null || plan.Video.Count == 0)
-                    return (false, "这个任务没有视频档位", null, null, null);
+                    return ("没有视频档位", null, null, null);
                 var rung = plan.Video[PlanCrf.DefaultRung(plan.Video)];
                 if (duration <= 0)
-                    return (false, "时长未知，不估算", plan, rung, null);
-                return (false, "", plan, rung, SizeEstimator.Default.LoadCached(sha, plan, rung, duration));
+                    return ("时长未知，不估算", plan, rung, null);
+                return ("", plan, rung, SizeEstimator.Default.LoadCached(sha, plan, rung, duration));
             });
             if (_closed)
                 return;
-            if (prepared.Wait)
-            {
-                // Give up after 30 s without a job.
-                if (DateTime.UtcNow - row.SettledAt > TimeSpan.FromSeconds(30))
-                    Finish(row, "没有转码任务，不估算", null, null);
-                else
-                    row.SetEstimate("等待转码任务…", null, null, done: false);
-                return;
-            }
             if (prepared.Plan == null || prepared.Rung == null || duration <= 0)
             {
                 Finish(row, prepared.Status, prepared.Rung, null);
@@ -391,7 +463,8 @@ public sealed class ImportWindow : ChromeWindow
                     break;
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException
+                                       or Microsoft.Data.Sqlite.SqliteException)
         {
             if (!_closed)
                 Finish(row, "估算失败：" + e.Message, null, null);
@@ -502,6 +575,7 @@ public sealed class ImportRow : INotifyPropertyChanged
 
     // State driven by the window.
     internal bool Missing { get; }
+    internal bool Unreadable { get; set; }
     internal bool SeenGroup { get; set; }
     internal bool Resolving { get; set; }
     internal bool Settled { get; set; }
@@ -510,7 +584,6 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal TimeSpan Age => DateTime.UtcNow - CreatedAt;
     internal bool EstimateBusy { get; set; }
     internal bool EstimateDone { get; private set; }
-    internal DateTime? EstimateLastTry { get; set; }
     internal string EstimateStatus { get; private set; } = "";
     internal VideoRung? EstimateRung { get; private set; }
     internal SizeEstimate? Estimate { get; private set; }
