@@ -273,9 +273,10 @@ public sealed class LibraryPanel : UserControl
             if (n != null)
                 Edit(n);
         });
+        var delete = Item("删除…", n => _ = DeleteAsync(n));
         Control[] blankItems = [newLibrary, blankLine, publish];
         Control[] libraryItems = [addToLibrary, properties];
-        Control[] itemItems = [add, newSession, streaming, itemLine1, edit];
+        Control[] itemItems = [add, newSession, streaming, itemLine1, edit, delete];
         menu.Opening += (_, _) =>
         {
             var n = Selected;
