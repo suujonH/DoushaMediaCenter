@@ -33,4 +33,4 @@ MediaCenter 内置 MCP 服务，供 AI Agent 查询文件与媒体信息、推�
 
 ## 编辑器
 
-`DoushaMediaEditor`（同一仓库）是独立的视频编辑程序：打开视频文件 → 剪辑 / 修复 → 在原文件旁写出 `<名>.cut.mkv` / `<名>.fixed.mkv`（或另存为），再拖进 MediaCenter 导入；可同时打开多个文件。「音视轨」不编码，直接从原文件删除未勾选的章节、封面和音轨。设置在 `%LOCALAPPDATA%\DoushaMediaEditor\settings.json`，需要 PATH 上的 ffmpeg/ffprobe 和装好 Tools/delogo 依赖的 Python。
+`DoushaMediaEditor`（同一仓库）是独立的视频编辑程序：打开视频文件 → 剪辑 / 修复 → 在原文件旁写出 `<名>.cut.mkv` / `<名>.fixed.mkv`（或另存为），再拖进 MediaCenter 导入；可同时打开多个文件。「音视轨」不编码，直接从原文件删除未勾选的章节、封面和音轨；「合并」把分辨率和编码相同的多个视频不转码接成一个，每个原文件成为一个章节。设置在 `%LOCALAPPDATA%\DoushaMediaEditor\settings.json`，需要 PATH 上的 ffmpeg/ffprobe 和装好 Tools/delogo 依赖的 Python。
