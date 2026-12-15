@@ -38,6 +38,9 @@ public interface IDispatchStorage
     /// <summary>Null if jobs can be handed out; otherwise why not (e.g. a bucket is not set up).</summary>
     string? Unavailable { get; }
 
+    /// <summary>Why this one job cannot be handed out yet, or null.</summary>
+    string? BlockedReason(TranscodeJobRecord job) => null;
+
     string PresignSource(TranscodeJobRecord job, TimeSpan lifetime);
 
     /// <summary>The output location for the job and the id of the storage it lives in.</summary>

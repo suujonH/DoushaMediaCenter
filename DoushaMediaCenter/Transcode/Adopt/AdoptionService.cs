@@ -243,7 +243,7 @@ public sealed class AdoptionService
                     DeleteDirectory(r.PackagePath);
                 return;
             }
-            if (StreamingTarget(sha) is not { } storage)
+            if (TargetOf(sha) is not { } storage)
                 return;
             // The task moves Ready -> Uploading itself when it starts, so a canceled queued task leaves nothing to revert.
             var name = r.JobId != null ? Transcode.Store.Get(r.JobId)?.FileName ?? sha : sha;
@@ -263,12 +263,8 @@ public sealed class AdoptionService
             DeleteDirectory(r.PackagePath);
     }
 
-    /// <summary>Where the media's output goes: its own streaming storage, else the default one (as the dispatch server does).</summary>
-    internal StorageRecord? StreamingTarget(string sha256)
-    {
-        var preferred = _library.StreamingStorageFor(sha256) is { } id ? _storages.Get(id) : null;
-        return preferred is { CanStream: true } ? preferred : _storages.DefaultStreaming;
-    }
+    /// <summary>Where the media's output goes: its own streaming storage, else its library's (as the dispatch server does).</summary>
+    internal StorageRecord? TargetOf(string sha256) => StreamingTarget.Resolve(_storages, _library, sha256);
 
     internal void StartPackaging(AdoptionRecord record)
     {

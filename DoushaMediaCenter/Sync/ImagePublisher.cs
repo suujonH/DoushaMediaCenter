@@ -109,10 +109,10 @@ public sealed class ImagePublisher(ResourceDatabase database, StorageStore stora
     {
         if (needs.Count == 0)
             return;
-        if (storages.DefaultStreaming is not { } storage)
+        if (storages.ImageStorage is not { } storage)
         {
             if (Interlocked.Exchange(ref _warnedNoStorage, 1) == 0)
-                Log.Warning("Sync", "未设置默认流媒体存储，图片未上传");
+                Log.Warning("Sync", "没有可用的流媒体存储，图片未上传");
             return;
         }
 

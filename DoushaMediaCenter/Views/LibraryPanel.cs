@@ -1,3 +1,4 @@
+using DoushaMediaCenter.Storages;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Avalonia;
@@ -289,8 +290,8 @@ public sealed class LibraryPanel : UserControl
             var unsorted = IsUnsorted(n);
             if (n.Library != null)
             {
-                // Nothing is added into 未分类 directly, and it cannot be renamed or deleted.
-                addToLibrary.IsEnabled = properties.IsEnabled = !unsorted;
+                // Nothing is added into 未分类 directly.
+                addToLibrary.IsEnabled = !unsorted;
                 return;
             }
             add.IsEnabled = n.Item!.IsContainer && !unsorted;
@@ -317,16 +318,22 @@ public sealed class LibraryPanel : UserControl
         }
     }
 
-    /// <summary>属性 of a library: name and category; deleting it is offered there too.</summary>
+    /// <summary>属性 of a library: name, category and streaming location; deleting it is offered there too.</summary>
     private async Task PropertiesAsync(LibraryNode? node)
     {
-        if (node?.Library is not { } library || IsUnsorted(node) || TopLevel.GetTopLevel(this) is not Window owner)
+        if (node?.Library is not { } library || TopLevel.GetTopLevel(this) is not Window owner)
             return;
-        var dialog = new LibraryPropertiesDialog(library, Flatten(node.Children).Count());
+        var dialog = new LibraryPropertiesDialog(library, Flatten(node.Children).Count(), App.Current.Storages.List());
         switch (await dialog.ShowDialog<LibraryPropertiesDialog.Outcome>(owner))
         {
             case LibraryPropertiesDialog.Outcome.Saved:
-                Run(() => _service.Store.UpdateLibrary(library.Id, dialog.NameText, dialog.Category));
+                Run(() =>
+                {
+                    if (!IsUnsorted(node) && (dialog.NameText != library.Name || dialog.Category != library.Category))
+                        _service.Store.UpdateLibrary(library.Id, dialog.NameText, dialog.Category);
+                    if (dialog.StreamingStorageId != library.StreamingStorageId)
+                        SetStreaming(() => _service.Store.SetLibraryStreamingStorage(library.Id, dialog.StreamingStorageId));
+                });
                 break;
             case LibraryPropertiesDialog.Outcome.Delete:
                 await DeleteAsync(node);
@@ -340,12 +347,21 @@ public sealed class LibraryPanel : UserControl
         MenuItem Choice(string header, string? storageId)
         {
             var choice = new MenuItem { Header = header, ToggleType = MenuItemToggleType.CheckBox, IsChecked = item.StreamingStorageId == storageId };
-            choice.Click += (_, _) => Run(() => _service.Store.SetStreamingStorage(item.Id, storageId));
+            choice.Click += (_, _) => Run(() => SetStreaming(() => _service.Store.SetStreamingStorage(item.Id, storageId)));
             return choice;
         }
-        parent.Items.Add(Choice("默认", null));
-        foreach (var storage in App.Current.Storages.List().Where(s => s.CanStream))
+        var storages = App.Current.Storages.List();
+        var inherited = StreamingTarget.ForLibrary(storages, _service.Store.GetLibrary(item.LibraryId)?.StreamingStorageId);
+        parent.Items.Add(Choice($"跟随媒体库（{inherited?.Name ?? "未设置"}）", null));
+        foreach (var storage in storages.Where(s => s.CanStream))
             parent.Items.Add(Choice(storage.Name, storage.Id));
+    }
+
+    /// <summary>Saves a streaming location, then starts uploads that were waiting for one.</summary>
+    private static void SetStreaming(Action save)
+    {
+        save();
+        _ = Task.Run(App.Current.Transcode.StartPendingWork);
     }
 
     private static bool IsUnsorted(LibraryNode node) =>

@@ -157,12 +157,26 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
 
     public void Delete(string id) => Execute("DELETE FROM TranscodeJob WHERE Id = $id", ("$id", id));
 
-    /// <summary>Hands the oldest queued job to <paramref name="workerId"/>; null if none is queued.</summary>
-    public TranscodeJobRecord? TryClaim(string workerId)
+    /// <summary>
+    /// Hands the oldest queued job to <paramref name="workerId"/>; null if none is queued. Jobs for which
+    /// <paramref name="blocked"/> gives a reason stay queued, with the reason as their error, and do not hold up later ones.
+    /// </summary>
+    public TranscodeJobRecord? TryClaim(string workerId, Func<TranscodeJobRecord, string?>? blocked = null)
     {
         lock (_claimGate)
         {
-            var job = QueryJobs("WHERE j.State = 'Queued' ORDER BY j.CreatedAt LIMIT 1").FirstOrDefault();
+            TranscodeJobRecord? job = null;
+            foreach (var queued in QueryJobs("WHERE j.State = 'Queued' ORDER BY j.CreatedAt" + (blocked == null ? " LIMIT 1" : "")))
+            {
+                if (blocked?.Invoke(queued) is { } reason)
+                {
+                    if (queued.Error != reason)
+                        Execute("UPDATE TranscodeJob SET Error = $error WHERE Id = $id AND State = 'Queued'", ("$error", reason), ("$id", queued.Id));
+                    continue;
+                }
+                job = queued;
+                break;
+            }
             if (job == null)
                 return null;
             var now = Now();

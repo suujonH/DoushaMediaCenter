@@ -78,7 +78,7 @@ public sealed class StorageMigrationTests : IDisposable
         Assert.Equal(("minio.lan:9000", true, "eu-west-1", "MAK"), (media.Endpoint, media.UseHttp, media.Region, media.AccessKeyId));
         Assert.Equal(Secret, media.SecretAccessKey);
         Assert.Equal((AccessMode.Backend, Delivery.Hmac, true, false), (media.AccessMode, media.Delivery, media.IsDefaultStreaming, media.IsArchive));
-        Assert.Equal(media.Id, _storages.DefaultStreaming!.Id);
+        Assert.Equal(media.Id, _storages.ImageStorage!.Id);
 
         var distribution = list.Single(s => s.Bucket == "dist");
         Assert.Equal(("dist.example.com", false, AccessMode.None, false), (distribution.Endpoint, distribution.UseHttp, distribution.AccessMode, distribution.IsDefaultStreaming));
@@ -202,7 +202,7 @@ public sealed class StorageMigrationTests : IDisposable
         Legacy.Distribution = new S3Location { Bucket = "one", AccessKeyId = "AK", SecretAccessKey = Secret, Endpoint = "s3.example" };
         ArchivedJob("running", archiveDone: true, bucketDone: true);
         Migrate();
-        var media = _storages.DefaultStreaming!;
+        var media = _storages.ImageStorage!;
         Assert.Equal(2, _storages.List().Count);
         Assert.Equal(media.Id, Text("SELECT SourceStorageId FROM TranscodeJob WHERE Id = 'running'"));
     }
@@ -215,7 +215,7 @@ public sealed class StorageMigrationTests : IDisposable
         _db.Execute("INSERT INTO TranscodeOutput (Id, Sha256, JobId, Prefix, Manifest, CompletedAt) VALUES ('o1', $s, 'j', 'media/x/', '{}', 1)", ("$s", sha));
         _db.Execute("INSERT INTO TranscodeOutput (Id, Sha256, JobId, StorageId, Prefix, Manifest, CompletedAt) VALUES ('o2', $s, 'j2', 'other', 'media/y/', '{}', 2)", ("$s", sha));
         Migrate();
-        Assert.Equal(_storages.DefaultStreaming!.Id, Text("SELECT StorageId FROM TranscodeOutput WHERE Id = 'o1'"));
+        Assert.Equal(_storages.ImageStorage!.Id, Text("SELECT StorageId FROM TranscodeOutput WHERE Id = 'o1'"));
         Assert.Equal("other", Text("SELECT StorageId FROM TranscodeOutput WHERE Id = 'o2'"));
     }
 

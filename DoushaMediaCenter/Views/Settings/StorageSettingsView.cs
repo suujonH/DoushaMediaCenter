@@ -4,7 +4,6 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using DoushaMediaCenter.Data;
-using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Storages;
 
 namespace DoushaMediaCenter.Views.Settings;
@@ -15,15 +14,11 @@ public sealed class StorageSettingsView : UserControl
     private readonly StorageStore _storages = App.Current.Storages;
     private readonly StackPanel _rows = new() { Spacing = 4 };
     private readonly TextBlock _warning = new() { Foreground = new SolidColorBrush(Color.Parse("#E5484D")), Text = "未设置归档存储，无法添加媒体" };
-    private readonly ComboBox _streaming = new() { MinWidth = 220 };
-    private readonly TextBlock _streamingTip = new() { FontSize = 12, Opacity = 0.6, Text = "先在 外部访问 中开启", VerticalAlignment = VerticalAlignment.Center };
-    private bool _refreshing;
 
     public StorageSettingsView()
     {
         var add = new Button { Content = "添加", Padding = new Thickness(16, 5), Classes = { "accent" }, HorizontalAlignment = HorizontalAlignment.Left };
         add.Click += async (_, _) => await AddAsync();
-        _streaming.SelectionChanged += (_, _) => OnStreamingChanged();
 
         var pipeline = App.Current.Pipeline;
         var form = new SettingsForm(() =>
@@ -34,7 +29,6 @@ public sealed class StorageSettingsView : UserControl
         form.Panel.Children.Add(add);
         form.Panel.Children.Add(_warning);
         form.Panel.Children.Add(_rows);
-        form.Row("默认流媒体", SettingsForm.Horizontal(_streaming, _streamingTip));
         Content = form.Panel;
 
         Refresh();
@@ -69,32 +63,6 @@ public sealed class StorageSettingsView : UserControl
         _rows.Children.Clear();
         foreach (var storage in list)
             _rows.Children.Add(BuildRow(storage));
-
-        _refreshing = true;
-        var streamable = list.Where(s => s.CanStream).ToList();
-        var items = new List<StreamingChoice> { new(null, "无") };
-        items.AddRange(streamable.Select(s => new StreamingChoice(s.Id, s.Name)));
-        _streaming.ItemsSource = items;
-        var current = list.FirstOrDefault(s => s.IsDefaultStreaming && s.CanStream);
-        _streaming.SelectedItem = items.FirstOrDefault(i => i.Id == current?.Id) ?? items[0];
-        _streaming.IsEnabled = streamable.Count > 0;
-        _streamingTip.IsVisible = streamable.Count == 0;
-        _refreshing = false;
-    }
-
-    private void OnStreamingChanged()
-    {
-        if (_refreshing || _streaming.SelectedItem is not StreamingChoice choice)
-            return;
-        try
-        {
-            _storages.SetDefaultStreaming(choice.Id);
-        }
-        catch (InvalidOperationException e)
-        {
-            Log.Warning("Storage", e.Message);
-        }
-        App.Current.SettingsChanged();
     }
 
     private Control BuildRow(StorageRecord storage)
@@ -114,8 +82,6 @@ public sealed class StorageSettingsView : UserControl
         var tags = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         if (storage.IsArchive)
             tags.Children.Add(Tag("归档"));
-        if (storage.IsDefaultStreaming && storage.CanStream)
-            tags.Children.Add(Tag("默认流媒体"));
         Place(tags, 3);
 
         if (!storage.IsArchive)
@@ -191,10 +157,5 @@ public sealed class StorageSettingsView : UserControl
         _storages.Delete(storage.Id);
         new FileStore(App.Current.Database).ClearArchiveOf(storage.Id);
         App.Current.SettingsChanged();
-    }
-
-    private sealed record StreamingChoice(string? Id, string Name)
-    {
-        public override string ToString() => Name;
     }
 }

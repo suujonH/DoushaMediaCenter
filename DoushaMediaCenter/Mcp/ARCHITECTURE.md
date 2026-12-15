@@ -28,9 +28,9 @@
 | 添加 | MediaCenter | 未设置归档存储 → 提示「未设置归档存储，无法添加媒体。」并可前往设置，不添加。否则登记文件（`File` 行自动得到 `Uid`），建 Pending 任务，立即开始归档。 |
 | 归档 | MediaCenter | 写入归档存储，键 = `File.ArchivePath`；新文件为 `未分类/<Uid>.<ext>`（对象存储前面加归档前缀）。成功后写 `File.ArchiveStorageId / ArchivePath`。失败 → 阶段 Failed，用户点重试。用户拖入的原片永不自动删除；工作目录里程序自己的副本在归档与分发都完成后删除。 |
 | 确认编码 | 用户 | 转码设置与编辑（去广告、去水印等）已定稿，Confirm = Done。 |
-| 分发（Bucket 阶段） | MediaCenter | 归档存储是 R2/S3 → 归档完成即 Done（Worker 直接读归档对象）。归档存储是本地目录 → 上传 `source/<sha256>` 到默认流媒体存储，记 `TranscodeJob.SourceStorageId`。设置「自动上传分发桶」开启时加入即上传，否则确认时上传，也可手动上传。 |
-| 排队 | MediaCenter | Confirm + Bucket 完成 → Queued。没有默认流媒体存储时不发任务（「未设置默认流媒体存储」）。 |
-| 领取 | 转码 Worker | 源 URL = 预签名（归档对象或 `source/<sha256>`）；输出存储 = 该媒体单独指定的流媒体存储，否则默认流媒体存储（由 MediaCenter 决定）；输出前缀 `media/<jobId>-<attempt>/`（每次领取不同）。记 `TranscodeJob.OutputStorageId`。 |
+| 分发（Bucket 阶段） | MediaCenter | 归档存储是 R2/S3 → 归档完成即 Done（Worker 直接读归档对象）。归档存储是本地目录 → 上传 `source/<sha256>` 到该文件的流媒体存储（§5），记 `TranscodeJob.SourceStorageId`。设置「自动上传分发桶」开启时加入即上传，否则确认时上传，也可手动上传。 |
+| 排队 | MediaCenter | Confirm + Bucket 完成 → Queued。没有任何可用的流媒体存储时不发任务；文件所在媒体库未设置流媒体位置时，该任务留在队列并写明原因，不影响后面的任务。 |
+| 领取 | 转码 Worker | 源 URL = 预签名（归档对象或 `source/<sha256>`）；输出存储 = 该媒体单独指定的流媒体存储，否则所在媒体库的（由 MediaCenter 决定）；输出前缀 `media/<jobId>-<attempt>/`（每次领取不同）。记 `TranscodeJob.OutputStorageId`。 |
 | 完成 | MediaCenter | 一个事务：任务 Completed；新增 `TranscodeOutput`（Id = `<jobId>-<attempt>`）；`File.OutputId` 指向新产物，旧产物 Retired 并排入清理（1 小时后删前缀）；释放等待该 sha 的旧归档回收站；文件不在任何条目 → 在「未分类」库建 Video 条目（真实 uuid，替换后不变）。删除 `source/<sha256>`。触发发布。 |
 | 本机转码设置 | 用户 / MediaCenter | 导入窗口可批量 GPU 测试（2 段共 10 秒）与整片转码（保留编码结果）；「设置」后本地封装成与 Worker 相同的产物布局，任务按初始 CRF 待确认并显示「入库后开始」；导入「确定」时删除该文件其他保留的整片编码；文件进入「未分类」以外的库后自动确认（归档、分发、排队），并把本地包上传到 media/adopt-<guid>/、写 TranscodeOutput 先行播放；Worker 完成后按「完成」规则替换并清理。 |
 | 失败 / 失联 / 暂停 / 取消 | MediaCenter | 状态同 §4 约定；本次领取的输出前缀排入清理（10 分钟后删除，等 Worker 收到 409 停手）。 |
@@ -38,7 +38,7 @@
 | 替换（删除属性） | MediaCenter | 任何状态都可以：停掉本地归档/上传，运行中的任务收回（409）并清理部分产物；旧归档移到 `.replaced/` 回收站，新内容写到同一命名位置；`FileRekey` 迁到新 sha（`Uid`、`OutputId`、条目都跟着走）；旧产物继续提供播放；没有未完成任务时自动加一个 Pending 任务（仍需用户确认编码）。新产物完成 → 旧产物与回收站清理。 |
 | 缩略图（用户手动开始） | MediaCenter | 通过 HTTP Range 拉取 HLS 产物截取原图，原图存本地 `resource.db`，按设置缩小后存进 catalog.db。 |
 | VMAF（按需） | MediaCenter | 下载产物自行计算，永久保存在本地 `resource.db`。 |
-| 发布 | MediaCenter | 媒体库、刮削信息、产物信息变更后，由 `SyncService` 按同步协议（§10）把同步表推送给 Backend（图片先上传到默认流媒体存储，§5）。旧 C# Backend 的「生成 catalog.db 并上传」（§6）为遗留。 |
+| 发布 | MediaCenter | 媒体库、刮削信息、产物信息变更后，由 `SyncService` 按同步协议（§10）把同步表推送给 Backend（图片先上传到图片存储，§5）。旧 C# Backend 的「生成 catalog.db 并上传」（§6）为遗留。 |
 | 断连 | — | 归档存储不可达：归档/上传阶段失败，用户重试；转码 Worker 失联：沿用 §4 的失联规则；远端不可达：变更留在 `ChangeLog`，重连后续推；MediaCenter 不可达时，转码 Worker 把完成/失败结果交给 Backend（§11），MediaCenter 下次同步时拉取并落地；另一台 MediaCenter 持有租约：只显示状态，不推送。 |
 | 启动 | MediaCenter | 继续未完成的任务；`PurgeService` 处理到期清理；`ArchiveOrganizer` 把命名不符的归档改名。 |
 
@@ -64,7 +64,7 @@
 **关键列**：
 - `File`：`Uid`（随机、唯一，替换后不变，用于未分类归档命名与稳定标识）、`ArchiveStorageId / ArchivePath`（归档位置，只信 DB）、`OutputId`（当前播放用的产物，指向 `TranscodeOutput.Id`）。
 - `TranscodeOutput`：`Id = <jobId>-<attempt>`、`Sha256`、`StorageId`（产物所在的存储）、`Prefix`（`media/<jobId>-<attempt>/`；旧数据为 `media/<sha256>/`）、`Manifest`、`Retired`。同一内容可有多份产物，`File.OutputId` 指向当前的一份，新产物完成前继续用旧产物。
-- `Item.StreamingStorageId`：该媒体单独指定的流媒体存储（空 = 默认流媒体存储）；`Item.Number`：季号等序号，用于归档命名。
+- `Item.StreamingStorageId`：该媒体单独指定的流媒体存储（空 = 跟随媒体库）；`Library.StreamingStorageId`（v17，仅本地，不同步）：媒体库的流媒体位置；`Item.Number`：季号等序号，用于归档命名。
 - `TranscodeJob.SourceStorageId / OutputStorageId`：本次任务的源暂存存储与输出存储。
 
 库内任何资源只通过 MediaCenter 修改；MediaCenter 本地为准，断连后重新连上时先拉取远端在断连期间的变更（目前只有转码 Worker 的远端报告 `JobReport`，§11），再推送本地变更。
@@ -84,7 +84,7 @@ Backend 的用户、登录令牌、播放进度、收藏在远端库的自有表
 - 心跳中缺少某个已领取超过 2 分钟的任务 = Worker 重启，任务标为失败（Worker 失联）。`fail` 同样不自动重试。
 - 用户暂停转码/资源处理时，任务收回，Worker 之后的 progress/complete 得到 409，应停止该任务；继续时重新排队。
 - `Job.output.endpoint` 是完整 URL（`https://host` 或 `http://host`，由存储的「使用 HTTP」决定）；`Job.output.forcePathStyle`（bool）；`sessionToken` 有则下发。
-- **输出存储与前缀由 MediaCenter 决定**：该媒体单独指定了流媒体存储则用它，否则用默认流媒体存储；前缀为 `media/<jobId>-<attempt>/`（每次领取不同，重新转码不会覆盖正在播放的产物）。Worker 只管往 `output` 里写。
+- **输出存储与前缀由 MediaCenter 决定**：该媒体单独指定了流媒体存储则用它，否则用所在媒体库的；前缀为 `media/<jobId>-<attempt>/`（每次领取不同，重新转码不会覆盖正在播放的产物）。Worker 只管往 `output` 里写。
 - 源 URL 是预签名 GET：归档存储是对象存储时直接指向归档对象，否则指向暂存的 `source/<sha256>`。
 - Worker 的 complete/fail 结果先持久化到磁盘（「待完成」，`complete.json` / `fail.json`），MediaCenter 不可达时重试并改投 `reportUrl`（§11，只投一次），投递成功后才删除；重启后立即续投。网络类失败（存储不可达、超时等）不算任务失败，保留工作目录：MediaCenter 可达时照常上报失败（用户重试时复用目录）；MediaCenter 不可达时任务仍算运行中（占槽位、留在心跳列表），Worker 按退避（30 秒、1、2、4、5 分钟封顶）从工作目录在本机续做，直到完成、真正失败或 MediaCenter 回 409/404/410；不改投后端。
 - 任务状态在 MediaCenter 内另有 Pending（未确认或已暂停）；各阶段与目标流程见 §2 第 4、5 步。
@@ -140,15 +140,15 @@ Worker 补充：409/404/410 = 丢弃任务，401 = 重新注册；心跳列出�
 存储是 `app.db` 的 `Storage` 表（可多个），取代原来的「NAS 归档目录 / S3 分发桶 / S3 媒体桶」三个固定位置。
 
 - **类型（Kind）**：`R2`、`Local`（本地目录或 NAS，可为 UNC）、`S3`（Amazon S3 或兼容存储）。Endpoint 只存主机名，协议由 `UseHttp` 决定（下发给 Worker 时拼成完整 URL）。密钥为 DPAPI 字符串，凭据只存在 MediaCenter 设置里，通过任务下发给 Worker。
-- **角色**：0 或 1 个**归档**存储（任何类型，`IsArchive`）；0 或 1 个**默认流媒体**存储（`IsDefaultStreaming`，只能是开启了外部访问的 R2/S3）。本地目录只能做归档（Worker 无法上传到本机目录）。添加存储时若还没有归档存储，自动设为归档。媒体可单独指定流媒体存储（`Item.StreamingStorageId`），否则用默认。
-- **外部访问**（每个存储单独设置）：`AccessMode` = `None`（不提供）/ `Backend`（由 Backend 提供）/ `Worker`（由 Cloudflare Worker 提供）；`Delivery` = `Hmac`（签发 HMAC，仅 R2/S3）/ `Proxy`（代理转发）；`HmacTtlSeconds`、`CacheControl`。`None` 时不能作默认流媒体存储。
+- **角色**：0 或 1 个**归档**存储（任何类型，`IsArchive`）；0 或 1 个**图片存储**（`IsDefaultStreaming`，开启了外部访问的 R2/S3，自动指定且不轻易变动，不是用户设置；后端把 `StorageId` 为空的产物也当作在这里）。本地目录只能做归档（Worker 无法上传到本机目录）。添加存储时若还没有归档存储，自动设为归档。流媒体位置：媒体单独指定的（`Item.StreamingStorageId`）优先，否则用媒体库的（`Library.StreamingStorageId`，未分类也有）；媒体库未设置且只有一个可用存储时自动用它，有多个则任务等待。
+- **外部访问**（每个存储单独设置）：`AccessMode` = `None`（不提供）/ `Backend`（由 Backend 提供）/ `Worker`（由 Cloudflare Worker 提供）；`Delivery` = `Hmac`（签发 HMAC，仅 R2/S3）/ `Proxy`（代理转发）；`HmacTtlSeconds`、`CacheControl`。`None` 时不能作流媒体位置。
 - **键布局**：
 
 | 内容 | 键 |
 | --- | --- |
 | 归档 | `File.ArchivePath`（对象存储在前面加归档前缀，默认 `archive/`，由存储的 Path 设定） |
-| 源暂存（仅归档在本地目录时） | `source/<sha256>`，在默认流媒体存储中，任务结束即删除 |
-| 图片（MediaCenter 缩小后上传，只在默认流媒体存储） | `images/<sha256>/1280`、`images/<sha256>/2560`（`<sha256>` 为图片字节的 SHA-256；Image 条目本身用 2560） |
+| 源暂存（仅归档在本地目录时） | `source/<sha256>`，在该文件的流媒体存储中，任务结束即删除 |
+| 图片（MediaCenter 缩小后上传，只在图片存储） | `images/<sha256>/1280`、`images/<sha256>/2560`（`<sha256>` 为图片字节的 SHA-256；Image 条目本身用 2560） |
 | 转码产物 | `media/<jobId>-<attempt>/`（旧数据为 `media/<sha256>/`，以 `TranscodeOutput.Prefix` 为准） |
 | 回收站 | `.replaced/<旧sha256>.<ext>`（对象存储同样在归档前缀之下） |
 
@@ -296,7 +296,7 @@ CREATE TABLE Trickplay (                           -- 进度条缩略图（拼�
 ### MediaCenter 发布规则（图片尺寸、默认海报、Item.Extra 等规则同样适用于同步到新后端的数据）
 - 只发布可播放内容：Video/Audio 需源文件已完成转码，Image 需原图在缓存中；没有可发布子项的 Collection/Session 不写入。
 - 未进任何库的已转码视频放进「未分类」库；全部入库后该库消失。
-- 图片按最长边缩放：海报等条目图片 1280，Image 条目本身的图片 2560；已是 JPEG/PNG/WebP 且够小则原样。输出 JPEG（透明时 WebP），图片 id = 输出字节的 SHA-256。旧 catalog.db 把字节存进 `Image` 表；新方式上传到默认流媒体存储 `images/<sha256>/1280|2560`（§5），后端不在服务端缩放。
+- 图片按最长边缩放：海报等条目图片 1280，Image 条目本身的图片 2560；已是 JPEG/PNG/WebP 且够小则原样。输出 JPEG（透明时 WebP），图片 id = 输出字节的 SHA-256。旧 catalog.db 把字节存进 `Image` 表；新方式上传到图片存储 `images/<sha256>/1280|2560`（§5），后端不在服务端缩放。
 - 没有 Primary 图片的视频条目，入库时自动设默认海报：视频内嵌封面，没有则截取第一帧（去隔行、方形像素）。之后可在条目编辑里改选：引用视频内的图片（封面或其他内嵌图片，直接引用同一文件），或上传图片（视频外的图片或视频截图都按上传处理，不与视频建立关联）。MediaCenter 转码列表的预览图同样是「封面，否则第一帧」，缓存在 cache/frames。
 - 剧集/季的 SortOrder 默认等于集号/季号，用户可重排。
 - ProviderIds：TMDb 电影与剧集都用 `"Tmdb"`；MetaTube 为 `"MetaTube": "provider:id"`。
@@ -355,9 +355,9 @@ CREATE TABLE Trickplay (                           -- 进度条缩略图（拼�
 - `POST /snapshot {token, part, last, upToSeq, tables:{表:[行]}}`：每个分片只带 1 个表、≤ 500 行，分片号跨表连续递增，不连续 → 400；空库只发一个 `{part:0, last:true, tables:{}}`。各分片写入 `Snap_<表>`；`last = true` 的分片在一个 batch 内清空正式表、从暂存表复制、清空暂存表、写 `AppliedSeq = upToSeq` 与 `SchemaVersion`，读者不会看到半空的库。→ 200 `{appliedSeq}`。
 - `GET /remote-changes?after=<seq>&token=<t>` → `{changes:[{seq, table, key, op, row}], lastSeq}`，每次最多 500 条，`lastSeq` 为最后一条的 seq（没有则等于 after）；`POST /ack {token, seq}` → 删除 `Seq ≤ seq` 的远端变更，200 `{}`。本地应用规则：同一键在本地有未推送变更 → 本地为准，跳过。
 - `PUT /config {token, storages:[…], workers:[…]}` → 200 `{}`。`storages` 只含 `AccessMode ≠ None` 的 R2/S3 存储：`{id, kind, bucket?, endpoint?, region?, useHttp, forcePathStyle, accessMode: "Backend"|"Worker", delivery: "Hmac"|"Proxy", hmacTtlSeconds, cacheControl?, isDefaultStreaming}`（R2 已填实际值 `<accountId>.r2.cloudflarestorage.com` / `auto`；`endpoint` 为 null 表示 AWS，主机 `s3.<region>.amazonaws.com`）。`workers` 为 `[{id, name, tokenHash}]`，`tokenHash` = 调度令牌 UTF-8 的 SHA-256 小写十六进制，供 §11 鉴权。密钥不在其中（§5）。
-- 图片：推送 `ItemImage` / `ImageInfo` 前，`ImagePublisher` 把引用到的图片缩小后上传到默认流媒体存储 `images/<sha256>/1280|2560`，用 `ImageUpload` 记录已上传的（§5）。
+- 图片：推送 `ItemImage` / `ImageInfo` 前，`ImagePublisher` 把引用到的图片缩小后上传到图片存储 `images/<sha256>/1280|2560`，用 `ImageUpload` 记录已上传的（§5）。
 - 客户端流程（`SyncService`）：取租约 → `appliedSeq < PushedSeq` 或 `schemaVersion` 不符 → 发送快照；`appliedSeq > PushedSeq` → 以远端为准对齐 → `PUT /config` → 拉取远端变更、应用、`ack` → 循环推送（412 回到对齐步骤）。变更来自 `ChangeLog`（本地序号 `Seq`），`SyncState` 记 `PushedSeq / PulledSeq / LastError`；每批成功后清理已推送的 `ChangeLog`。网络错误显示「离线」并保留变更，下次重试；租约被占用时只显示状态、不推送；后端 `syncSchemaVersion` 与本机不一致时提示更新后端。
-- 同步表结构版本 `SyncSchema.Version`（当前 14）只在同步表结构变化时提升，与 `resource.db` 的 user_version（当前 16）脱钩；后端 `SYNC_SCHEMA_VERSION`、Worker 包的 `manifest.json`（`syncSchemaVersion`）都要与之一致。
+- 同步表结构版本 `SyncSchema.Version`（当前 14）只在同步表结构变化时提升，与 `resource.db` 的 user_version（当前 17）脱钩；后端 `SYNC_SCHEMA_VERSION`、Worker 包的 `manifest.json`（`syncSchemaVersion`）都要与之一致。
 
 ## 11. 远端报告（转码 Worker → Backend，MediaCenter 离线期间）
 

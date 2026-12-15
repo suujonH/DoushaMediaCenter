@@ -97,6 +97,20 @@ public static class LegacyMigration
     }
 
     /// <summary>
+    /// resource.db v17 moved the one default streaming storage into each library: libraries from before keep streaming where
+    /// they did. Runs once, right after the upgrade.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static void MigrateLibraryStreaming(StorageStore storages, ResourceDatabase resource)
+    {
+        if (resource.UpgradedFrom is null or >= 17 || storages.ImageStorage is not { } previous)
+            return;
+        var library = new LibraryStore(resource);
+        foreach (var l in library.ListLibraries().Where(l => l.StreamingStorageId == null))
+            library.SetLibraryStreamingStorage(l.Id, previous.Id);
+    }
+
+    /// <summary>
     /// Turns the old pipeline settings (ArchiveRoot, Distribution, Media) into Storage rows and fills the File / job /
     /// output storage columns. Database rows only: archive files and buckets are never touched. Idempotent: storages are
     /// found before they are created, and the legacy settings are cleared last, so a run that stopped half way continues
@@ -122,8 +136,8 @@ public static class LegacyMigration
                 AccessMode = AccessMode.Backend,
                 Delivery = Delivery.Hmac,
             });
-            if (mediaStorage != null && storages.DefaultStreaming == null)
-                storages.SetDefaultStreaming(mediaStorage.Id);
+            if (mediaStorage != null && storages.ImageStorage == null)
+                storages.SetImageStorage(mediaStorage.Id);
             // Added storages become the archive only when none exists: without ArchiveRoot the media bucket must not.
             if (root == null && mediaStorage != null && storages.Get(mediaStorage.Id) is { IsArchive: true } current)
                 storages.Update(current with { IsArchive = false });

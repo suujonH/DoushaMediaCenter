@@ -16,6 +16,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     StorageStore storages)
 {
     private readonly MediaInfoStore _media = new(database);
+    private readonly LibraryStore _libraries = new(database);
 
     // Paths of dropped files are saved in File.LocalPath from now on.
     private readonly bool _pathsSaved = SavePaths(database);
@@ -705,7 +706,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
 
     /// <summary>
     /// Distribution stage. An object-storage archive is read by the workers directly, so the stage is Done once the archive
-    /// is (Advance calls this again then). A local archive is uploaded to the default streaming storage as source/&lt;sha&gt;.
+    /// is (Advance calls this again then). A local archive is uploaded to the file's streaming storage as source/&lt;sha&gt;.
     /// </summary>
     private void StartBucket(string id, bool report)
     {
@@ -721,10 +722,12 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             }
             return;
         }
-        if (storages.DefaultStreaming is not { } streaming)
+        if (Store.Get(id) is not { } staged)
+            return;
+        if (StreamingTarget.Resolve(storages, _libraries, staged.Sha256) is not { } streaming)
         {
             if (report)
-                Store.SetStage(id, new StageRecord(JobStage.Bucket, StageState.Failed, Error: "未设置默认流媒体存储（设置 › 存储）"));
+                Store.SetStage(id, new StageRecord(JobStage.Bucket, StageState.Failed, Error: StreamingTarget.Missing));
             return;
         }
         RunStage(id, JobStage.Bucket, (job, finished) =>

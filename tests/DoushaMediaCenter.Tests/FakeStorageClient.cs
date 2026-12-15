@@ -201,7 +201,7 @@ public sealed class TestStorages
             AccessMode = AccessMode.Backend, Delivery = Delivery.Hmac,
         });
         if (makeDefault)
-            Store.SetDefaultStreaming(record.Id);
+            Store.SetImageStorage(record.Id);
         return Store.Get(record.Id)!;
     }
 

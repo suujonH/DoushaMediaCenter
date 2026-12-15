@@ -1,3 +1,4 @@
+using DoushaMediaCenter.Storages;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -66,8 +67,9 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
 
     private readonly TextBox _name;
     private readonly ComboBox _category;
+    private readonly ComboBox _streaming;
 
-    public LibraryPropertiesDialog(LibraryRecord library, int itemCount)
+    public LibraryPropertiesDialog(LibraryRecord library, int itemCount, IReadOnlyList<StorageRecord> storages)
     {
         Title = "属性";
         SizeToContent = SizeToContent.WidthAndHeight;
@@ -81,9 +83,14 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
         {
             ItemsSource = CategoryChoice.All, SelectedItem = CategoryChoice.All.First(x => x.Value == library.Category), Width = 260,
         };
+        var choices = StreamingChoice.For(library.StreamingStorageId, storages);
+        _streaming = new ComboBox { ItemsSource = choices, SelectedItem = choices.First(c => c.IsCurrent), Width = 260 };
+        // 未分类 only has a streaming location; it cannot be renamed or deleted.
+        var unsorted = library.Id == LibraryStore.UnsortedId;
+        _name.IsEnabled = _category.IsEnabled = !unsorted;
         var ok = new Button { Content = "确定", IsDefault = true, Padding = new Thickness(16, 5), Classes = { "accent" } };
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(16, 5) };
-        var delete = new Button { Content = "删除媒体库…", Padding = new Thickness(12, 5) };
+        var delete = new Button { Content = "删除媒体库…", Padding = new Thickness(12, 5), IsVisible = !unsorted };
         ok.Click += (_, _) =>
         {
             if (!string.IsNullOrWhiteSpace(_name.Text))
@@ -105,6 +112,7 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
             {
                 new SettingItem { Header = "名称", Content = _name },
                 new SettingItem { Header = "类别", Content = _category },
+                new SettingItem { Header = "流媒体位置", Content = _streaming },
                 new SettingItem { Header = "项目", Content = new TextBlock { Text = itemCount.ToString(), VerticalAlignment = VerticalAlignment.Center } },
                 buttons,
             },
@@ -119,6 +127,28 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
     public string NameText => _name.Text?.Trim() ?? "";
 
     public LibraryCategory Category => (_category.SelectedItem as CategoryChoice)?.Value ?? LibraryCategory.Video;
+
+    public string? StreamingStorageId => (_streaming.SelectedItem as StreamingChoice)?.Id;
+}
+
+/// <summary>A streaming location offered for a library: "not set" (which uses the only usable storage) or one storage.</summary>
+public sealed record StreamingChoice(string? Id, string Name, bool IsCurrent)
+{
+    public static IReadOnlyList<StreamingChoice> For(string? current, IReadOnlyList<StorageRecord> storages)
+    {
+        // A deleted storage counts as not set.
+        var set = storages.FirstOrDefault(s => s.Id == current);
+        var list = new List<StreamingChoice>
+        {
+            new(null, StreamingTarget.Automatic(storages) is { } only ? $"自动（{only.Name}）" : "未设置", set == null),
+        };
+        list.AddRange(storages.Where(s => s.CanStream).Select(s => new StreamingChoice(s.Id, s.Name, s.Id == set?.Id)));
+        if (set is { CanStream: false })
+            list.Add(new(set.Id, set.Name + "（未开启外部访问）", true));
+        return list;
+    }
+
+    public override string ToString() => Name;
 }
 
 public sealed record CategoryChoice(LibraryCategory Value, string Name)

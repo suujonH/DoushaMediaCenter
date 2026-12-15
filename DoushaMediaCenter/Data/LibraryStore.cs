@@ -31,7 +31,7 @@ public enum ImageType
     Banner,
 }
 
-public sealed record LibraryRecord(string Id, string Name, LibraryCategory Category, int SortOrder);
+public sealed record LibraryRecord(string Id, string Name, LibraryCategory Category, int SortOrder, string? StreamingStorageId = null);
 
 /// <param name="Type">Actor, Director, Writer, Producer, …</param>
 public sealed record PersonInfo(string Name, string? Role, string Type);
@@ -88,7 +88,7 @@ public sealed class LibraryStore(ResourceDatabase database)
     public IReadOnlyList<LibraryRecord> ListLibraries()
     {
         using var connection = database.Open();
-        using var command = Command(connection, "SELECT Id, Name, Category, SortOrder FROM Library ORDER BY SortOrder, Name");
+        using var command = Command(connection, "SELECT Id, Name, Category, SortOrder, StreamingStorageId FROM Library ORDER BY SortOrder, Name");
         using var reader = command.ExecuteReader();
         var list = new List<LibraryRecord>();
         while (reader.Read())
@@ -99,7 +99,7 @@ public sealed class LibraryStore(ResourceDatabase database)
     public LibraryRecord? GetLibrary(string id)
     {
         using var connection = database.Open();
-        using var command = Command(connection, "SELECT Id, Name, Category, SortOrder FROM Library WHERE Id = $id", ("$id", id));
+        using var command = Command(connection, "SELECT Id, Name, Category, SortOrder, StreamingStorageId FROM Library WHERE Id = $id", ("$id", id));
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadLibrary(reader) : null;
     }
@@ -122,6 +122,13 @@ public sealed class LibraryStore(ResourceDatabase database)
         Execute("UPDATE Library SET Name = $name, Category = $category WHERE Id = $id",
             ("$id", id), ("$name", name.Trim()), ("$category", category.ToString()));
     }
+
+    /// <summary>Where the library's media stream from unless they have their own; null = not set. 未分类 has one too. Not synced.</summary>
+    public void SetLibraryStreamingStorage(string id, string? storageId) =>
+        Execute("UPDATE Library SET StreamingStorageId = $storage WHERE Id = $id", ("$storage", Blank(storageId)), ("$id", id));
+
+    /// <summary>The library a file belongs to; a file in no library counts as 未分类.</summary>
+    public LibraryRecord? LibraryOf(string sha256) => GetLibrary(PrimaryItemOf(sha256)?.LibraryId ?? UnsortedId);
 
     /// <summary>Deletes the library and all its items; the files themselves stay recorded.</summary>
     public void DeleteLibrary(string id)
@@ -359,7 +366,7 @@ public sealed class LibraryStore(ResourceDatabase database)
         QueryItems($"SELECT {ItemColumns} FROM Item WHERE LibraryId = $library AND ParentId IS $parent AND Kind = $kind",
             ("$library", item.LibraryId), ("$parent", item.ParentId), ("$kind", nameof(ItemKind.Video))).Count;
 
-    /// <summary>The streaming storage for a file: the first one set on its owning item or an ancestor, else null (use the default).</summary>
+    /// <summary>The streaming storage for a file: the first one set on its owning item or an ancestor, else null (use the library's).</summary>
     public string? StreamingStorageFor(string sha256)
     {
         var item = PrimaryItemOf(sha256);
@@ -491,7 +498,8 @@ public sealed class LibraryStore(ResourceDatabase database)
 
     private static LibraryRecord ReadLibrary(SqliteDataReader reader) =>
         new(reader.GetString(0), reader.GetString(1),
-            Enum.TryParse<LibraryCategory>(reader.GetString(2), out var category) ? category : LibraryCategory.Mixed, reader.GetInt32(3));
+            Enum.TryParse<LibraryCategory>(reader.GetString(2), out var category) ? category : LibraryCategory.Mixed, reader.GetInt32(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4));
 
     private List<ItemRecord> QueryItems(string sql, params (string Name, object? Value)[] values)
     {

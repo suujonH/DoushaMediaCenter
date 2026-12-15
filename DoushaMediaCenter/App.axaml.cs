@@ -58,6 +58,8 @@ public partial class App : Application
             Pipeline.Save();
         Storages = new StorageStore(AppDatabase);
         LegacyMigration.MigrateStorages(Storages, Database, Pipeline);
+        LegacyMigration.MigrateLibraryStreaming(Storages, Database);
+        Storages.EnsureImageStorage();
         Transcode = new TranscodeService(Database, Pipeline, Tasks, Files, Storages);
         Purge = new PurgeStore(Database);
         PurgeService = new PurgeService(Purge, Storages, r => Transcode.StorageFactory(r));

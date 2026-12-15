@@ -1,3 +1,4 @@
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Data;
 using Microsoft.Data.Sqlite;
 
@@ -85,7 +86,7 @@ public class DatabaseUpgradeTests
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM File WHERE Sha256 = 'sha-a' AND OutputId = 'job-a' AND length(Uid) = 32"));
                 Assert.True(Scalar(connection, "SELECT count(*) FROM ChangeLog WHERE TableName = 'File'") > 0);
                 Assert.Equal(0L, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE name IN ('Worker', 'Log')"));
-                Assert.Equal(16L, Scalar(connection, "PRAGMA user_version"));
+                Assert.Equal(17L, Scalar(connection, "PRAGMA user_version"));
             }
         }
         finally
@@ -129,7 +130,7 @@ public class DatabaseUpgradeTests
             Assert.Equal(14L, upgraded.UpgradedFrom);
             using (var connection = upgraded.Open())
             {
-                Assert.Equal(16L, Scalar(connection, "PRAGMA user_version"));
+                Assert.Equal(17L, Scalar(connection, "PRAGMA user_version"));
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM File WHERE Sha256 = 'abc' AND Size = 5"));
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ImageUpload'"));
                 Assert.Equal(2L, Scalar(connection, "SELECT count(*) FROM Library"));
@@ -150,7 +151,55 @@ public class DatabaseUpgradeTests
     }
 
     [Fact]
-    public void V15_database_upgrades_to_v16_adding_AdoptedEncode()
+    public void V16_libraries_keep_streaming_from_the_old_default_storage()
+    {
+        using var app = new TestDatabase();
+        var storages = new StorageStore(app.App);
+        StorageRecord S3(string bucket) => storages.Add(StorageRecord.New(StorageKind.S3) with
+        {
+            Bucket = bucket, Endpoint = "e", AccessKeyId = "a", SecretAccessKey = "s", AccessMode = AccessMode.Backend, Delivery = Delivery.Hmac,
+        });
+        S3("first");
+        var old = S3("old-default");
+        storages.SetImageStorage(old.Id);
+
+        var dir = Path.Combine(Path.GetTempPath(), "dmc-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "schema"));
+        try
+        {
+            File.Copy(TestDatabase.Locate(), Path.Combine(dir, "schema", ResourceDatabase.FileName));
+            var first = ResourceDatabase.Prepare(dir);
+            new LibraryStore(first).CreateLibrary("剧集", LibraryCategory.Video);
+            using (var connection = first.Open())
+            {
+                Run(connection, "ALTER TABLE Library DROP COLUMN StreamingStorageId");
+                Run(connection, "PRAGMA user_version = 16");
+            }
+            SqliteConnection.ClearAllPools();
+
+            var upgraded = ResourceDatabase.Prepare(dir);
+            LegacyMigration.MigrateLibraryStreaming(storages, upgraded);
+            var libraries = new LibraryStore(upgraded).ListLibraries();
+            Assert.Equal(2, libraries.Count);
+            Assert.All(libraries, l => Assert.Equal(old.Id, l.StreamingStorageId));
+
+            // Not upgraded again: a library the user left unset stays unset.
+            SqliteConnection.ClearAllPools();
+            var reopened = ResourceDatabase.Prepare(dir);
+            var store = new LibraryStore(reopened);
+            store.SetLibraryStreamingStorage(LibraryStore.UnsortedId, null);
+            LegacyMigration.MigrateLibraryStreaming(storages, reopened);
+            Assert.Null(store.GetLibrary(LibraryStore.UnsortedId)!.StreamingStorageId);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void V15_database_upgrades_adding_AdoptedEncode()
     {
         var dir = Path.Combine(Path.GetTempPath(), "dmc-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(dir, "schema"));
@@ -171,7 +220,7 @@ public class DatabaseUpgradeTests
             Assert.Equal(15L, upgraded.UpgradedFrom);
             using (var connection = upgraded.Open())
             {
-                Assert.Equal(16L, Scalar(connection, "PRAGMA user_version"));
+                Assert.Equal(17L, Scalar(connection, "PRAGMA user_version"));
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM File WHERE Sha256 = 'abc' AND Size = 5"));
                 Assert.Equal(1L, Scalar(connection, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'AdoptedEncode'"));
                 Assert.Empty(Strings(connection, "PRAGMA foreign_key_check"));

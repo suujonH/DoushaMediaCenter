@@ -69,6 +69,7 @@ public sealed class StorageStoreTests : IDisposable
     public void Add_ignores_role_flags_of_the_record_and_names_it_by_default()
     {
         Local(Path.Combine(_db.Directory, "first"));
+        S3("second"); // already holds the pictures
         var added = _store.Add(StorageRecord.New(StorageKind.S3) with
         {
             Bucket = "bkt", Endpoint = "e", IsArchive = true, IsDefaultStreaming = true, AccessMode = AccessMode.Backend,
@@ -76,8 +77,8 @@ public sealed class StorageStoreTests : IDisposable
         Assert.False(added.IsArchive);
         Assert.False(added.IsDefaultStreaming);
         Assert.Equal("bkt", added.Name);
-        Assert.Equal(1, added.SortOrder);
-        Assert.Equal(["first", "bkt"], _store.List().Select(s => s.Name));
+        Assert.Equal(2, added.SortOrder);
+        Assert.Equal(["first", "second", "bkt"], _store.List().Select(s => s.Name));
     }
 
     [Fact]
@@ -99,7 +100,7 @@ public sealed class StorageStoreTests : IDisposable
     {
         var a = S3("a");
         var b = S3("b");
-        _store.SetDefaultStreaming(a.Id);
+        Assert.Equal(a.Id, _store.ImageStorage!.Id);
         using var connection = _db.App.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "UPDATE Storage SET IsDefaultStreaming = 1 WHERE Id = $id";
@@ -108,28 +109,31 @@ public sealed class StorageStoreTests : IDisposable
     }
 
     [Fact]
-    public void Default_streaming_needs_external_access_on_an_object_storage()
+    public void The_image_storage_is_the_first_with_external_access_and_is_kept()
     {
         var local = Local(Path.Combine(_db.Directory, "nas"));
         var closed = S3("closed", AccessMode.None);
+        Assert.Null(_store.ImageStorage);
         var open = S3("open");
+        var later = S3("later");
+        Assert.Equal(open.Id, _store.ImageStorage!.Id);
 
-        var e = Assert.Throws<InvalidOperationException>(() => _store.SetDefaultStreaming(local.Id));
+        var e = Assert.Throws<InvalidOperationException>(() => _store.SetImageStorage(local.Id));
         Assert.Equal("只能选择已开启外部访问的 R2 或 S3 存储", e.Message);
-        Assert.Throws<InvalidOperationException>(() => _store.SetDefaultStreaming(closed.Id));
-        Assert.Null(_store.DefaultStreaming);
-
-        _store.SetDefaultStreaming(open.Id);
-        Assert.Equal(open.Id, _store.DefaultStreaming!.Id);
-        _store.SetDefaultStreaming(null);
-        Assert.Null(_store.DefaultStreaming);
+        Assert.Throws<InvalidOperationException>(() => _store.SetImageStorage(closed.Id));
+        // An earlier storage opened up afterwards does not take the pictures over; losing the holder does.
+        _store.SetAccess(closed.Id, AccessMode.Backend, Delivery.Hmac, null, null);
+        Assert.Equal(open.Id, _store.ImageStorage!.Id);
+        _store.SetAccess(closed.Id, AccessMode.None, null, null, null);
+        _store.Delete(open.Id);
+        Assert.Equal(later.Id, _store.ImageStorage!.Id);
     }
 
     [Fact]
     public void Turning_external_access_off_clears_the_default_streaming_role_and_the_delivery()
     {
         var s3 = S3("open");
-        _store.SetDefaultStreaming(s3.Id);
+        _store.SetImageStorage(s3.Id);
         _store.SetAccess(s3.Id, AccessMode.Backend, Delivery.Proxy, null, "public, max-age=1");
         var proxied = _store.Get(s3.Id)!;
         Assert.Equal((AccessMode.Backend, Delivery.Proxy, "public, max-age=1"), (proxied.AccessMode, proxied.Delivery, proxied.CacheControl));
@@ -140,7 +144,7 @@ public sealed class StorageStoreTests : IDisposable
         Assert.Equal(AccessMode.None, off.AccessMode);
         Assert.Null(off.Delivery);
         Assert.False(off.IsDefaultStreaming);
-        Assert.Null(_store.DefaultStreaming);
+        Assert.Null(_store.ImageStorage);
     }
 
     [Fact]
@@ -179,7 +183,7 @@ public sealed class StorageStoreTests : IDisposable
         _store.Changed += () => count++;
         var s3 = S3("a");
         _store.SetArchive(s3.Id);
-        _store.SetDefaultStreaming(s3.Id);
+        _store.SetImageStorage(s3.Id);
         _store.SetAccess(s3.Id, AccessMode.Backend, Delivery.Hmac, 3600, null);
         _store.Update(s3 with { Name = "x" });
         _store.Delete(s3.Id);

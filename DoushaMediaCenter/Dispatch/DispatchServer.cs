@@ -11,10 +11,13 @@ using DoushaMediaCenter.Transcode;
 
 namespace DoushaMediaCenter.Dispatch;
 
-/// <summary>Hands sources out from the archive or staging storage and outputs into the default streaming storage.</summary>
+/// <summary>Hands sources out from the archive or staging storage and outputs into the media's or its library's streaming storage.</summary>
 public sealed class StorageDispatchStorage(StorageStore storages, TranscodeService transcode, LibraryStore library) : IDispatchStorage
 {
-    public string? Unavailable => storages.DefaultStreaming == null ? "未设置默认流媒体存储" : null;
+    public string? Unavailable => storages.List().Any(s => s.CanStream) ? null : "没有可用的流媒体存储";
+
+    public string? BlockedReason(TranscodeJobRecord job) =>
+        StreamingTarget.Resolve(storages, library, job.Sha256) == null ? StreamingTarget.Missing : null;
 
     public string PresignSource(TranscodeJobRecord job, TimeSpan lifetime)
     {
@@ -34,10 +37,7 @@ public sealed class StorageDispatchStorage(StorageStore storages, TranscodeServi
 
     public (JobOutput Output, string StorageId) OutputFor(TranscodeJobRecord job)
     {
-        // A media already streaming from some storage keeps its outputs there; otherwise the default.
-        var preferred = library.StreamingStorageFor(job.Sha256) is { } id ? storages.Get(id) : null;
-        var s = (preferred is { CanStream: true } ? preferred : storages.DefaultStreaming)
-                ?? throw new InvalidOperationException("未设置默认流媒体存储");
+        var s = StreamingTarget.Resolve(storages, library, job.Sha256) ?? throw new InvalidOperationException(StreamingTarget.Missing);
         var output = new JobOutput(s.ServiceUrl, s.EffectiveRegion, s.Bucket!, s.AccessKeyId!, s.SecretAccessKey!, s.SessionToken,
             StorageKeys.OutputPrefix(job.Id, job.Attempts), s.ForcePathStyle);
         return (output, s.Id);

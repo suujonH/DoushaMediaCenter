@@ -83,7 +83,7 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
             return null;
         }
         _lastUnavailable = null;
-        var job = store.TryClaim(worker.Id);
+        var job = store.TryClaim(worker.Id, storage.BlockedReason);
         if (job == null)
             return null;
         try

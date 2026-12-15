@@ -26,7 +26,11 @@ public sealed class StorageStore(AppDatabase database)
     public StorageRecord? Archive =>
         Query($"SELECT {Columns} FROM Storage WHERE IsArchive = 1").FirstOrDefault();
 
-    public StorageRecord? DefaultStreaming =>
+    /// <summary>
+    /// Holds the pictures of all libraries; the backend also looks here for outputs without a storage. Not a user setting:
+    /// the first storage with external access gets the role and keeps it while it can stream.
+    /// </summary>
+    public StorageRecord? ImageStorage =>
         Query($"SELECT {Columns} FROM Storage WHERE IsDefaultStreaming = 1").FirstOrDefault(s => s.CanStream);
 
     public StorageRecord Add(StorageRecord record)
@@ -50,8 +54,9 @@ public sealed class StorageStore(AppDatabase database)
                    Values(added, includeKeys: true)))
             command.ExecuteNonQuery();
         transaction.Commit();
+        EnsureImageStorage();
         Changed?.Invoke();
-        return added;
+        return Get(added.Id)!;
     }
 
     public void Update(StorageRecord record)
@@ -90,23 +95,31 @@ public sealed class StorageStore(AppDatabase database)
         Changed?.Invoke();
     }
 
-    public void SetDefaultStreaming(string? id)
+    /// <summary>Gives the role to some storage when none has it; called after every write and once at startup.</summary>
+    public void EnsureImageStorage()
     {
-        if (id != null)
-        {
-            var target = Get(id) ?? throw new InvalidOperationException("存储不存在");
-            if (!target.CanStream)
-                throw new InvalidOperationException("只能选择已开启外部访问的 R2 或 S3 存储");
-        }
+        if (ImageStorage == null && List().FirstOrDefault(s => s.CanStream) is { } first)
+            AssignImageStorage(first.Id);
+    }
+
+    public void SetImageStorage(string id)
+    {
+        var target = Get(id) ?? throw new InvalidOperationException("存储不存在");
+        if (!target.CanStream)
+            throw new InvalidOperationException("只能选择已开启外部访问的 R2 或 S3 存储");
+        AssignImageStorage(id);
+        Changed?.Invoke();
+    }
+
+    private void AssignImageStorage(string id)
+    {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction();
         using (var clear = Command(connection, transaction, "UPDATE Storage SET IsDefaultStreaming = 0 WHERE IsDefaultStreaming = 1"))
             clear.ExecuteNonQuery();
-        if (id != null)
-            using (var set = Command(connection, transaction, "UPDATE Storage SET IsDefaultStreaming = 1 WHERE Id = $id", ("$id", id)))
-                set.ExecuteNonQuery();
+        using (var set = Command(connection, transaction, "UPDATE Storage SET IsDefaultStreaming = 1 WHERE Id = $id", ("$id", id)))
+            set.ExecuteNonQuery();
         transaction.Commit();
-        Changed?.Invoke();
     }
 
     public void SetAccess(string id, AccessMode mode, Delivery? delivery, int? hmacTtlSeconds, string? cacheControl)
@@ -156,7 +169,10 @@ public sealed class StorageStore(AppDatabase database)
         using var command = Command(connection, null, sql, values);
         var count = command.ExecuteNonQuery();
         if (count > 0)
+        {
+            EnsureImageStorage();
             Changed?.Invoke();
+        }
         return count;
     }
 

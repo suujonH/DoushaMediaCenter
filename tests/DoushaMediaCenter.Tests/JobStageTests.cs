@@ -414,23 +414,23 @@ public sealed class JobStageTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_a_default_streaming_storage_the_bucket_stage_fails_for_a_local_archive()
+    public async Task Without_a_streaming_storage_the_bucket_stage_fails_for_a_local_archive()
     {
         _storages.Store.Delete(_streaming.Id);
-        Assert.Null(_storages.Store.DefaultStreaming);
+        Assert.Null(_storages.Store.ImageStorage);
         var id = Add(confirm: true);
         await Eventually(() => StageOf(id, JobStage.Bucket).State == StageState.Failed, "Bucket Failed");
-        Assert.Contains("默认流媒体", StageOf(id, JobStage.Bucket).Error);
+        Assert.Equal(StreamingTarget.Missing, StageOf(id, JobStage.Bucket).Error);
         Assert.Empty(_storages.Fake.Keys);
     }
 
     [Fact]
-    public void Dispatch_is_unavailable_without_a_default_streaming_storage()
+    public void Dispatch_is_unavailable_without_any_streaming_storage()
     {
         var storage = new StorageDispatchStorage(_storages.Store, _service, new LibraryStore(_db.Database));
         Assert.Null(storage.Unavailable);
-        _storages.Store.SetDefaultStreaming(null);
-        Assert.Equal("未设置默认流媒体存储", storage.Unavailable);
+        _storages.Store.SetAccess(_streaming.Id, AccessMode.None, null, null, null);
+        Assert.Equal("没有可用的流媒体存储", storage.Unavailable);
     }
 
     [Fact]
@@ -478,12 +478,46 @@ public sealed class JobStageTests : IDisposable
         var claimed = _dispatch.Claim(Worker(), new ClaimRequest(1))!;
         Assert.Equal(("other-bucket", $"media/{id}-1/"), (claimed.Output.Bucket, claimed.Output.Prefix));
         Assert.Equal(other.Id, Store.Get(id)!.OutputStorageId);
-        // The source stays where it was staged (the default streaming storage).
+        // The source stays where it was staged (the media's storage at that time).
         Assert.Equal("fake://" + StorageKeys.Source(_sha), claimed.Source.Url);
     }
 
     [Fact]
-    public void A_media_storage_that_cannot_stream_falls_back_to_the_default()
+    public void Without_its_own_storage_the_media_streams_from_its_library()
+    {
+        var other = _storages.AddStreaming(makeDefault: false, bucket: "library-bucket");
+        var parent = FileUnder(ItemKind.Collection, null);
+        new LibraryStore(_db.Database).SetLibraryStreamingStorage(parent.LibraryId, other.Id);
+        var id = QueueConfirmed();
+        var claimed = _dispatch.Claim(Worker(), new ClaimRequest(1))!;
+        Assert.Equal("library-bucket", claimed.Output.Bucket);
+        Assert.Equal(other.Id, Store.Get(id)!.OutputStorageId);
+        Assert.Equal(other.Id, Store.Get(id)!.SourceStorageId);
+    }
+
+    [Fact]
+    public void A_job_whose_library_has_no_location_waits_without_holding_up_the_next_one()
+    {
+        var parent = FileUnder(ItemKind.Collection, null);
+        var library = new LibraryStore(_db.Database);
+        var id = QueueConfirmed();
+        // Two usable storages: nothing can be picked automatically any more.
+        var other = _storages.AddStreaming(makeDefault: false, bucket: "other-bucket");
+        var worker = Worker();
+        Assert.Null(_dispatch.Claim(worker, new ClaimRequest(1)));
+        var waiting = Store.Get(id)!;
+        Assert.Equal((JobState.Queued, StreamingTarget.Missing, 0), (waiting.State, waiting.Error, waiting.Attempts));
+        var next = Guid.CreateVersion7().ToString();
+        Store.Add(next, _db.AddVideo(), "next.mkv", null, "p", "{}", JobState.Queued);
+        Assert.Equal(next, Store.TryClaim(worker.Id, j => j.Id == id ? StreamingTarget.Missing : null)!.Id);
+
+        library.SetLibraryStreamingStorage(parent.LibraryId, other.Id);
+        Assert.Equal("other-bucket", _dispatch.Claim(worker, new ClaimRequest(1))!.Output.Bucket);
+        Assert.Null(Store.Get(id)!.Error);
+    }
+
+    [Fact]
+    public void A_media_storage_that_cannot_stream_falls_back_to_the_library()
     {
         FileUnder(ItemKind.Collection, "no-such-storage");
         var id = QueueConfirmed();
@@ -493,7 +527,7 @@ public sealed class JobStageTests : IDisposable
     }
 
     [Fact]
-    public void A_file_in_no_media_uses_the_default_streaming_storage()
+    public void A_file_in_no_media_uses_the_only_streaming_storage()
     {
         var id = QueueConfirmed();
         Assert.Equal("media", _dispatch.Claim(Worker(), new ClaimRequest(1))!.Output.Bucket);
