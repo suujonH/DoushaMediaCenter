@@ -20,9 +20,10 @@ public sealed class QualityProbeTask : TrackedTask
     private readonly VideoRung _rung;
     private readonly double _duration;
     private readonly QualityTestSettings? _sampling;
+    private readonly EdgeSkip _skip;
 
     private QualityProbeTask(QualityKey key, string source, string fileName, TranscodePlan plan, VideoRung rung, ProbeScope scope,
-        double duration, QualityTestSettings? sampling)
+        double duration, QualityTestSettings? sampling, EdgeSkip skip)
         : base(TaskKind.Encode, (scope == ProbeScope.Sample ? "测试画质 · " : "整片测量 · ") + fileName)
     {
         Key = key;
@@ -32,6 +33,7 @@ public sealed class QualityProbeTask : TrackedTask
         _rung = rung;
         _duration = duration;
         _sampling = sampling;
+        _skip = skip;
     }
 
     public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Encoder];
@@ -62,11 +64,11 @@ public sealed class QualityProbeTask : TrackedTask
 
     /// <summary>The running task for this key, else a new one enqueued in <paramref name="tasks"/>.</summary>
     public static QualityProbeTask Start(TaskCenter tasks, QualityKey key, string source, string fileName, TranscodePlan plan,
-        VideoRung rung, ProbeScope scope, double duration, QualityTestSettings? sampling = null)
+        VideoRung rung, ProbeScope scope, double duration, QualityTestSettings? sampling = null, EdgeSkip skip = default)
     {
         if (Find(key) is { } running)
             return running;
-        var task = new QualityProbeTask(key, source, fileName, plan, rung, scope, duration, sampling);
+        var task = new QualityProbeTask(key, source, fileName, plan, rung, scope, duration, sampling, skip);
         Running[key] = task;
         tasks.Enqueue(task);
         _ = task.Completion.ContinueWith(_ => Running.TryRemove(new KeyValuePair<QualityKey, QualityProbeTask>(key, task)),
@@ -78,7 +80,7 @@ public sealed class QualityProbeTask : TrackedTask
     {
         Task<QualityRecord> Work() => QualityProbe.RunAsync(Key.Sha256, _source, _plan, _rung, Key.Crf, Key.Encoder, Scope, _duration,
             (p, text) => progress.Report(p, text), cancellationToken,
-            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null, _sampling, Live);
+            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null, _sampling, Live, _skip);
 
         QualityRecord record;
         if (Key.Encoder == ProbeEncoder.Gpu)

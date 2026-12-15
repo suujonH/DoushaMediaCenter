@@ -361,6 +361,57 @@ public sealed class QualityProbeTests : IDisposable
     }
 
     [Fact]
+    public void Intro_and_credits_do_not_count()
+    {
+        var skip = new EdgeSkip(10, 20);
+        Assert.Equal((10, 80), skip.Window(100));
+        Assert.Equal([(0, 10), (80, 100)], skip.Skipped(100));
+        Assert.Empty(skip.Skipped(25));
+        Assert.Empty(default(EdgeSkip).Skipped(100));
+        Assert.Equal([false, true, true, false], new[] { 9.9, 10, 79.9, 80 }.Select(t => skip.Counts(t, 100)));
+        // Longer than the file: ignored.
+        Assert.True(skip.Counts(0, 25));
+        Assert.True(default(EdgeSkip).Counts(100.04, 100));
+        var record = Record(ProbeScope.Full, frames: [new ProbeFrame(5, 10, 20), new ProbeFrame(50, 10, 90), new ProbeFrame(90, 10, 30)], duration: 100);
+        var applied = skip.Apply(record);
+        Assert.Equal(90, applied.MeanVmaf!.Value, 3);
+        Assert.Equal(record.Bytes, applied.Bytes);
+    }
+
+    [Fact]
+    public async Task Samples_stay_out_of_the_intro_and_the_credits()
+    {
+        if (await MakeClipAsync() is not { } clip)
+            return;
+        var r = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung("h264", 640, 360, 26, 0), 26,
+            ProbeEncoder.Cpu, ProbeScope.Sample, 20, (_, _) => { }, CancellationToken.None,
+            sampling: new DoushaMediaCenter.Settings.QualityTestSettings { SpanSeconds = 2, Spans = 3 }, skip: new EdgeSkip(8, 4));
+        Assert.Equal(3, r.Spans.Count);
+        Assert.True(r.Spans[0].Start >= 8 && r.Spans[^1].End <= 16);
+    }
+
+    [Fact]
+    public async Task A_whole_file_is_not_compared_in_the_intro_and_the_credits()
+    {
+        if (await MakeClipAsync() is not { } clip)
+            return;
+        Task<QualityRecord> Run(EdgeSkip skip) => QualityProbe.RunAsync("sha", clip, Plan("ultrafast", seg: 2), Rung("h264", 640, 360, 26, 0), 26,
+            ProbeEncoder.Cpu, ProbeScope.Full, 20, (_, _) => { }, CancellationToken.None, skip: skip);
+        var all = await Run(default);
+        var part = await Run(new EdgeSkip(5, 7));
+        Assert.Equal(all.Frames.Select(f => (f.Time, f.Size)), part.Frames.Select(f => (f.Time, f.Size)));
+        if (!await HasGpuVmafAsync())
+            return;
+        Assert.All(all.Frames.Zip(part.Frames), p =>
+        {
+            if (p.Second.Time is >= 5 and < 13)
+                Assert.Equal(p.First.Vmaf, p.Second.Vmaf, 1.5f);
+            else
+                Assert.True(float.IsNaN(p.Second.Vmaf));
+        });
+    }
+
+    [Fact]
     public void Test_settings_are_kept_in_range()
     {
         var s = new DoushaMediaCenter.Settings.QualityTestSettings

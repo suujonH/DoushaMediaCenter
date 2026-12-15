@@ -28,6 +28,7 @@ public sealed class BitrateChart : Control
     private static readonly IPen GridPen = new Pen(new SolidColorBrush(Color.Parse("#20808080")), 1);
     private static readonly IBrush TextBrush = new SolidColorBrush(Color.Parse("#8A8A8A"));
     private static readonly IBrush TipBackground = new SolidColorBrush(Color.Parse("#E6202020"));
+    private static readonly IBrush SkippedBrush = new SolidColorBrush(Color.Parse("#80808080"));
     private static readonly IPen HoverPen = new Pen(new SolidColorBrush(Color.Parse("#808080")), 1);
 
     /// <summary>Overlay with time-sorted arrays, ready for per-column queries.</summary>
@@ -52,6 +53,7 @@ public sealed class BitrateChart : Control
     private bool _dragging;
     private double _dragStartX, _dragStartFrom;
     private bool _smooth;
+    private IReadOnlyList<(double Start, double End)> _skipped = [];
 
     public BitrateChart()
     {
@@ -71,6 +73,19 @@ public sealed class BitrateChart : Control
         set
         {
             _smooth = value;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>Ranges (seconds) that do not count; grayed over the curves.</summary>
+    public IReadOnlyList<(double Start, double End)> Skipped
+    {
+        get => _skipped;
+        set
+        {
+            if (_skipped.SequenceEqual(value))
+                return;
+            _skipped = value;
             InvalidateVisual();
         }
     }
@@ -413,6 +428,15 @@ public sealed class BitrateChart : Control
                 DrawSeries(context, pen, plot.Left, curves[k].Kbps, Y);
                 if (_hasVmaf)
                     DrawSeries(context, pen, plot.Left, curves[k].Vmaf, vmafY);
+            }
+
+            foreach (var (start, end) in _skipped)
+            {
+                // To the edge of the plot where the range reaches the end of the file.
+                var x0 = plot.Left + Math.Max(0, start - _from) / span * plot.Width;
+                var x1 = plot.Left + Math.Min(span, end - _from) / span * plot.Width;
+                if (x1 > x0)
+                    context.FillRectangle(SkippedBrush, new Rect(x0, plot.Top, x1 - x0, plot.Height));
             }
         }
 

@@ -62,6 +62,8 @@ public sealed class ImportWindow : ChromeWindow
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly Dictionary<ImportRow, PacketSizes?> _packets = [];
     private readonly HashSet<ImportRow> _loadingPackets = [];
+    // 片头 / 片尾 for every file of this window; never saved.
+    private EdgeSkip _skip;
     private readonly TextBlock _summary = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7 };
     private ImportRow? _shown;
     private int _tick;
@@ -204,8 +206,21 @@ public sealed class ImportWindow : ChromeWindow
             ColumnDefinitions = new ColumnDefinitions("340,*"), RowDefinitions = new RowDefinitions("*,Auto"),
             Margin = new Avalonia.Thickness(12, 4, 12, 12),
         };
-        root.Children.Add(_list);
-        root.Children.Add(_overall);
+        var left = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
+        var edges = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Avalonia.Thickness(0, 6, 0, 0),
+            Children =
+            {
+                EdgeButton("片头", () => _skip.Intro, v => _skip = _skip with { Intro = v }),
+                EdgeButton("片尾", () => _skip.Outro, v => _skip = _skip with { Outro = v }),
+            },
+        };
+        Grid.SetRow(edges, 1);
+        left.Children.Add(_list);
+        left.Children.Add(_overall);
+        left.Children.Add(edges);
+        root.Children.Add(left);
         root.Children.Add(right);
         Grid.SetRow(bottom, 1);
         Grid.SetColumnSpan(bottom, 2);
@@ -232,6 +247,50 @@ public sealed class ImportWindow : ChromeWindow
     /// <summary>Adoptions started from this window and not finished yet; 确定 waits for them.</summary>
     private readonly List<Task> _adopting = [];
     private readonly HashSet<string> _adoptingShas = [];
+
+    /// <summary>A button showing a length ("片头 1:30"); a click opens a box to type it in.</summary>
+    private Button EdgeButton(string name, Func<double> get, Action<double> set)
+    {
+        var box = new TextBox { Width = 110, PlaceholderText = "1:30" };
+        var flyout = new Flyout
+        {
+            Placement = PlacementMode.TopEdgeAlignedLeft,
+            Content = new StackPanel { Spacing = 4, Children = { new TextBlock { Text = $"{name}时长（分:秒）", FontSize = 12 }, box } },
+        };
+        var button = new Button { Flyout = flyout, Padding = new Avalonia.Thickness(10, 4) };
+        ToolTip.SetTip(button, $"计算 VMAF 时跳过{name}，对列表中的全部文件生效");
+        Show();
+        flyout.Opened += (_, _) =>
+        {
+            box.Text = BitrateMath.FormatTime(get());
+            box.Focus();
+            box.SelectAll();
+        };
+        flyout.Closed += (_, _) =>
+        {
+            // Nothing or something unreadable: empty means 0, anything else keeps the old value.
+            var value = string.IsNullOrWhiteSpace(box.Text) ? 0 : Edit.EncodeSpans.ParseTime(box.Text) ?? get();
+            if (Math.Abs(value - get()) < 0.001)
+                return;
+            set(value);
+            Show();
+            RefreshChart();
+            ShowResults();
+        };
+        // Enter and Esc belong to the box, not to the window's 确定 and 取消.
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key is not (Avalonia.Input.Key.Enter or Avalonia.Input.Key.Escape))
+                return;
+            if (e.Key == Avalonia.Input.Key.Escape)
+                box.Text = BitrateMath.FormatTime(get());
+            e.Handled = true;
+            flyout.Hide();
+        };
+        return button;
+
+        void Show() => button.Content = $"{name} {BitrateMath.FormatTime(get())}";
+    }
 
     private Control RowView()
     {
@@ -553,6 +612,7 @@ public sealed class ImportWindow : ChromeWindow
         if (_closed)
             return;
         var row = _shown;
+        _panel.SetSkipped(row?.Duration is > 0 and var length ? _skip.Skipped(length) : []);
         if (row == null)
         {
             _panel.Placeholder = "把文件拖进来后在这里显示码率图";
@@ -821,7 +881,7 @@ public sealed class ImportWindow : ChromeWindow
             ShowResults();
             return;
         }
-        var task = QualityProbeTask.Start(App.Current.Tasks, key, row.Path, row.Name, q.Plan, q.Rung, scope, duration, TestSettings);
+        var task = QualityProbeTask.Start(App.Current.Tasks, key, row.Path, row.Name, q.Plan, q.Rung, scope, duration, TestSettings, _skip);
         if (!_probes.Contains(task))
         {
             _probes.Add(task);
@@ -954,6 +1014,8 @@ public sealed class ImportWindow : ChromeWindow
             var text = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
             var part = task.Scope == ProbeScope.Full ? task.Live.Take()?.Record : null;
             if (part != null)
+                part = _skip.Apply(part);
+            if (part != null)
                 live.Add((part, text));
             text.Text = $"CRF {task.Key.Crf:0.#} · {EncoderName(task.Key.Encoder)} · {(task.Scope == ProbeScope.Full ? "整片" : "测试")} · "
                         + (task.Progress is { } p ? $"{p:P0} · {task.Message}" : task.Message ?? "排队中…")
@@ -982,7 +1044,8 @@ public sealed class ImportWindow : ChromeWindow
         var overlays = new List<ChartOverlay>();
         for (var i = 0; i < records.Count; i++)
         {
-            var record = records[i];
+            // Whole-file results follow 片头 / 片尾 at once, also those measured before.
+            var record = records[i].Scope == ProbeScope.Full ? _skip.Apply(records[i]) : records[i];
             var color = Palette[i % Palette.Length];
             var box = new CheckBox { IsChecked = _drawn.Contains(record.Key), Content = Describe(record), FontSize = 12 };
             box.Foreground = new SolidColorBrush(color);

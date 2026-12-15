@@ -68,6 +68,9 @@ public sealed class BitratePanel : UserControl
         }
     }
 
+    /// <summary>Ranges drawn in gray.</summary>
+    public void SetSkipped(IReadOnlyList<(double Start, double End)> ranges) => _chart.Skipped = ranges;
+
     /// <summary>Measured records drawn over the chart; kept across <see cref="Show"/> calls.</summary>
     public void SetOverlays(IReadOnlyList<ChartOverlay> overlays) => _chart.SetOverlays(overlays);
 
