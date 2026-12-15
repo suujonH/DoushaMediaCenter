@@ -225,7 +225,7 @@ public sealed class ImportWindow : ChromeWindow
         bar.Bind(Avalonia.Controls.Primitives.RangeBase.ValueProperty, new ReflectionBinding(nameof(ImportRow.Progress)));
         bar.Bind(ProgressBar.IsIndeterminateProperty, new ReflectionBinding(nameof(ImportRow.IsIndeterminate)));
         bar.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsBusy)));
-        // The set encode, else the chosen CRF's result, next to the source bit rate; a click jumps to that quality and CRF.
+        // The set encode next to the source bit rate (test results stay out of the list); a click jumps to its quality and CRF.
         var result = new Button
         {
             Background = Brushes.Transparent, BorderThickness = new Avalonia.Thickness(0), Padding = new Avalonia.Thickness(0),
@@ -235,13 +235,10 @@ public sealed class ImportWindow : ChromeWindow
         result.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.HasResult)));
         result.Click += (_, _) =>
         {
-            if (result.DataContext is not ImportRow row)
+            if (result.DataContext is not ImportRow { Setting: { } setting } row)
                 return;
-            if (row.Setting is { } setting)
-            {
-                row.ChosenQuality = setting.Quality;
-                row.ChosenCrf = setting.Crf;
-            }
+            row.ChosenQuality = setting.Quality;
+            row.ChosenCrf = setting.Crf;
             _list.SelectedItems?.Clear();
             _list.SelectedItem = row;
             if (row == _shown)
@@ -486,7 +483,6 @@ public sealed class ImportWindow : ChromeWindow
         if (_closed || turn != row.SettingTurn)
             return;
         row.Setting = setting;
-        UpdateRowResult(row);
     }
 
     // ---- bit rate chart ----
@@ -690,7 +686,6 @@ public sealed class ImportWindow : ChromeWindow
         {
             row.ChosenQuality = q.Id;
             row.ChosenCrf = (double)v;
-            UpdateRowResult(row);
         }
         UpdateFull();
     }
@@ -716,38 +711,10 @@ public sealed class ImportWindow : ChromeWindow
         _full.IsEnabled = ready && !done && !running;
     }
 
-    /// <summary>Shows the set encode, else the chosen CRF's result (full over sample, then newest), next to the row's source bit rate.</summary>
-    private static void UpdateRowResult(ImportRow row)
-    {
-        if (row.Setting is { } setting)
-        {
-            row.SetResult(setting.Text);
-            return;
-        }
-        if (row.Sha256 is not { } sha || row.ChosenQuality is not { } quality || row.ChosenCrf is not { } crf)
-        {
-            row.SetResult("");
-            return;
-        }
-        QualityRecord? best = null;
-        try
-        {
-            var text = QualityProbe.CrfText(crf);
-            best = QualityStore.Default.List(sha, quality).Where(r => QualityProbe.CrfText(r.Key.Crf) == text)
-                .OrderByDescending(r => r.Scope == ProbeScope.Full).ThenByDescending(r => r.Created).FirstOrDefault();
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            Log.Warning("Import", $"Could not read the test results of {row.Name}: {e.Message}");
-        }
-        row.SetResult(best == null ? "" : $"CRF {QualityProbe.CrfText(crf)}: {best.Kbps:N0} kbps");
-    }
-
     private void Choose(ImportRow row, string quality, double crf)
     {
         row.ChosenQuality = quality;
         row.ChosenCrf = crf;
-        UpdateRowResult(row);
         if (row == _shown)
             FillQuality();
     }
@@ -875,8 +842,6 @@ public sealed class ImportWindow : ChromeWindow
     {
         _results.Children.Clear();
         var row = _shown;
-        if (row != null)
-            UpdateRowResult(row);
         if (row?.Sha256 is not { } sha || _quality.SelectedItem is not QualityChoice q)
         {
             _panel.SetOverlays([]);
@@ -1010,7 +975,7 @@ public sealed class ImportWindow : ChromeWindow
 internal sealed record RowSetting(string Id, string Quality, double Crf, string Text)
 {
     internal static string Describe(double crf, QualityRecord? record) =>
-        $"✓ CRF {QualityProbe.CrfText(crf)}"
+        $"CRF {QualityProbe.CrfText(crf)}"
         + (record is { Scope: ProbeScope.Full } ? $" · {record.Kbps:N0} kbps · {LibSize.Format(record.EstBytes)}" : "");
 }
 
@@ -1024,7 +989,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     private bool _isBusy;
     private bool _isIndeterminate;
     private MetadataGroup? _group;
-    private string _resultText = "";
+    private RowSetting? _setting;
 
     public ImportRow(string path)
     {
@@ -1076,18 +1041,10 @@ public sealed class ImportRow : INotifyPropertyChanged
     public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
     public MetadataGroup? Group { get => _group; internal set => _group = value; }
 
-    /// <summary>The set encode ("✓ CRF 22 · 1,715 kbps · 494.7 MB"), else the chosen CRF's test result ("CRF 22: 3,010 kbps"), else empty.</summary>
-    public string ResultText
-    {
-        get => _resultText;
-        private set
-        {
-            if (Set(ref _resultText, value))
-                Raise(nameof(HasResult));
-        }
-    }
+    /// <summary>The set encode, e.g. "CRF 22 · 1,715 kbps · 494.7 MB"; empty when the file has no setting.</summary>
+    public string ResultText => _setting?.Text ?? "";
 
-    public bool HasResult => _resultText.Length > 0;
+    public bool HasResult => _setting != null;
 
     // State driven by the window.
     internal bool Missing { get; }
@@ -1107,10 +1064,17 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal double? ChosenCrf { get; set; }
 
     /// <summary>The saved setting; null when the file has none.</summary>
-    internal RowSetting? Setting { get; set; }
-    internal int SettingTurn { get; set; }
+    internal RowSetting? Setting
+    {
+        get => _setting;
+        set
+        {
+            if (Set(ref _setting, value, nameof(ResultText)))
+                Raise(nameof(HasResult));
+        }
+    }
 
-    internal void SetResult(string text) => ResultText = text;
+    internal int SettingTurn { get; set; }
 
     internal void SetStatus(string text) => StatusText = text;
 
