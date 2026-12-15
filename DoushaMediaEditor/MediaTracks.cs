@@ -225,7 +225,8 @@ public sealed class MediaTracks
             report(from + share * Math.Min(1, us / 1e6 / Duration));
     };
 
-    private static async Task RunAsync(string tool, IEnumerable<string> args, Action<string>? onLine, CancellationToken ct)
+    /// <summary>Returns the last lines of what it wrote to stderr.</summary>
+    internal static async Task<string> RunAsync(string tool, IEnumerable<string> args, Action<string>? onLine, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(tool)
@@ -261,18 +262,18 @@ public sealed class MediaTracks
                 await process.WaitForExitAsync(CancellationToken.None);
                 throw;
             }
+            var lines = (await error).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var last = string.Join(" ", lines.TakeLast(3));
             if (process.ExitCode != 0)
-            {
-                var lines = (await error).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                throw new InvalidOperationException(lines.Length > 0 ? string.Join(" ", lines.TakeLast(3)) : $"{tool} 失败（{process.ExitCode}）");
-            }
+                throw new InvalidOperationException(last.Length > 0 ? last : $"{tool} 失败（{process.ExitCode}）");
+            return last;
         }
     }
 
-    private static IEnumerable<JsonElement> Items(JsonElement root, string name) =>
+    internal static IEnumerable<JsonElement> Items(JsonElement root, string name) =>
         root.TryGetProperty(name, out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray() : [];
 
-    private static string? Str(JsonElement e, string name)
+    internal static string? Str(JsonElement e, string name)
     {
         if (e.ValueKind != JsonValueKind.Object)
             return null;
@@ -283,6 +284,6 @@ public sealed class MediaTracks
         return null;
     }
 
-    private static long Number(JsonElement e, string name) =>
+    internal static long Number(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.TryGetInt64(out var n) ? n : 0;
 }

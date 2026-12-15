@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Edit;
 using DoushaMediaEditor;
@@ -19,7 +20,7 @@ namespace DoushaMediaCenter.Views;
 /// </summary>
 public sealed class EditWindow : ChromeWindow
 {
-    private enum PageKind { Home, Cut, Fix, Tracks }
+    private enum PageKind { Home, Cut, Fix, Tracks, Merge }
 
     private sealed class FileEntry(string path)
     {
@@ -46,6 +47,9 @@ public sealed class EditWindow : ChromeWindow
     private readonly Button _cutChoice = Choice("剪辑", "删除选定的时间段");
     private readonly Button _fixChoice = Choice("修复", "去除台标、文字等画面区域");
     private readonly Button _tracksChoice = Choice("音视轨", "删除章节、封面和音轨");
+    private readonly Button _mergeChoice = Choice("合并", "把多个视频接成一个");
+    /// <summary>One for the window, not per file: clicking a file adds it there.</summary>
+    private readonly MergePage _merge = new() { IsVisible = false };
     private readonly Button _openButton = new() { Content = "打开视频…", Classes = { "accent" }, Padding = new Thickness(16, 5), HorizontalAlignment = HorizontalAlignment.Center };
     private readonly TextBlock _choiceStatus = new() { Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private readonly Control _home;
@@ -84,6 +88,13 @@ public sealed class EditWindow : ChromeWindow
         _files.ItemsSource = _entries;
         _files.ItemTemplate = new FuncDataTemplate<FileEntry>((entry, _) => entry == null ? null : Row(entry));
         _files.SelectionChanged += (_, _) => _ = ShowAsync();
+        _files.Tapped += (_, e) =>
+        {
+            // Also for the file that is selected already; not for its ✕.
+            if (_kind == PageKind.Merge && e.Source is Visual v && v.FindAncestorOfType<Button>(includeSelf: true) == null
+                && v.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is FileEntry clicked)
+                _merge.Add(clicked.Path);
+        };
         _files.KeyDown += (_, e) =>
         {
             if (e.Key != Key.Delete || Selected is not { } entry)
@@ -98,13 +109,14 @@ public sealed class EditWindow : ChromeWindow
         _cutChoice.Click += (_, _) => Go(PageKind.Cut);
         _fixChoice.Click += (_, _) => Go(PageKind.Fix);
         _tracksChoice.Click += (_, _) => Go(PageKind.Tracks);
+        _mergeChoice.Click += (_, _) => Go(PageKind.Merge);
         _openButton.Click += (_, _) => _ = OpenPickerAsync();
         _home = new StackPanel
         {
             Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { _cutChoice, _fixChoice, _tracksChoice } },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { _cutChoice, _fixChoice, _tracksChoice, _mergeChoice } },
                 _openButton,
                 _choiceStatus,
             },
@@ -119,7 +131,7 @@ public sealed class EditWindow : ChromeWindow
         var right = new DockPanel();
         DockPanel.SetDock(_header, Avalonia.Controls.Dock.Top);
         right.Children.Add(_header);
-        right.Children.Add(new Panel { Children = { _home, _message, _pages } });
+        right.Children.Add(new Panel { Children = { _home, _message, _pages, _merge } });
         var root = new DockPanel { Margin = new Thickness(12, 4, 12, 12) };
         DockPanel.SetDock(_side, Avalonia.Controls.Dock.Left);
         root.Children.Add(_side);
@@ -154,7 +166,7 @@ public sealed class EditWindow : ChromeWindow
 
     private static Button Choice(string title, string hint) => new()
     {
-        Width = 240, Height = 140,
+        Width = 210, Height = 140,
         HorizontalContentAlignment = HorizontalAlignment.Center,
         VerticalContentAlignment = VerticalAlignment.Center,
         Content = new StackPanel
@@ -222,6 +234,7 @@ public sealed class EditWindow : ChromeWindow
             _current = null;
         Close(entry);
         _entries.RemoveAt(index);
+        _merge.Remove(entry.Path);
         _side.IsVisible = _entries.Count > 0;
         if (selected && _entries.Count > 0)
             _files.SelectedIndex = Math.Min(index, _entries.Count - 1);
@@ -276,18 +289,19 @@ public sealed class EditWindow : ChromeWindow
     {
         var turn = ++_turn;
         var entry = Selected;
-        if (entry == null)
+        if (entry == null && !(_kind == PageKind.Merge && _merge.Running))
             _kind = PageKind.Home;
         Leave();
         Title = entry == null ? "编辑器" : $"编辑器 · {entry.Name}";
         _home.IsVisible = _kind == PageKind.Home;
         _header.IsVisible = _kind != PageKind.Home;
         _message.IsVisible = false;
-        _headerText.Text = entry?.Name;
-        _cutChoice.IsEnabled = _fixChoice.IsEnabled = _tracksChoice.IsEnabled = entry != null;
+        _merge.IsVisible = _kind == PageKind.Merge;
+        _headerText.Text = _kind == PageKind.Merge ? "合并" : entry?.Name;
+        _cutChoice.IsEnabled = _fixChoice.IsEnabled = _tracksChoice.IsEnabled = _mergeChoice.IsEnabled = entry != null;
         _openButton.IsVisible = entry == null;
         _choiceStatus.Text = entry?.Name ?? "打开或拖入视频文件";
-        if (entry == null || _kind == PageKind.Home)
+        if (entry == null || _kind is PageKind.Home or PageKind.Merge)
             return;
 
         if (_kind == PageKind.Tracks)
@@ -436,16 +450,17 @@ public sealed class EditWindow : ChromeWindow
 
     // ---- closing ----
 
-    /// <summary>A running 音视轨 save is stopped first, so that its unfinished file next to the original is gone before the process is.</summary>
+    /// <summary>A running 音视轨 save or merge is stopped first, so that its unfinished file next to the original is gone before the process is.</summary>
     private async void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         var saving = _entries.Select(x => x.Tracks).OfType<TracksPage>().Where(t => t.Running).ToList();
-        if (saving.Count == 0)
+        if (saving.Count == 0 && !_merge.Running)
             return;
         e.Cancel = true;
         foreach (var page in saving)
             page.Shutdown();
-        await Task.WhenAll(saving.Select(p => p.Saving));
+        _merge.Shutdown();
+        await Task.WhenAll(saving.Select(p => p.Saving).Append(_merge.Saving));
         Close();
     }
 
@@ -454,6 +469,7 @@ public sealed class EditWindow : ChromeWindow
         base.OnClosed(e);
         _closed = true;
         _lifetime.Cancel();
+        _merge.Shutdown();
         foreach (var entry in _entries)
             Close(entry);
     }
