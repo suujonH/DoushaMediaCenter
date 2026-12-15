@@ -326,7 +326,10 @@ public sealed class JobRow : INotifyPropertyChanged
     {
         get
         {
-            var parts = new List<string> { Library.Size.Format(_record.SourceSize) };
+            var parts = new List<string>();
+            // Archiving and uploading show a size under the progress bar already.
+            if (Active is not { Stage: not JobStage.Transcode, Total: not null })
+                parts.Add(Library.Size.Format(_record.SourceSize));
             if (IsBusy && _record.Phase is { } phase)
                 parts.Add($"{PhaseName(phase)} {_record.Progress ?? 0:0.#}%" + Speed(phase, _record.Speed));
             if (_worker != null && _record.State == JobState.Running)

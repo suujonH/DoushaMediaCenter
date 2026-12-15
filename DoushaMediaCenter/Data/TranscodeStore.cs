@@ -1,4 +1,5 @@
 using DoushaMediaCenter.Storages;
+using DoushaMediaCenter.Transcode;
 using Microsoft.Data.Sqlite;
 
 namespace DoushaMediaCenter.Data;
@@ -366,24 +367,31 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
     /// <summary>What every file's current output offers, by file hash. Outputs never change, so each is read once.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<StreamTag>> ListStreams()
     {
-        var outputs = new List<(string Sha, string Output, bool Gpu)>();
+        var outputs = new List<(string Sha, string Output, bool Gpu, double? Crf)>();
         using var connection = database.Open();
         // Workers encode on the CPU; a local encode knows what made it.
         using (var command = Command(connection,
-                   "SELECT f.Sha256, f.OutputId, f.OutputId LIKE 'adopt-%' AND coalesce(a.Encoder, 'Gpu') = 'Gpu' " +
+                   "SELECT f.Sha256, f.OutputId, f.OutputId LIKE 'adopt-%' AND coalesce(a.Encoder, 'Gpu') = 'Gpu', a.Crf " +
                    "FROM File f LEFT JOIN AdoptedEncode a ON a.OutputId = f.OutputId WHERE f.OutputId IS NOT NULL"))
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
-                outputs.Add((reader.GetString(0), reader.GetString(1), reader.GetInt64(2) != 0));
+                outputs.Add((reader.GetString(0), reader.GetString(1), reader.GetInt64(2) != 0, reader.IsDBNull(3) ? null : reader.GetDouble(3)));
         }
         var result = new Dictionary<string, IReadOnlyList<StreamTag>>();
-        foreach (var (sha, output, gpu) in outputs)
+        foreach (var (sha, output, gpu, crf) in outputs)
         {
             if (!_tags.TryGetValue(output, out var tags))
             {
-                using var command = Command(connection, "SELECT Manifest FROM TranscodeOutput WHERE Id = $id", ("$id", output));
-                _tags[output] = tags = command.ExecuteScalar() is string manifest ? StreamTag.Read(manifest, gpu) : [];
+                using var command = Command(connection, "SELECT o.Manifest, j.Plan FROM TranscodeOutput o " +
+                                                        "LEFT JOIN TranscodeJob j ON j.Id = o.JobId WHERE o.Id = $id", ("$id", output));
+                using var reader = command.ExecuteReader();
+                if (!reader.Read())
+                    continue;
+                // A local encode knows its CRF; a worker used the plan's.
+                var plan = crf == null && !reader.IsDBNull(1) ? PlanCrf.Read(reader.GetString(1)) : null;
+                _tags[output] = tags = StreamTag.Read(reader.GetString(0), gpu,
+                    id => crf ?? plan?.Video.FirstOrDefault(v => v.Id == id)?.Crf);
             }
             result[sha] = tags;
         }

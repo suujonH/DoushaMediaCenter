@@ -99,9 +99,6 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             return;
         Log.Info("Transcode", $"已完成 {job.FileName}");
         Advance(id);
-        // Uploaded for a worker before the setting was on.
-        if (job.SourceStorageId != null)
-            _ = DeleteSourceAsync(job.Sha256, job.SourceStorageId);
         CompletedLocally?.Invoke(job.Sha256);
     }
 
@@ -1131,7 +1128,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         Removed?.Invoke();
     }
 
-    /// <summary>Stops whatever runs for the file and takes all its jobs off the list, with the source uploaded for a worker.</summary>
+    /// <summary>Stops whatever runs for the file and takes all its jobs off the list.</summary>
     internal async Task DeleteJobsAsync(string sha256)
     {
         await StopWorkAsync(sha256);
@@ -1141,16 +1138,15 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             Cancel(job.Id);
             Store.Delete(job.Id);
         }
-        foreach (var storage in jobs.Select(j => j.SourceStorageId).OfType<string>().Distinct())
-            await DeleteSourceAsync(sha256, storage);
     }
 
-    /// <summary>Deletes source/&lt;sha256&gt; from the storage that holds it, unless another job still needs it. Never throws.</summary>
+    /// <summary>Deletes source/&lt;sha256&gt; from the storage that holds it, unless another job still needs it. Never throws.
+    /// With <see cref="GpuOnly"/> sources are neither uploaded nor deleted from here.</summary>
     public async Task DeleteSourceAsync(string sha256, string? storageId)
     {
         try
         {
-            if (storageId == null || Store.FindActive(sha256) != null || storages.Get(storageId) is not { } record)
+            if (GpuOnly() || storageId == null || Store.FindActive(sha256) != null || storages.Get(storageId) is not { } record)
                 return;
             using var client = StorageFactory(record);
             await client.DeleteAsync(StorageKeys.Source(sha256), CancellationToken.None);

@@ -152,22 +152,22 @@ public sealed class GpuOnlyTests : IDisposable
         _service.CompletedLocally += done.Add;
         _adoptions.Encode = (_, _, _) => throw new InvalidOperationException("nothing to encode");
         var id = Add();
-        // Uploaded for a worker by an earlier version.
+        // Uploaded for a worker by an earlier version: not touched from here.
         await _storages.Fake.PutBytesAsync("source/" + _sha, [1], "", null, CancellationToken.None);
         Store.SetSourceStorage(id, _streaming.Id);
         PutPackage(id);
         _adoptions.CheckNow();
         await Eventually(() => Store.Get(id)!.State == JobState.Completed, "completion");
-        await Eventually(() => !_storages.Fake.Keys.Any(k => k.StartsWith("source/", StringComparison.Ordinal)), "the source to go");
         var job = Store.Get(id)!;
         Assert.Equal((StageState.Done, StageState.Done), (job.Stage(JobStage.Transcode).State, job.Stage(JobStage.Process).State));
         await Eventually(() => done.Count > 0, "the event");
         Assert.Equal([_sha], done);
         Assert.StartsWith("adopt-", Store.CurrentOutput(_sha)!.Value.Id);
-        Assert.Equal([new StreamTag("1080p: H.265", true)], Store.ListStreams()[_sha]);
-        Assert.DoesNotContain(_storages.Fake.Keys, k => k.StartsWith("source/", StringComparison.Ordinal));
+        Assert.Equal([new StreamTag("1080p: H.265 (22)", true)], Store.ListStreams()[_sha]);
         // The archive does not depend on the job being done.
         await Eventually(() => Store.Get(id)!.Stage(JobStage.Archive).State == StageState.Done, "the archive");
+        await _adoptions.DeleteFileAsync(_sha);
+        Assert.Equal(["source/" + _sha], _storages.Fake.Keys.Where(k => k.StartsWith("source/", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -224,8 +224,8 @@ public sealed class GpuOnlyTests : IDisposable
     public void Stream_tags_join_codecs_of_one_quality_made_the_same_way()
     {
         Assert.Equal(
-            [new StreamTag("1080p: H.264|H.265", true), new StreamTag("720p: H.265", true), new StreamTag("720p: H.264", false)],
-            StreamTag.Of([("1080-h265", "h265", 800, true), ("720-h264", "h264", 534, false), ("1080-h264", "h264", 800, true), ("720-h265", "h265", 534, true)]));
-        Assert.Empty(StreamTag.Read("no json", true));
+            [new StreamTag("1080p: H.264 (20.5)|H.265 (22)", true), new StreamTag("720p: H.265 (22)", true), new StreamTag("720p: H.264", false)],
+            StreamTag.Of([("1080-h265", "h265", 800, true, 22), ("720-h264", "h264", 534, false, null), ("1080-h264", "h264", 800, true, 20.5), ("720-h265", "h265", 534, true, 22)]));
+        Assert.Empty(StreamTag.Read("no json", true, _ => null));
     }
 }

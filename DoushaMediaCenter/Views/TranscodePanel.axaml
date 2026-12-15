@@ -71,7 +71,8 @@
                             </Grid>
                             <TextBlock Grid.Row="2" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                        Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
-                                       Text="{Binding Detail}" />
+                                       Text="{Binding Detail}"
+                                       IsVisible="{Binding Detail, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                             <TextBlock Grid.Row="2" Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"
                                        Text="{Binding VmafText}" ToolTip.Tip="{Binding VmafTip}"
                                        IsVisible="{Binding VmafText, Converter={x:Static ObjectConverters.IsNotNull}}"
