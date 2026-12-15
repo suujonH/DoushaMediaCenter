@@ -59,7 +59,7 @@ public sealed class AddStorageWindow : ChromeWindow
         _back.IsVisible = false;
         _add.IsVisible = false;
         _status.Text = "";
-        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         var r2Ready = App.Current.Pipeline.Value.Cloudflare.R2Ready;
         buttons.Children.Add(TypeButton("Cloudflare R2", () => _ = OpenR2Async(r2Ready), r2Ready ? "#2D7FF9" : "#8A8F98"));
         buttons.Children.Add(TypeButton("本地目录或 NAS", ShowLocal));
@@ -71,9 +71,8 @@ public sealed class AddStorageWindow : ChromeWindow
     {
         var button = new Button
         {
-            Width = 240,
+            Width = 232,
             Height = 110,
-            Margin = new Thickness(6),
             FontSize = 15,
             Background = new SolidColorBrush(Color.Parse(color)),
             Foreground = Brushes.White,
