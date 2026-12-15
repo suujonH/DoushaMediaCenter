@@ -268,10 +268,19 @@ public sealed class ImportWindow : ChromeWindow
         var spinner = new BusyIcon { Margin = new Avalonia.Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
         spinner.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsWorking)));
         Grid.SetColumn(spinner, 1);
+        // Takes the spinner's place once the set encode is ready.
+        var done = new Avalonia.Controls.Shapes.Path
+        {
+            Data = Geometry.Parse("M2,8.5 L6.5,13 L14,4"), Stroke = new SolidColorBrush(Color.Parse("#22A55B")), StrokeThickness = 2,
+            StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round, Width = 16, Height = 16, IsHitTestVisible = false,
+            Margin = new Avalonia.Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center,
+        };
+        done.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsDone)));
+        Grid.SetColumn(done, 1);
         var text = new StackPanel { Spacing = 1, Children = { name, detail, line, bar } };
         return new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Avalonia.Thickness(2, 4), Children = { text, spinner },
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Avalonia.Thickness(2, 4), Children = { text, spinner, done },
         };
     }
 
@@ -1141,7 +1150,19 @@ public sealed class ImportRow : INotifyPropertyChanged
     public double Progress { get => _progress; private set => Set(ref _progress, value); }
     public bool IsBusy { get => _isBusy; private set => Set(ref _isBusy, value); }
     /// <summary>Being read, tested, encoded, packaged or uploaded; shows the spinner.</summary>
-    public bool IsWorking { get => _isWorking; internal set => Set(ref _isWorking, value); }
+    public bool IsWorking
+    {
+        get => _isWorking;
+        internal set
+        {
+            if (Set(ref _isWorking, value))
+                Raise(nameof(IsDone));
+        }
+    }
+
+    /// <summary>An encode is set as the file's transcode and nothing is being worked on; shows the green tick.</summary>
+    public bool IsDone => !_isWorking && _setting is { Working: false };
+
     public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
     public MetadataGroup? Group { get => _group; internal set => _group = value; }
 
@@ -1173,8 +1194,10 @@ public sealed class ImportRow : INotifyPropertyChanged
         get => _setting;
         set
         {
-            if (Set(ref _setting, value, nameof(ResultText)))
-                Raise(nameof(HasResult));
+            if (!Set(ref _setting, value, nameof(ResultText)))
+                return;
+            Raise(nameof(HasResult));
+            Raise(nameof(IsDone));
         }
     }
 
