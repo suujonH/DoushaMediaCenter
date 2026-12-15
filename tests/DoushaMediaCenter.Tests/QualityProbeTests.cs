@@ -377,8 +377,27 @@ public sealed class QualityProbeTests : IDisposable
         Assert.Equal(90, applied.MeanVmaf!.Value, 3);
         Assert.Equal(record.Bytes, applied.Bytes);
         Assert.DoesNotContain(record.Frames, f => float.IsNaN(f.Vmaf));  // the record itself stays complete
+        // The bit rate follows the filter, the size does not.
+        var uneven = Record(ProbeScope.Full, duration: 100, spans: [(0, 100)],
+            frames: [new ProbeFrame(5, 100_000, 20), new ProbeFrame(50, 70_000, 90), new ProbeFrame(90, 30_000, 30)]);
+        Assert.Equal(8, skip.Kbps(uneven), 3);
+        Assert.Equal(16, default(EdgeSkip).Kbps(uneven), 3);
+        Assert.Equal(16, skip.Kbps(Record(frames: [new ProbeFrame(1, 10_000, 20)], duration: 100, spans: [(0, 5)])), 3);  // all of it skipped
+        Assert.Contains(" 8 kbps · " + DoushaMediaCenter.Library.Size.Format(200_000), DoushaMediaCenter.Views.RowSetting.Describe(24, uneven, skip));
         Assert.EndsWith("VMAF 46.7", QualityProbeTask.Describe(record, default));
         Assert.EndsWith("VMAF 90.0", QualityProbeTask.Describe(record, skip));
+        Assert.EndsWith("VMAF 46.7", DoushaMediaCenter.Views.RowSetting.Describe(24, record, default));
+        Assert.EndsWith("VMAF 90.0", DoushaMediaCenter.Views.RowSetting.Describe(24, record, skip));
+    }
+
+    [Fact]
+    public void Packets_can_be_cut_to_a_range()
+    {
+        var data = new PacketSizes(40, 4000, [new(0, 1000, true), new(1000, 2000, false), new(2000, 3000, true), new(3000, 4000, false)]);
+        var cut = BitrateMath.Cut(data, 1, 3);
+        Assert.Equal([new(0, 2000, false), new(1000, 3000, true)], cut.Samples);
+        Assert.Equal(20, BitrateMath.Summarize(cut).AverageKbps, 6);
+        Assert.Same(data, BitrateMath.Cut(data, 0, 10));
     }
 
     [Fact]

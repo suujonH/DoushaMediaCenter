@@ -203,7 +203,7 @@ public sealed class ImportWindow : ChromeWindow
 
         var root = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("340,*"), RowDefinitions = new RowDefinitions("*,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("400,*"), RowDefinitions = new RowDefinitions("*,Auto"),
             Margin = new Avalonia.Thickness(12, 4, 12, 12),
         };
         var left = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
@@ -258,7 +258,7 @@ public sealed class ImportWindow : ChromeWindow
             Content = new StackPanel { Spacing = 4, Children = { new TextBlock { Text = $"{name}时长（分:秒）", FontSize = 12 }, box } },
         };
         var button = new Button { Flyout = flyout, Padding = new Avalonia.Thickness(10, 4) };
-        ToolTip.SetTip(button, $"显示的 VMAF 不含{name}，对列表中的全部文件生效；测试数据不变");
+        ToolTip.SetTip(button, $"显示的码率和 VMAF 不含{name}，对列表中的全部文件生效；测试数据和大小不变");
         Show();
         flyout.Opened += (_, _) =>
         {
@@ -274,10 +274,15 @@ public sealed class ImportWindow : ChromeWindow
                 return;
             set(value);
             Show();
-            // The task list shows the VMAF of these files' tests too.
+            // The task list shows the numbers of these files' tests too.
             var files = _rows.Select(r => r.Sha256).ToHashSet();
             foreach (var task in App.Current.Tasks.Tasks.OfType<QualityProbeTask>().Where(t => files.Contains(t.Key.Sha256)))
                 task.Skip = _skip;
+            foreach (var row in _rows)
+            {
+                _ = RefreshSettingAsync(row);
+                _ = RefreshSourceAsync(row);
+            }
             RefreshChart();
             ShowResults();
         };
@@ -327,7 +332,7 @@ public sealed class ImportWindow : ChromeWindow
             if (row == _shown)
                 FillQuality();
         };
-        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { status, result } };
+        var line = new WrapPanel { ItemSpacing = 6, Children = { status, result } };
         var spinner = new BusyIcon { Margin = new Avalonia.Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
         spinner.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsWorking)));
         Grid.SetColumn(spinner, 1);
@@ -352,7 +357,36 @@ public sealed class ImportWindow : ChromeWindow
     private static bool Eligible(ImportRow r) => r is { Settled: true, Duration: > 0, Sha256: not null, Missing: false };
 
     private static string SourceText(ImportRow row) =>
-        row.SourceBitRate is > 0 and var b ? $"源 {b / 1000:N0} kbps" : "源码率未知";
+        row.FilteredKbps is { } kbps ? $"源 {kbps:N0} kbps" : row.SourceBitRate is > 0 and var b ? $"源 {b / 1000:N0} kbps" : "源码率未知";
+
+    /// <summary>The source's bit rate in the list without 片头 and 片尾, from its packet sizes; the recorded one when they are 0.</summary>
+    private async Task RefreshSourceAsync(ImportRow row)
+    {
+        if (row is not { Settled: true, Sha256: { } sha, Duration: > 0 and var duration })
+            return;
+        var turn = ++row.SourceTurn;
+        double? kbps = null;
+        if (_skip.Skipped(duration).Count > 0)
+        {
+            var (start, end) = _skip.Window(duration);
+            var known = _packets.GetValueOrDefault(row);
+            try
+            {
+                kbps = await Task.Run(() => (known ?? PacketSizeStore.Default.Load(sha)) is { } data
+                    ? BitrateMath.Summarize(BitrateMath.Cut(data, start, end)).AverageKbps : (double?)null);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning("Import", $"Could not read the packet sizes of {row.Name}: {e.Message}");
+            }
+        }
+        if (_closed || turn != row.SourceTurn)
+            return;
+        // Only the source's part of the status: what follows it, or anything else shown now, stays.
+        var old = SourceText(row);
+        row.FilteredKbps = kbps is > 0 ? kbps : null;
+        row.SetStatus(row.StatusText.Replace(old, SourceText(row), StringComparison.Ordinal));
+    }
 
     private void AddPaths(IReadOnlyList<string> paths)
     {
@@ -571,6 +605,7 @@ public sealed class ImportWindow : ChromeWindow
         row.SetProgress(false, 0, false,
             row.Group is { State: TaskState.Failed } failed ? $"读取失败：{failed.Error}" : SourceText(row));
         _ = RefreshSettingAsync(row);
+        _ = RefreshSourceAsync(row);
         if (row == _shown)
         {
             RefreshChart();
@@ -585,6 +620,7 @@ public sealed class ImportWindow : ChromeWindow
             return;
         var turn = ++row.SettingTurn;
         var current = row.Setting;
+        var skip = _skip;
         RowSetting? setting;
         try
         {
@@ -592,10 +628,10 @@ public sealed class ImportWindow : ChromeWindow
             {
                 if (App.Current.Adoptions.Store.Get(sha) is not { State: not AdoptionState.Failed } a)
                     return null;
-                if (current?.Id == a.Id)
+                if (current?.Id == a.Id && current.Skip == skip)
                     return current;
                 var record = QualityStore.Default.Load(new QualityKey(sha, a.Quality, a.Crf, a.Encoder));
-                return new RowSetting(a.Id, a.Quality, a.Crf, RowSetting.Describe(a.Crf, record));
+                return new RowSetting(a.Id, a.Quality, a.Crf, RowSetting.Describe(a.Crf, record, skip), skip);
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
@@ -616,7 +652,7 @@ public sealed class ImportWindow : ChromeWindow
         if (_closed)
             return;
         var row = _shown;
-        _panel.SetSkipped(row?.Duration is > 0 and var length ? _skip.Skipped(length) : []);
+        _panel.SetSkip(_skip, row?.Duration ?? 0);
         if (row == null)
         {
             _panel.Placeholder = "把文件拖进来后在这里显示码率图";
@@ -710,6 +746,7 @@ public sealed class ImportWindow : ChromeWindow
             TaskState.Canceled => SourceText(row) + "（帧统计已取消）",
             _ => $"{SourceText(row)}（帧统计失败：{task.Error}）",
         });
+        _ = RefreshSourceAsync(row);
         if (row == _shown)
             RefreshChart();
     }
@@ -977,15 +1014,15 @@ public sealed class ImportWindow : ChromeWindow
 
     private static string EncoderName(ProbeEncoder encoder) => encoder == ProbeEncoder.Gpu ? "GPU" : "CPU";
 
-    private static string Describe(QualityRecord r) =>
+    private string Describe(QualityRecord r) =>
         $"CRF {r.Key.Crf:0.#} · {EncoderName(r.Key.Encoder)} · {(r.Scope == ProbeScope.Full ? "整片" : $"{r.CoveredSeconds:0.#} 秒")} · "
-        + $"{r.Kbps:N0} kbps{(r.Capped ? "（达上限）" : "")} · {(r.Scope == ProbeScope.Full ? "" : "约 ")}{LibSize.Format(r.EstBytes)}"
+        + $"{_skip.Kbps(r):N0} kbps{(r.Capped ? "（达上限）" : "")} · {(r.Scope == ProbeScope.Full ? "" : "约 ")}{LibSize.Format(r.EstBytes)}"
         + (r.Scope == ProbeScope.Full && r.VmafRange is { } range ? $" · VMAF {range.Min:0.0}/{range.Mean:0.0}/{range.Max:0.0}"
             : r.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
 
     /// <summary>Average bit rate, estimated size and VMAF of the part done so far.</summary>
-    private static string LiveText(QualityRecord part) =>
-        $" · {part.Kbps:N0} kbps · 约 {LibSize.Format(part.EstBytes)}"
+    private string LiveText(QualityRecord part) =>
+        $" · {_skip.Kbps(part):N0} kbps · 约 {LibSize.Format(part.EstBytes)}"
         + (part.VmafRange is { } v ? $" · VMAF {v.Min:0.0}/{v.Mean:0.0}/{v.Max:0.0}" : "");
 
     private static ChartOverlay Overlay(QualityRecord record, Color color) =>
@@ -1148,11 +1185,13 @@ public sealed class ImportWindow : ChromeWindow
 }
 
 /// <summary>The encode set as a file's transcode, as the list shows it.</summary>
-internal sealed record RowSetting(string Id, string Quality, double Crf, string Text)
+/// <param name="Skip">The filter its bit rate and VMAF were read with.</param>
+internal sealed record RowSetting(string Id, string Quality, double Crf, string Text, EdgeSkip Skip)
 {
-    internal static string Describe(double crf, QualityRecord? record) =>
+    internal static string Describe(double crf, QualityRecord? record, EdgeSkip skip) =>
         $"CRF {QualityProbe.CrfText(crf)}"
-        + (record is { Scope: ProbeScope.Full } ? $" · {record.Kbps:N0} kbps · {LibSize.Format(record.EstBytes)}" : "");
+        + (record is { Scope: ProbeScope.Full } ? $" · {skip.Kbps(record):N0} kbps · {LibSize.Format(record.EstBytes)}"
+            + (skip.Apply(record).MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "") : "");
 }
 
 /// <summary>One dropped file; all members on the UI thread.</summary>
@@ -1232,7 +1271,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
     public MetadataGroup? Group { get => _group; internal set => _group = value; }
 
-    /// <summary>The set encode, e.g. "CRF 22 · 1,715 kbps · 494.7 MB"; empty when the file has no setting.</summary>
+    /// <summary>The set encode, e.g. "CRF 22 · 1,715 kbps · 494.7 MB · VMAF 95.8"; empty when the file has no setting.</summary>
     public string ResultText => _setting?.Text ?? "";
 
     public bool HasResult => _setting != null;
@@ -1250,6 +1289,9 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal IReadOnlyList<(TranscodePlan Plan, VideoRung Rung)>? Qualities { get; set; }
     /// <summary>Bit/s of the source.</summary>
     internal long? SourceBitRate { get; set; }
+    /// <summary>The source's bit rate without 片头 and 片尾; null when there is no such filter.</summary>
+    internal double? FilteredKbps { get; set; }
+    internal int SourceTurn { get; set; }
     // The quality and CRF picked for this file; memory only.
     internal string? ChosenQuality { get; set; }
     internal double? ChosenCrf { get; set; }

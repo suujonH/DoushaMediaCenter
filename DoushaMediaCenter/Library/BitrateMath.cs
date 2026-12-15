@@ -11,6 +11,17 @@ public readonly record struct BitrateBucket(double StartSeconds, double EndSecon
 /// <summary>Pure calculations behind the bit-rate chart. kbps = bytes × 8 / ms.</summary>
 public static class BitrateMath
 {
+    /// <summary>The packets from <paramref name="start"/> to <paramref name="end"/> (seconds) as a piece of their own, starting at 0.</summary>
+    public static PacketSizes Cut(PacketSizes data, double start, double end)
+    {
+        var from = Math.Max(0, (int)Math.Round(start * 1000));
+        var to = Math.Min(data.DurationMs, (int)Math.Round(end * 1000));
+        if (from == 0 && to == data.DurationMs)
+            return data;
+        return new PacketSizes(data.StartMs + from, Math.Max(0, to - from),
+            data.Samples.Where(s => s.PtsMs >= from && s.PtsMs < to).Select(s => s with { PtsMs = s.PtsMs - from }).ToArray());
+    }
+
     public static BitrateSummary Summarize(PacketSizes data)
     {
         var samples = data.Samples;

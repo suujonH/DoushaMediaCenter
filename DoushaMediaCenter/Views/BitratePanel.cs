@@ -4,6 +4,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Library;
+using DoushaMediaCenter.Transcode;
 
 namespace DoushaMediaCenter.Views;
 
@@ -25,6 +26,7 @@ public sealed class BitratePanel : UserControl
         TextWrapping = TextWrapping.Wrap,
     };
     private int _version;
+    private (double Start, double End)? _counted;
 
     public BitratePanel()
     {
@@ -68,8 +70,13 @@ public sealed class BitratePanel : UserControl
         }
     }
 
-    /// <summary>Ranges drawn in gray.</summary>
-    public void SetSkipped(IReadOnlyList<(double Start, double End)> ranges) => _chart.Skipped = ranges;
+    /// <summary>Grays out the intro and the credits and leaves them out of the statistics; takes effect with the next <see cref="Show"/>.</summary>
+    /// <param name="duration">Of the file, seconds; 0 = unknown, nothing is left out.</param>
+    public void SetSkip(EdgeSkip skip, double duration)
+    {
+        _chart.Skipped = duration > 0 ? skip.Skipped(duration) : [];
+        _counted = _chart.Skipped.Count > 0 ? skip.Window(duration) : null;
+    }
 
     /// <summary>Measured records drawn over the chart; kept across <see cref="Show"/> calls.</summary>
     public void SetOverlays(IReadOnlyList<ChartOverlay> overlays) => _chart.SetOverlays(overlays);
@@ -92,15 +99,17 @@ public sealed class BitratePanel : UserControl
 
     private async Task SummarizeAsync(PacketSizes data, bool live, int version)
     {
-        var s = await Task.Run(() => BitrateMath.Summarize(data));
+        var counted = live ? null : _counted;
+        var s = await Task.Run(() => BitrateMath.Summarize(counted is { } c ? BitrateMath.Cut(data, c.Start, c.End) : data));
+        var from = counted?.Start ?? 0;
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (version != _version)
                 return;
             _stats.Text = (live ? "统计中 · " : "")
-                + $"时长 {BitrateMath.FormatTime(s.DurationSeconds)} · {s.Frames:N0} 帧 · 平均 {BitrateMath.FormatKbps(s.AverageKbps)}"
-                + $" · 1 秒峰值 {BitrateMath.FormatKbps(s.Peak1sKbps)}（{BitrateMath.FormatTime(s.Peak1sAtSeconds)}）"
-                + $" · GOP 峰值 {BitrateMath.FormatKbps(s.PeakGopKbps)}（{BitrateMath.FormatTime(s.PeakGopAtSeconds)}）";
+                + $"时长 {BitrateMath.FormatTime(data.DurationSeconds)} · {data.Samples.Length:N0} 帧 · 平均 {BitrateMath.FormatKbps(s.AverageKbps)}"
+                + $" · 1 秒峰值 {BitrateMath.FormatKbps(s.Peak1sKbps)}（{BitrateMath.FormatTime(from + s.Peak1sAtSeconds)}）"
+                + $" · GOP 峰值 {BitrateMath.FormatKbps(s.PeakGopKbps)}（{BitrateMath.FormatTime(from + s.PeakGopAtSeconds)}）";
         });
     }
 }

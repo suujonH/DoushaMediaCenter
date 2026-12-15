@@ -1,8 +1,8 @@
 namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
-/// Roughly how long the intro and the credits are (seconds). A filter for showing VMAF without them: measuring and the stored
-/// records always cover the whole file. Both 0 = no filter.
+/// Roughly how long the intro and the credits are (seconds). A filter for showing VMAF and bit rate without them: measuring and
+/// the stored records always cover the whole file, and sizes are always those of the whole file. Both 0 = no filter.
 /// </summary>
 public readonly record struct EdgeSkip(double Intro, double Outro)
 {
@@ -27,7 +27,20 @@ public readonly record struct EdgeSkip(double Intro, double Outro)
         return (start <= 0 || time >= start) && (end >= duration || time < end);
     }
 
-    /// <summary>A copy to show, without the VMAF of the skipped frames; sizes and bit rate stay.</summary>
+    /// <summary>Bit rate of a record's frames that count; the whole record's when none of its parts count.</summary>
+    public double Kbps(QualityRecord record)
+    {
+        if (Intro <= 0 && Outro <= 0)
+            return record.Kbps;
+        var (start, end) = Window(record.SourceDuration);
+        var seconds = record.Spans.Sum(s => Math.Max(0, Math.Min(s.End, end) - Math.Max(s.Start, start)));
+        if (seconds <= 0)
+            return record.Kbps;
+        var skip = this;
+        return record.Frames.Where(f => skip.Counts(f.Time, record.SourceDuration)).Sum(f => (long)f.Size) * 8 / seconds / 1000;
+    }
+
+    /// <summary>A copy to show, without the VMAF of the skipped frames; its sizes stay (see <see cref="Kbps"/> for the bit rate).</summary>
     public QualityRecord Apply(QualityRecord record)
     {
         if (Intro <= 0 && Outro <= 0)

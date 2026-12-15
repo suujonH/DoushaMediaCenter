@@ -53,7 +53,7 @@ public sealed class QualityProbeTask : TrackedTask
     public QualityRecord? Result { get; private set; }
 
     /// <summary>
-    /// Intro and credits, left out of the VMAF shown for this task. Only a filter: everything is measured and stored.
+    /// Intro and credits, left out of the VMAF and bit rate shown for this task. Only a filter: everything is measured and stored.
     /// Set on the UI thread.
     /// </summary>
     public EdgeSkip Skip
@@ -73,7 +73,7 @@ public sealed class QualityProbeTask : TrackedTask
     }
 
     internal static string Describe(QualityRecord record, EdgeSkip skip) =>
-        $"{record.Kbps:0} kbps" + (skip.Apply(record).MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
+        $"{skip.Kbps(record):0} kbps" + (skip.Apply(record).MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
 
     /// <summary>The running task for this key (any scope), if any.</summary>
     public static QualityProbeTask? Find(QualityKey key) =>
