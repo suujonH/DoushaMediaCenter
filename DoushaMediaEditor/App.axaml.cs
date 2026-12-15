@@ -29,8 +29,7 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var path = desktop.Args?.FirstOrDefault(File.Exists);
-            desktop.MainWindow = new DoushaMediaCenter.Views.EditWindow(path);
+            desktop.MainWindow = new DoushaMediaCenter.Views.EditWindow(desktop.Args?.Where(File.Exists).ToList() ?? []);
         }
         base.OnFrameworkInitializationCompleted();
     }

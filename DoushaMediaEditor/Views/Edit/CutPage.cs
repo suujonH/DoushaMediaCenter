@@ -20,7 +20,7 @@ namespace DoushaMediaCenter.Views;
 /// 剪辑: mark time ranges on the original, delete them with a smart cut (EditService.CutAsync), review the result
 /// against the original and save it as a new file (EditorOutput). Owns its player; the window calls <see cref="Shutdown"/> when it closes.
 /// </summary>
-public sealed class CutPage : UserControl
+public sealed class CutPage : UserControl, IEditPage
 {
     private sealed record Item(double Start, double End);
 
@@ -75,6 +75,7 @@ public sealed class CutPage : UserControl
     private List<(double Start, double End)> _cutRemoved = [];
     private CancellationTokenSource? _runCts;
     private (string Path, double At)? _pendingSeek;
+    private (string Path, double At)? _suspended;
     private long _lastSkip;
     private bool _opened;
     private bool _closed;
@@ -87,8 +88,10 @@ public sealed class CutPage : UserControl
     private EditService Svc => App.Current.Edit;
     private double Duration => _geometry.Duration;
 
-    public CutPage(string source, string sessionKey, MediaGeometry geometry)
+    /// <param name="removed">Ranges already marked.</param>
+    public CutPage(string source, string sessionKey, MediaGeometry geometry, IReadOnlyList<(double Start, double End)>? removed = null)
     {
+        _removed = removed?.ToList() ?? [];
         _source = source;
         _key = sessionKey;
         _geometry = geometry;
@@ -97,6 +100,32 @@ public sealed class CutPage : UserControl
         Content = Build();
         Wire();
         Refresh();
+    }
+
+    public bool Running => _runCts != null;
+
+    public bool HasWork => Running || _review || _removed.Count > 0 || _in != null || _out != null;
+
+    /// <summary>The ranges marked for deletion.</summary>
+    public IReadOnlyList<(double Start, double End)> Removed => _removed;
+
+    public void Leave() => _player.Pause();
+
+    /// <summary>Lets go of the original while it is replaced.</summary>
+    public void Suspend()
+    {
+        _suspended = (_player.State.Path ?? _source, _player.State.Position.TotalSeconds);
+        _player.Stop();
+    }
+
+    public void Resume()
+    {
+        if (_suspended is not { } at || _closed)
+            return;
+        _suspended = null;
+        _pendingSeek = at;
+        _player.Pause();
+        _player.Open(at.Path);
     }
 
     // ---- layout ----
@@ -230,7 +259,7 @@ public sealed class CutPage : UserControl
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
-        if (_closed || e.KeyModifiers != KeyModifiers.None || _top?.FocusManager?.GetFocusedElement() is TextBox)
+        if (_closed || !IsEffectivelyVisible || e.KeyModifiers != KeyModifiers.None || _top?.FocusManager?.GetFocusedElement() is TextBox)
             return;
         switch (e.Key)
         {
