@@ -65,7 +65,7 @@ public static class AdoptPackager
             p => onProgress(0.10 * p, "封装视频"), ct);
         onProgress(0.10, "封装视频");
 
-        // ---- audio: per track, two-pass loudnorm like the Worker ----
+        // ---- audio: per track, loudness measured first, then loudnorm ----
         var audioStreams = probe.Audio;
         var audioDirs = new List<(AudioRendition Plan, PackageStream Source, int Kbps, int Channels, double? Loudness, string Dir)>();
         for (var i = 0; i < input.Audio.Count; i++)

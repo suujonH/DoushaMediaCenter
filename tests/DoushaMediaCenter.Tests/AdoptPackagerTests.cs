@@ -124,6 +124,30 @@ public sealed class AdoptPackagerTests : IDisposable
     }
 
     [Fact]
+    public async Task Measured_track_is_normalized_to_the_target()
+    {
+        var clip = Path.Combine(_dir, "quiet.mka");
+        if (!await TryRunFfmpeg("-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20", "-c:a", "flac", clip))
+            return;
+
+        async Task<LoudnessMeasure?> Measure(string file)
+        {
+            var (exit, stderr) = await QualityProbe.RunToolAsync("ffmpeg.exe",
+                PackageArgs.AudioAnalyze(file, new AudioRendition(0, "aac", 192, 1, true, -16, -1.5), true), null, _ => { }, CancellationToken.None);
+            Assert.Equal(0, exit);
+            Assert.NotNull(Loudness.ParseCopiedBytes(stderr));
+            return Loudness.Parse(stderr);
+        }
+
+        var before = await Measure(clip);
+        Assert.NotNull(before);
+        Assert.InRange(before!.InputI, -40, -18);
+        var after = Path.Combine(_dir, "normal.mka");
+        Assert.True(await TryRunFfmpeg("-v", "error", "-y", "-i", clip, "-af", Loudness.ApplyFilter(-16, -1.5, before) + ",aresample=48000", "-c:a", "flac", after));
+        Assert.InRange((await Measure(after))!.InputI, -16.5, -15.5);
+    }
+
+    [Fact]
     public void Probe_parse_matches_the_worker()
     {
         var json = """

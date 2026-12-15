@@ -62,13 +62,13 @@ internal static class PackageArgs
 
     /// <summary>
     /// First pass: output 0 copies the track (its final stats give the source's real bit rate); with measure, output 1 runs
-    /// loudnorm in measuring mode.
+    /// the loudness measurement.
     /// </summary>
     public static IReadOnlyList<string> AudioAnalyze(string source, AudioRendition audio, bool measure)
     {
         var map = $"0:a:{N(audio.TrackIndex)}";
         var args = new List<string> { "-hide_banner", "-nostdin", "-nostats", "-i", source };
-        if (measure) args.AddRange(["-filter_complex", $"[{map}]{Loudness.MeasureFilter(audio.LoudnessTarget, audio.TruePeak)}[ln]"]);
+        if (measure) args.AddRange(["-filter_complex", $"[{map}]{Loudness.MeasureFilter}[ln]"]);
         args.AddRange(["-map", map, "-c:a", "copy", "-f", "null", "-"]);
         if (measure) args.AddRange(["-map", "[ln]", "-f", "null", "-"]);
         return args;

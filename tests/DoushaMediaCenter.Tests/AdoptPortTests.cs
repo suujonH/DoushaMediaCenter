@@ -47,40 +47,47 @@ public class AdoptPortTests
     public void Loudness_CapKbps_NeverAboveSource(int requested, long? source, int expected) =>
         Assert.Equal(expected, Loudness.CapKbps(requested, source));
 
-    [Fact]
-    public void Loudness_Parse_ReadsLastJsonBlock()
+    private static string Ebur128Summary(string i, string threshold, string lra, string peak) => $"""
+        [Parsed_ebur128_0 @ 000001] Summary:
+
+          Integrated loudness:
+            I:         {i} LUFS
+            Threshold: {threshold} LUFS
+
+          Loudness range:
+            LRA:        {lra} LU
+            Threshold: -48.8 LUFS
+            LRA low:   -33.0 LUFS
+            LRA high:  -20.1 LUFS
+
+          True peak:
+            Peak:       {peak} dBFS
+        """;
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void Loudness_Parse_ReadsTheSummary(string newLine)
     {
-        const string stderr = """
-            [Parsed_loudnorm_0 @ 000001]
-            {
-            	"input_i" : "-27.61",
-            	"input_tp" : "-4.47",
-            	"input_lra" : "18.06",
-            	"input_thresh" : "-39.20",
-            	"output_i" : "-16.58",
-            	"target_offset" : "0.58"
-            }
-            """;
-        Assert.Equal(new LoudnessMeasure(-27.61, -4.47, 18.06, -39.20, 0.58), Loudness.Parse(stderr));
+        var stderr = Ebur128Summary("-27.6", "-39.2", "18.1", "-4.5").ReplaceLineEndings(newLine);
+        Assert.Equal(new LoudnessMeasure(-27.6, -4.5, 18.1, -39.2), Loudness.Parse(stderr));
+        Assert.Null(Loudness.Parse("nothing measured"));
     }
 
     [Fact]
-    public void Loudness_Parse_SilenceGivesNull()
-    {
-        const string stderr = """{ "input_i" : "-inf", "input_tp" : "-inf", "input_lra" : "0.00", "input_thresh" : "-70.00", "target_offset" : "inf" }""";
-        Assert.Null(Loudness.Parse(stderr));
-    }
+    public void Loudness_Parse_SilenceGivesNull() =>
+        Assert.Null(Loudness.Parse(Ebur128Summary("-70.0", "0.0", "0.0", "-inf")));
 
     [Fact]
     public void Audio_NormalizesWithMeasureAndCapsRate()
     {
         var plan = new AudioRendition(1, "aac", 192, 2, true, -16, -1.5);
-        var measure = new LoudnessMeasure(-23.1, -4.2, 7.5, -33.4, 0.3);
+        var measure = new LoudnessMeasure(-23.1, -4.2, 7.5, -33.4);
         var args = PackageArgs.Audio("src.mkv", plan, 128, 2, measure, 6, "seg/audio/1");
 
         Assert.Equal("0:a:1", args[IndexOf(args, "-map") + 1]);
         var af = args[IndexOf(args, "-af") + 1];
-        Assert.StartsWith("loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-23.1:measured_TP=-4.2:measured_LRA=7.5:measured_thresh=-33.4:offset=0.3:linear=true", af);
+        Assert.StartsWith("loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-23.1:measured_TP=-4.2:measured_LRA=7.5:measured_thresh=-33.4:linear=true", af);
         Assert.Contains("atrim=start_sample=1024", af);
         Assert.Equal("128k", args[IndexOf(args, "-b:a") + 1]);
         Assert.Equal("make_zero", args[IndexOf(args, "-avoid_negative_ts") + 1]);
@@ -101,7 +108,7 @@ public class AdoptPortTests
         Assert.DoesNotContain("-filter_complex", plain);
         Assert.Equal("copy", plain[IndexOf(plain, "-c:a") + 1]);
         var measured = PackageArgs.AudioAnalyze("s.mkv", plan, true);
-        Assert.Contains("[0:a:2]loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[ln]", measured);
+        Assert.Contains("[0:a:2]ebur128=peak=true:framelog=quiet[ln]", measured);
         Assert.Contains("[ln]", measured);
     }
 
