@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using DoushaMediaCenter.Controls;
+using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
 
 namespace DoushaMediaCenter.Views.Settings;
@@ -19,7 +21,7 @@ public sealed class ScrapeSettingsView : UserControl
 
         form.Section("TMDb");
         var key = form.Text("API Key", () => scrape.TmdbApiKey, v => scrape.TmdbApiKey = v, secret: true, width: 228);
-        form.Tip("themoviedb.org › 设置 › API");
+        ((SettingItem)form.Panel.Children[^1]).HeaderExtra = LinkIcon("https://www.themoviedb.org/settings/api", "申请 API Key");
         AddKeyTest(form, key, async () =>
         {
             var provider = libraries.FindProvider("TmdbMovie")!;
@@ -45,6 +47,34 @@ public sealed class ScrapeSettingsView : UserControl
         advanced.Text("TMDb API 地址", () => scrape.TmdbApiUrl, v => scrape.TmdbApiUrl = v, "https://api.themoviedb.org/3");
         advanced.Text("TMDb 图片地址", () => scrape.TmdbImageUrl, v => scrape.TmdbImageUrl = v, "https://image.tmdb.org/t/p/original");
         Content = form.Panel;
+    }
+
+    /// <summary>A small "open in browser" icon.</summary>
+    private static Button LinkIcon(string url, string tip)
+    {
+        var button = new Button
+        {
+            Padding = new Thickness(4), Background = Avalonia.Media.Brushes.Transparent,
+            Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
+            Content = new PathIcon
+            {
+                Width = 12, Height = 12, Foreground = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#3B82F6")),
+                Data = Avalonia.Media.Geometry.Parse("M14,3 H21 V10 H19 V6.4 L10.4,15 L9,13.6 L17.6,5 H14 Z M3,5 H11 V7 H5 V19 H17 V13 H19 V21 H3 Z"),
+            },
+        };
+        ToolTip.SetTip(button, tip);
+        button.Click += (_, _) =>
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception e)
+            {
+                Log.Warning("Settings", $"Could not open {url}: {e.Message}");
+            }
+        };
+        return button;
     }
 
     /// <summary>A 测试 button after the key's 显示: success (null) plays the green tick, anything else is shown under the row.</summary>

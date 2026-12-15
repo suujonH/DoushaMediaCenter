@@ -16,7 +16,10 @@
                         CornerRadius="{TemplateBinding CornerRadius}"
                         Padding="{TemplateBinding Padding}">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="{TemplateBinding Header}" VerticalAlignment="Center" Margin="0,0,16,0" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,16,0">
+                            <TextBlock Text="{TemplateBinding Header}" VerticalAlignment="Center" />
+                            <ContentPresenter Content="{TemplateBinding HeaderExtra}" VerticalAlignment="Center" />
+                        </StackPanel>
                         <ContentPresenter Grid.Column="1" Content="{TemplateBinding Content}"
                                           ContentTemplate="{TemplateBinding ContentTemplate}"
                                           VerticalAlignment="Center" />

@@ -14,4 +14,14 @@ public class SettingItem : ContentControl
         get => GetValue(HeaderProperty);
         set => SetValue(HeaderProperty, value);
     }
+
+    /// <summary>Optional small control right after the label, e.g. a link icon.</summary>
+    public static readonly StyledProperty<object?> HeaderExtraProperty =
+        AvaloniaProperty.Register<SettingItem, object?>(nameof(HeaderExtra));
+
+    public object? HeaderExtra
+    {
+        get => GetValue(HeaderExtraProperty);
+        set => SetValue(HeaderExtraProperty, value);
+    }
 }
