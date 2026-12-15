@@ -29,7 +29,12 @@ public sealed class ExternalAccessSettingsView : UserControl
         };
         var storages = App.Current.Storages;
         void OnChanged() => Dispatcher.UIThread.Post(Rebuild);
-        AttachedToVisualTree += (_, _) => storages.Changed += OnChanged;
+        // The page is kept while another one is shown: catch up on what changed meanwhile.
+        AttachedToVisualTree += (_, _) =>
+        {
+            storages.Changed += OnChanged;
+            Rebuild();
+        };
         DetachedFromVisualTree += (_, _) => storages.Changed -= OnChanged;
         Rebuild();
     }

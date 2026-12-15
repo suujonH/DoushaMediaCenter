@@ -39,7 +39,12 @@ public sealed class StorageSettingsView : UserControl
 
         Refresh();
         void OnChanged() => Dispatcher.UIThread.Post(Refresh);
-        AttachedToVisualTree += (_, _) => _storages.Changed += OnChanged;
+        // The page is kept while another one is shown: catch up on what changed meanwhile.
+        AttachedToVisualTree += (_, _) =>
+        {
+            _storages.Changed += OnChanged;
+            Refresh();
+        };
         DetachedFromVisualTree += (_, _) => _storages.Changed -= OnChanged;
     }
 
