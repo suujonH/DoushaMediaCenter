@@ -99,6 +99,7 @@ public sealed class QualityStore(string directory)
     private const int FrameBytes = 16;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private readonly object _lock = new();
+    private PendingEncodes? _pending;
 
     public static QualityStore Default { get; } = new(Path.Combine(AppContext.BaseDirectory, "cache", "quality"));
 
@@ -150,6 +151,21 @@ public sealed class QualityStore(string directory)
     }
 
     public string EncodePathOf(QualityKey key) => Path.ChangeExtension(PathOf(key), ".mp4");
+
+    internal const string WorkExtension = ".part";
+
+    /// <summary>The folder of the whole-file encode while it is not finished.</summary>
+    internal string WorkPathOf(QualityKey key) => Path.ChangeExtension(PathOf(key), WorkExtension);
+
+    /// <summary>The whole-file encodes that are not finished.</summary>
+    public PendingEncodes Pending
+    {
+        get
+        {
+            lock (_lock)
+                return _pending ??= new PendingEncodes(this, directory);
+        }
+    }
 
     public bool HasEncode(QualityKey key) => File.Exists(EncodePathOf(key));
 

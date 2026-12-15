@@ -221,6 +221,7 @@ public partial class App : Application
         Storages.Changed += Adoptions.RequestCheck;
         PipelineSettingsChanged += Adoptions.RequestCheck;
         Adoptions.Start();
+        _ = Task.Run(() => QualityStore.Default.Pending.Resume(Tasks, Adoptions, Library.LocalPaths.Find));
         // Placements made by another process (stdio MCP, sync) raise no event here: look again every minute.
         _adoptionTimer = new System.Threading.Timer(_ => Adoptions.RequestCheck(), null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
         PurgeService.Start();

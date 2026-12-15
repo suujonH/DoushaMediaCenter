@@ -155,6 +155,50 @@ internal static class Fmp4
         return next;
     }
 
+    /// <summary>The decode time of the fragment's first sample.</summary>
+    public static long FirstDecodeTime(byte[] moof)
+    {
+        foreach (var traf in Boxes(moof, 8, moof.Length).Where(b => b.Type == "traf"))
+        {
+            if (Find(moof, traf, "tfdt") is { } tfdt)
+                return moof[tfdt.Body] == 1 ? BinaryPrimitives.ReadInt64BigEndian(moof.AsSpan(tfdt.Body + 4)) : U32(moof, tfdt.Body + 4);
+        }
+        throw new InvalidDataException("片段没有 tfdt");
+    }
+
+    /// <summary>Moves one moof box in time and gives it a sequence number. Returns its sample count.</summary>
+    public static int MoveFragment(byte[] moof, long shift, int sequence)
+    {
+        var samples = 0;
+        foreach (var box in Boxes(moof, 8, moof.Length))
+        {
+            if (box.Type == "mfhd")
+                BinaryPrimitives.WriteUInt32BigEndian(moof.AsSpan(box.Body + 4), (uint)sequence);
+            if (box.Type != "traf")
+                continue;
+            foreach (var part in Boxes(moof, box.Body, box.End))
+            {
+                var b = part.Body;
+                if (part.Type == "trun")
+                    samples += (int)U32(moof, b + 4);
+                else if (part.Type == "tfdt" && moof[b] == 1)
+                    BinaryPrimitives.WriteInt64BigEndian(moof.AsSpan(b + 4), BinaryPrimitives.ReadInt64BigEndian(moof.AsSpan(b + 4)) + shift);
+                else if (part.Type == "tfdt")
+                    BinaryPrimitives.WriteUInt32BigEndian(moof.AsSpan(b + 4), checked((uint)(U32(moof, b + 4) + shift)));
+            }
+        }
+        return samples;
+    }
+
+    /// <summary>Time scale and codec setup (stsd) of a moov box: equal for files whose fragments can follow each other.</summary>
+    public static byte[] SampleDescription(byte[] moov)
+    {
+        var at = new Box("moov", 0, 8, moov.Length);
+        foreach (var type in new[] { "trak", "mdia", "minf", "stbl", "stsd" })
+            at = Find(moov, at, type) ?? throw new InvalidDataException($"moov 没有 {type}");
+        return [.. BitConverter.GetBytes(ReadInit(moov).Timescale), .. moov.AsSpan(at.Start, at.Size)];
+    }
+
     static uint ReadFlags(byte[] data, int at) => U32(data, at) & 0xFFFFFF;
 
     static uint U32(byte[] data, int at) => BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(at));

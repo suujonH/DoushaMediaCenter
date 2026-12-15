@@ -70,7 +70,9 @@ public static class QualityProbe
         var chain = FilterChain(plan, rung, encoder);
         const double encodeShare = 0.5;
         var total = spans.Sum(s => s.End - s.Start);
-        var temp = Path.Combine(Path.GetTempPath(), "dousha-quality", Guid.NewGuid().ToString("N"));
+        // A kept whole-file encode works next to its target, where a later session finds it and goes on.
+        var temp = scope == ProbeScope.Full && keepEncodeAs != null ? Path.ChangeExtension(keepEncodeAs, QualityStore.WorkExtension)
+            : Path.Combine(Path.GetTempPath(), "dousha-quality", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
         const string ext = "mkv";
         try
@@ -78,8 +80,19 @@ public static class QualityProbe
             if (scope == ProbeScope.Full)
             {
                 var key = new QualityKey(sha256, QualityId(plan, rung), crf, encoder);
-                var all = await RunFullAsync(source, plan, chain, encodeArgs, hevc ? TenBit : EightBit, temp, key, rung.MaxKbps, duration,
-                    live ?? new LiveProbe(), onProgress, ct);
+                Task<ProbeFrame[]> Encode() => RunFullAsync(source, plan, chain, encodeArgs, hevc ? TenBit : EightBit, temp, key,
+                    rung.MaxKbps, duration, live ?? new LiveProbe(), onProgress, ct);
+                ProbeFrame[] all;
+                try
+                {
+                    all = await Encode();
+                }
+                catch (CannotContinueException e)
+                {
+                    Log.Warning("Quality", $"{e.Message}，从头开始：{Path.GetFileName(source)}");
+                    Directory.Delete(temp, recursive: true);
+                    all = await Encode();
+                }
                 if (keepEncodeAs != null)
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(keepEncodeAs)!);
@@ -165,7 +178,11 @@ public static class QualityProbe
         }
         finally
         {
-            try { Directory.Delete(temp, recursive: true); }
+            try
+            {
+                if (!PendingEncodes.SystemStopping)
+                    Directory.Delete(temp, recursive: true);
+            }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
@@ -176,12 +193,12 @@ public static class QualityProbe
     /// <summary>Segments compared at once when comparing falls behind (starting the tool takes longer than one segment).</summary>
     private const int MaxBatch = 6;
 
-    private static string PartFile(int index) => $"p{index.ToString("00000", Inv)}.mp4";
+    private static string PartFile(int index) => EncodeWork.PartFile(index);
 
     /// <summary>
     /// One encoder run writes the whole file and, through the tee muxer, every closed segment as a file of its own. Finished
-    /// segments are read and compared with the same frames of the source at once; <paramref name="live"/> follows. The whole
-    /// file holds the same packets as the segments, so nothing has to be joined or encoded again.
+    /// segments are read and compared with the same frames of the source at once; <paramref name="live"/> follows. What a crash
+    /// or restart left in <paramref name="temp"/> is taken up: the encoder goes on behind the last closed segment.
     /// </summary>
     private static async Task<ProbeFrame[]> RunFullAsync(string source, TranscodePlan plan, string chain, List<string> encodeArgs,
         string format, string temp, QualityKey key, int maxKbps, double duration, LiveProbe live, Action<double, string> onProgress,
@@ -194,20 +211,43 @@ public static class QualityProbe
         if (!measures)
             Log.Warning("Quality", $"VMAF 未能计算：没有 {VmafTool}");
         // MP4 keeps the encoder's time base for the later lossless fMP4 remux; the frame timing is what the MP4 muxer alone gets.
-        var args = Head();
-        args.AddRange(["-i", source, "-filter_complex", $"[0:V:0]{chain}[e]", "-map", "[e]", "-an", "-sn", "-dn",
-            "-map_metadata", "-1", "-map_chapters", "-1"]);
-        args.AddRange(WithGlobalHeader(encodeArgs));
-        args.AddRange(["-fps_mode", "vfr", "-f", "tee",
-            $"[f=mp4]{FullFile}|[f=segment:segment_time={Math.Max(1, plan.SegmentSeconds).ToString(Inv)}:segment_format=mp4]p%05d.mp4"]);
+        using var work = EncodeWork.Open(temp, string.Join(' ', ["1", .. encodeArgs, chain, plan.SegmentSeconds.ToString(Inv)]));
+        var parts = work.Parts;
+        var compared = work.Compared;
+        // A segment that was not compared and is gone: the whole file is compared at the end instead.
+        if (Enumerable.Range(compared, parts.Count - compared).Any(i => !File.Exists(Path.Combine(temp, PartFile(i)))))
+            measures = false;
+        var resumed = parts.Count;
+        if (resumed > 0)
+            Log.Info("Quality", $"从 {BitrateMath.FormatTime(work.Frames[^1].Time)} 继续整片转码 {Path.GetFileName(source)}");
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        live.Start(key, maxKbps, duration, measures);
-        var encode = RunFfmpegAsync(args, temp, live.Encoded, stop.Token);
+        live.Start(key, maxKbps, duration, measures, work.Frames, compared > 0 ? parts[compared - 1].Start + parts[compared - 1].Count : 0);
+        var encode = Task.CompletedTask;
+        if (work.Total == null)
+        {
+            var from = 0.0;
+            var args = Head();
+            if (resumed > 0)
+            {
+                // Halfway to the next frame. -copyts keeps the source's clock, so all runs share one time line.
+                var (before, last) = (work.Frames[^2].Time, work.Frames[^1].Time);
+                from = last + (last - before) / 2;
+                args.AddRange(["-copyts", "-start_at_zero", "-ss", from.ToString("0.######", Inv)]);
+                encodeArgs = ContinueKeyframes(encodeArgs, plan, 2 * last - before - work.Frames[0].Time, last - before);
+            }
+            args.AddRange(["-i", source, "-filter_complex", $"[0:V:0]{chain}[e]", "-map", "[e]", "-an", "-sn", "-dn",
+                "-map_metadata", "-1", "-map_chapters", "-1"]);
+            args.AddRange(WithGlobalHeader(encodeArgs));
+            work.BeginRun();
+            args.AddRange(["-fps_mode", "vfr", "-f", "tee",
+                $"[f=mp4:movflags=frag_keyframe+delay_moov+default_base_moof]{work.RunFile}"
+                + $"|[f=segment:segment_time={Math.Max(1, plan.SegmentSeconds).ToString(Inv)}:segment_format=mp4"
+                + $":segment_start_number={resumed.ToString(Inv)}]p%05d.mp4"]);
+            encode = RunFfmpegAsync(args, temp, secs => live.Encoded(from + secs), stop.Token);
+        }
         Task<float[]?>? measure = null;
         var modes = new List<VmafSource>();
-        var parts = new List<(int Start, int Count)>();
-        var compared = 0;
         var batchEnd = 0;
         var shift = 0.0;
         try
@@ -217,20 +257,35 @@ public static class QualityProbe
                 // Read before looking for files: after the end every file is complete, before it the newest is still written.
                 var ended = encode.IsCompleted;
                 if (ended)
+                {
                     await encode;
+                    if (work.Total == null)
+                    {
+                        var count = parts.Count;
+                        while (File.Exists(Path.Combine(temp, PartFile(count))))
+                            count++;
+                        work.End(count);
+                    }
+                }
                 while (File.Exists(Path.Combine(temp, PartFile(parts.Count + (ended ? 0 : 1)))))
                 {
                     var sizes = await ReadSizesAsync(Path.Combine(temp, PartFile(parts.Count)), stop.Token);
                     // The segments start later than the source by the encoder's reordering delay.
                     if (parts.Count == 0 && sizes.Count > 0)
                         shift = sizes[0].Time - first;
-                    parts.Add((live.Count, sizes.Count));
-                    live.Add(sizes.Select(p => new ProbeFrame(p.Time - shift, p.Size, float.NaN)));
+                    if (resumed > 0 && parts.Count == resumed && sizes.Count > 0)
+                        CheckGap(work.Frames, sizes[0].Time);
+                    var frames = sizes.Select(p => new ProbeFrame(p.Time - shift, p.Size, float.NaN)).ToList();
+                    live.Add(frames);
+                    work.AddPart(frames);
                 }
                 if (measure is { IsCompleted: true })
                 {
                     if (await measure is { } scores)
+                    {
                         live.SetVmaf(parts[compared].Start, scores);
+                        work.SetScores(batchEnd, scores);
+                    }
                     else
                     {
                         measures = false;
@@ -263,7 +318,12 @@ public static class QualityProbe
             }
         }
 
+        onProgress(live.Progress, "合并整片");
+        // -copyts: a picture that starts later than the sound stays that late.
+        await RunFfmpegAsync([.. Head(), "-copyts", "-i", await work.JoinAsync(ct), "-map", "0:v:0", "-c", "copy", FullFile], temp, _ => { }, ct);
         var file = await ReadSizesAsync(Path.Combine(temp, FullFile), ct);
+        if (resumed > 0 && file.Count != work.Frames.Count)
+            throw new CannotContinueException($"续转后的帧数不符（{file.Count}/{work.Frames.Count}）");
         var vmaf = live.Scores();
         // The scores hold only when the frames really were paired: same number, and the encode starts where the source does.
         var paired = file.Count > 1 && vmaf.Length == file.Count && Math.Abs(file[0].Time - first) < (file[1].Time - file[0].Time) / 2;
@@ -316,6 +376,27 @@ public static class QualityProbe
                 return null;
             }
         }
+    }
+
+    /// <summary>
+    /// The keyframes of a run that goes on <paramref name="offset"/> seconds behind the first frame: where one run would have them.
+    /// ffmpeg counts t from the run's own first frame, which is a keyframe anyway.
+    /// </summary>
+    internal static List<string> ContinueKeyframes(List<string> encodeArgs, TranscodePlan plan, double offset, double frame)
+    {
+        var seconds = Math.Max(1, plan.SegmentSeconds);
+        var next = (long)Math.Floor((offset + frame / 2) / seconds) + 1;
+        var args = encodeArgs.ToList();
+        args[args.IndexOf("-force_key_frames") + 1] = string.Create(Inv, $"expr:gte(t+{offset:0.######},(n_forced+{next})*{seconds})");
+        return args;
+    }
+
+    /// <summary>Guards against a source that cannot be read on from where the encode stopped: no film with a hole.</summary>
+    private static void CheckGap(List<ProbeFrame> done, double next)
+    {
+        var (before, last) = (done[^2].Time, done[^1].Time);
+        if (next <= last || next - last > Math.Max(1, 5 * (last - before)))
+            throw new CannotContinueException($"无法从 {BitrateMath.FormatTime(last)} 继续");
     }
 
     /// <summary>"18:08 / 40:20 · 9.2x · 剩余 2:24".</summary>

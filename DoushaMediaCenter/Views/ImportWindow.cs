@@ -918,7 +918,8 @@ public sealed class ImportWindow : ChromeWindow
             StartProbeFor(row, q, (double)value, Encoder, scope);
     }
 
-    private QualityProbeTask? StartProbeFor(ImportRow row, QualityChoice q, double crf, ProbeEncoder encoder, ProbeScope scope, bool choose = true)
+    private QualityProbeTask? StartProbeFor(ImportRow row, QualityChoice q, double crf, ProbeEncoder encoder, ProbeScope scope, bool choose = true,
+        bool set = false)
     {
         if (row.Sha256 is not { } sha || row.Duration is not { } duration || duration <= 0)
             return null;
@@ -932,7 +933,7 @@ public sealed class ImportWindow : ChromeWindow
             ShowResults();
             return null;
         }
-        var task = QualityProbeTask.Start(App.Current.Tasks, key, row.Path, row.Name, q.Plan, q.Rung, scope, duration, TestSettings, _skip);
+        var task = QualityProbeTask.Start(App.Current.Tasks, key, row.Path, row.Name, q.Plan, q.Rung, scope, duration, TestSettings, _skip, set);
         if (!_probes.Contains(task))
         {
             _probes.Add(task);
@@ -1020,7 +1021,7 @@ public sealed class ImportWindow : ChromeWindow
                 await test.Completion;
             if (!QualityStore.Default.HasFull(key) || !QualityStore.Default.HasEncode(key))
             {
-                if (_closed || StartProbeFor(row, q, crf, encoder, ProbeScope.Full) is not { } task || await task.Completion != TaskState.Completed)
+                if (_closed || StartProbeFor(row, q, crf, encoder, ProbeScope.Full, set: true) is not { } task || await task.Completion != TaskState.Completed)
                     return;
             }
             else
@@ -1039,6 +1040,11 @@ public sealed class ImportWindow : ChromeWindow
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         {
             Log.Warning("Import", $"Could not set the encode of {row.Name}: {e.Message}");
+        }
+        finally
+        {
+            if (QualityProbeTask.Find(key) is not { IsActive: true })
+                QualityStore.Default.Pending.Remove(key);
         }
     }
 

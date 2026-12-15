@@ -88,17 +88,32 @@ public sealed class QualityProbeTask : TrackedTask
         Running.Values.Where(t => t.Key.Sha256 == sha256 && t.IsActive).OrderBy(t => t.CreatedAt).ToList();
 
     /// <summary>The running task for this key, else a new one enqueued in <paramref name="tasks"/>.</summary>
+    /// <param name="set">The caller sets the whole-file encode afterwards and then removes it from <see cref="QualityStore.Pending"/>.</param>
     public static QualityProbeTask Start(TaskCenter tasks, QualityKey key, string source, string fileName, TranscodePlan plan,
-        VideoRung rung, ProbeScope scope, double duration, QualityTestSettings? sampling = null, EdgeSkip skip = default)
+        VideoRung rung, ProbeScope scope, double duration, QualityTestSettings? sampling = null, EdgeSkip skip = default, bool set = false)
     {
+        var pending = QualityStore.Default.Pending;
+        if (scope == ProbeScope.Full && Find(key) is null or { Scope: ProbeScope.Full })
+            pending.Put(new PendingEncode(key, source, SizeOf(source), fileName, plan, rung, duration, set, DateTimeOffset.UtcNow));
         if (Find(key) is { } running)
             return running;
         var task = new QualityProbeTask(key, source, fileName, plan, rung, scope, duration, sampling, skip);
         Running[key] = task;
         tasks.Enqueue(task);
-        _ = task.Completion.ContinueWith(_ => Running.TryRemove(new KeyValuePair<QualityKey, QualityProbeTask>(key, task)),
-            TaskScheduler.Default);
+        _ = task.Completion.ContinueWith(done =>
+        {
+            Running.TryRemove(new KeyValuePair<QualityKey, QualityProbeTask>(key, task));
+            // A finished one that is to be set stays until that is done too.
+            if (scope == ProbeScope.Full && (done.Result != TaskState.Completed || pending.Get(key) is not { Set: true }))
+                pending.Remove(key);
+        }, TaskScheduler.Default);
         return task;
+    }
+
+    private static long SizeOf(string path)
+    {
+        try { return new FileInfo(path).Length; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return -1; }
     }
 
     protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)

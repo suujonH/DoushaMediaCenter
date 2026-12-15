@@ -20,12 +20,20 @@ public sealed class LiveProbe
     private double _encoded;
     private double _measured;
     private bool _measures;
+    private double _encodedBefore;
+    private double _measuredBefore;
 
-    internal void Start(QualityKey key, int maxKbps, double duration, bool measures)
+    /// <param name="done">The frames of an earlier session, the first <paramref name="scored"/> of them compared.</param>
+    internal void Start(QualityKey key, int maxKbps, double duration, bool measures, IReadOnlyList<ProbeFrame>? done = null, int scored = 0)
     {
         lock (_lock)
         {
             (_key, _maxKbps, _duration, _measures) = (key, maxKbps, duration, measures);
+            // What an earlier session did counts as progress, not as speed.
+            _frames.Clear();
+            _frames.AddRange(done ?? []);
+            _encoded = _encodedBefore = _frames.Count > 0 ? Math.Min(duration, _frames[^1].Time) : 0;
+            _measured = _measuredBefore = scored > 0 ? Math.Min(duration, _frames[scored - 1].Time) : 0;
             _watch.Restart();
         }
     }
@@ -97,10 +105,11 @@ public sealed class LiveProbe
             if (_key == null)
                 return null;
             var elapsed = _watch.Elapsed.TotalSeconds;
-            var speed = elapsed > 0 ? _encoded / elapsed : 0;
+            var speed = elapsed > 0 ? (_encoded - _encodedBefore) / elapsed : 0;
             double? left = speed > 0 ? (_duration - _encoded) / speed : null;
             if (left != null && _measures)
-                left = _measured > 0 ? Math.Max(left.Value, (_duration - _measured) * elapsed / _measured) : null;
+                left = _measured > _measuredBefore
+                    ? Math.Max(left.Value, (_duration - _measured) * elapsed / (_measured - _measuredBefore)) : null;
             QualityRecord? record = null;
             if (withRecord && _frames.Count > 1)
             {
