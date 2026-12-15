@@ -245,7 +245,14 @@ public sealed class ImportWindow : ChromeWindow
                 FillQuality();
         };
         var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { status, result } };
-        return new StackPanel { Spacing = 1, Margin = new Avalonia.Thickness(2, 4), Children = { name, detail, line, bar } };
+        var spinner = new BusyIcon { Margin = new Avalonia.Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
+        spinner.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsWorking)));
+        Grid.SetColumn(spinner, 1);
+        var text = new StackPanel { Spacing = 1, Children = { name, detail, line, bar } };
+        return new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Avalonia.Thickness(2, 4), Children = { text, spinner },
+        };
     }
 
     private IReadOnlyList<ImportRow> SelectedRows() => _list.SelectedItems?.OfType<ImportRow>().ToList() ?? [];
@@ -360,7 +367,11 @@ public sealed class ImportWindow : ChromeWindow
             return;
         _tick++;
         foreach (var row in _rows)
+        {
             Advance(row);
+            row.IsWorking = row.IsBusy || row.Setting is { Working: true }
+                            || (row.Sha256 is { } sha && (_adoptingShas.Contains(sha) || QualityProbeTask.IsRunning(sha)));
+        }
         // Live data changes every second; settled data is read once.
         if (_tick % 3 == 0 || (_shown != null && !_packets.ContainsKey(_shown)))
             RefreshChart();
@@ -468,10 +479,11 @@ public sealed class ImportWindow : ChromeWindow
             {
                 if (App.Current.Adoptions.Store.Get(sha) is not { State: not AdoptionState.Failed } a)
                     return null;
+                var working = a.State is AdoptionState.Packaging or AdoptionState.Uploading;
                 if (current?.Id == a.Id)
-                    return current;
+                    return current with { Working = working };
                 var record = QualityStore.Default.Load(new QualityKey(sha, a.Quality, a.Crf, a.Encoder));
-                return new RowSetting(a.Id, a.Quality, a.Crf, RowSetting.Describe(a.Crf, record));
+                return new RowSetting(a.Id, a.Quality, a.Crf, RowSetting.Describe(a.Crf, record), working);
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
@@ -972,7 +984,8 @@ public sealed class ImportWindow : ChromeWindow
 }
 
 /// <summary>The encode set as a file's transcode, as the list shows it.</summary>
-internal sealed record RowSetting(string Id, string Quality, double Crf, string Text)
+/// <param name="Working">It is being packaged or uploaded.</param>
+internal sealed record RowSetting(string Id, string Quality, double Crf, string Text, bool Working)
 {
     internal static string Describe(double crf, QualityRecord? record) =>
         $"CRF {QualityProbe.CrfText(crf)}"
@@ -987,6 +1000,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     private double? _duration;
     private double _progress;
     private bool _isBusy;
+    private bool _isWorking;
     private bool _isIndeterminate;
     private MetadataGroup? _group;
     private RowSetting? _setting;
@@ -1038,6 +1052,8 @@ public sealed class ImportRow : INotifyPropertyChanged
     public string StatusText { get => _statusText; private set => Set(ref _statusText, value); }
     public double Progress { get => _progress; private set => Set(ref _progress, value); }
     public bool IsBusy { get => _isBusy; private set => Set(ref _isBusy, value); }
+    /// <summary>Being read, tested, encoded, packaged or uploaded; shows the spinner.</summary>
+    public bool IsWorking { get => _isWorking; internal set => Set(ref _isWorking, value); }
     public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
     public MetadataGroup? Group { get => _group; internal set => _group = value; }
 

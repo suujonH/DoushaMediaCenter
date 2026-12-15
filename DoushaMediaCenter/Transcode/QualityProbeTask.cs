@@ -46,6 +46,10 @@ public sealed class QualityProbeTask : TrackedTask
     public static QualityProbeTask? Find(QualityKey key) =>
         Running.TryGetValue(key, out var task) && task.IsActive ? task : null;
 
+    /// <summary>Whether a test or whole-file encode of this file is running (not just queued).</summary>
+    public static bool IsRunning(string sha256) =>
+        Running.Values.Any(t => t.Key.Sha256 == sha256 && t.ScheduledState == TaskState.Running);
+
     /// <summary>The running task for this key, else a new one enqueued in <paramref name="tasks"/>.</summary>
     public static QualityProbeTask Start(TaskCenter tasks, QualityKey key, string source, string fileName, TranscodePlan plan,
         VideoRung rung, ProbeScope scope, double duration)
