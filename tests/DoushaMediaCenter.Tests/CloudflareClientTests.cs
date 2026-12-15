@@ -218,7 +218,7 @@ public sealed class CloudflareClientTests : IDisposable
     {
         StorageClients.Cloudflare = () => new CloudflareSettings { ApiToken = Token, TokenId = "tok123", AccountId = "acc456", Verified = true };
         var record = StorageRecord.New(StorageKind.R2) with { Bucket = "media" };
-        Assert.Equal("media · R2", record.Location);
+        Assert.Equal("media", record.Location);
 
         var client = Assert.IsType<S3Storage>(StorageClients.Create(record));
         var s3 = (AmazonS3Client)typeof(S3Storage).GetField("_client", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(client)!;
