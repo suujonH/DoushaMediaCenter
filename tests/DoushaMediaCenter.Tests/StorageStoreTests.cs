@@ -190,6 +190,15 @@ public sealed class StorageStoreTests : IDisposable
         Assert.Equal(6, count);
     }
 
+    [Theory]
+    [InlineData("s3.us-east-005.backblazeb2.com", "media(Backblazeb2)")]
+    [InlineData("s3.amazonaws.com", "media(Amazonaws)")]
+    [InlineData("s3.example.com.cn:9000", "media(Example)")]
+    [InlineData("192.168.1.5:9000", "media(192.168.1.5)")]
+    [InlineData("nas:9000", "media(nas)")]
+    public void An_S3_location_names_the_bucket_and_the_provider(string endpoint, string expected) =>
+        Assert.Equal(expected, (StorageRecord.New(StorageKind.S3) with { Bucket = "media", Endpoint = endpoint }).Location);
+
     [Fact]
     public void Rename_changes_only_the_name()
     {

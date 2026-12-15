@@ -76,7 +76,7 @@ public sealed class StorageSettingsView : UserControl
         Place(new TextBlock { Text = storage.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center }, 0);
         Place(new TextBlock { Text = storage.KindText, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center }, 1);
         var location = new TextBlock { Text = storage.Location, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-        ToolTip.SetTip(location, storage.Location);
+        ToolTip.SetTip(location, storage.Kind == StorageKind.S3 ? $"{storage.Bucket} · {storage.Endpoint}" : storage.Location);
         Place(location, 2);
 
         var tags = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
