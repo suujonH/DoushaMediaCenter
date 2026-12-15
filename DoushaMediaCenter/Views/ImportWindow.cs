@@ -169,11 +169,6 @@ public sealed class ImportWindow : ChromeWindow
         var menu = new ContextMenu { ItemsSource = new[] { testItem, fullItem } };
         menu.Opening += (_, _) => testItem.IsEnabled = fullItem.IsEnabled = SelectedRows().Any(Eligible);
         _list.ContextMenu = menu;
-        var tip = new TextBlock { Text = "Delete 键从列表移除", FontSize = 11, Opacity = 0.5, Margin = new Avalonia.Thickness(0, 4, 0, 0) };
-        var left = new DockPanel();
-        DockPanel.SetDock(tip, Avalonia.Controls.Dock.Bottom);
-        left.Children.Add(tip);
-        left.Children.Add(_list);
 
         _ok = new Button { Content = "确定", IsDefault = true, Padding = new Avalonia.Thickness(18, 5), Classes = { "accent" } };
         _cancel = new Button { Content = "取消", IsCancel = true, Padding = new Avalonia.Thickness(16, 5) };
@@ -190,7 +185,7 @@ public sealed class ImportWindow : ChromeWindow
             ColumnDefinitions = new ColumnDefinitions("340,*"), RowDefinitions = new RowDefinitions("*,Auto"),
             Margin = new Avalonia.Thickness(12, 4, 12, 12),
         };
-        root.Children.Add(left);
+        root.Children.Add(_list);
         root.Children.Add(right);
         Grid.SetRow(bottom, 1);
         Grid.SetColumnSpan(bottom, 2);
@@ -310,8 +305,7 @@ public sealed class ImportWindow : ChromeWindow
 
     private void UpdateSummary()
     {
-        var count = Addable().Count;
-        _summary.Text = count == 0 ? "没有可加入的视频" : $"确定后将 {count} 个视频加入转码列表";
+        _summary.Text = Addable().Count == 0 ? "没有可加入的视频" : "";
     }
 
     /// <summary>Adds the listed files (those still reading are added once read) and closes.</summary>
