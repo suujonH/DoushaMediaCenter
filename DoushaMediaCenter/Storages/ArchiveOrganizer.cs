@@ -198,6 +198,9 @@ public sealed class ArchiveOrganizer(ResourceDatabase database, StorageStore sto
         protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
         {
             await owner.RunMovesAsync(archive, moves, progress, cancellationToken);
+            // When episodes move up by one, each target was still held by the next file and got a " (2)": now it is free.
+            for (var pass = 0; pass < 3 && owner.Plan(out var now) is { Count: > 0 } rest && now?.Id == archive.Id; pass++)
+                await owner.RunMovesAsync(now, rest, progress, cancellationToken);
         }
     }
 }

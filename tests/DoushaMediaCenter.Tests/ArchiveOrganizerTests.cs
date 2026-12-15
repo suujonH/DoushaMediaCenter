@@ -217,6 +217,25 @@ public sealed class ArchiveOrganizerTests : IDisposable
     }
 
     [Fact]
+    public async Task Episodes_moving_up_by_one_take_over_each_others_names()
+    {
+        var media = _library.CreateItem(ItemRecord.New(_lib.Id, null, ItemKind.Collection, "剧") with { SortOrder = -1 });
+        var season = _library.CreateItem(ItemRecord.New(_lib.Id, media.Id, ItemKind.Session, "第一季") with { SortOrder = -1, Number = 1 });
+        var files = Enumerable.Range(0, 4).Select(_ => AddFile()).ToList();
+        foreach (var file in files)
+            Video("集", season.Id, file);
+        string Name(int n) => $"剧/Season 01/剧 - S01E0{n}.mkv";
+        Pass();
+        await Eventually(() => files.Select((f, i) => KeyOf(f) == Name(i + 1)).All(x => x), "the first names");
+
+        var first = _library.CreateItem(ItemRecord.New(_lib.Id, season.Id, ItemKind.Video, "无文件") with { SortOrder = -1 });
+        _library.MoveItem(first.Id, _lib.Id, season.Id, 0);
+        Pass();
+        await Eventually(() => files.Select((f, i) => KeyOf(f) == Name(i + 2)).All(x => x), "the shifted names");
+        Assert.All(files, f => Assert.Equal(f.Bytes, File.ReadAllBytes(PathOf(KeyOf(f)!))));
+    }
+
+    [Fact]
     public async Task A_chosen_folder_takes_the_files_and_the_default_brings_them_back()
     {
         var media = _library.CreateItem(ItemRecord.New(_lib.Id, null, ItemKind.Collection, "剧") with { SortOrder = -1, Year = 2023 });
