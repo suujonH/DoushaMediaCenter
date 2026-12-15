@@ -118,17 +118,13 @@ public sealed class AddStorageWindow : ChromeWindow
     private void ShowR2()
     {
         var cloudflare = App.Current.Pipeline.Value.Cloudflare;
-        var bucket = new ComboBox { IsEditable = true, PlaceholderText = "选择或输入 Bucket 名称", HorizontalAlignment = HorizontalAlignment.Stretch };
-        var create = new Button { Content = "新建", Padding = new Thickness(10, 5), VerticalAlignment = VerticalAlignment.Bottom };
+        var bucket = new ComboBox { IsEditable = true, PlaceholderText = "选择或输入 Bucket 名称，不存在时自动创建", HorizontalAlignment = HorizontalAlignment.Stretch };
         var prefix = new TextBox { PlaceholderText = "archive", Width = 280, HorizontalAlignment = HorizontalAlignment.Left };
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-        row.Children.Add(new StackPanel
+        var row = new StackPanel
         {
             Spacing = 4,
             Children = { new TextBlock { Text = "Bucket", FontWeight = FontWeight.SemiBold }, bucket },
-        });
-        Grid.SetColumn(create, 1);
-        row.Children.Add(create);
+        };
         var advanced = new Expander
         {
             Header = "高级",
@@ -160,17 +156,12 @@ public sealed class AddStorageWindow : ChromeWindow
         Closed += (_, _) => http.Dispose();
         _prepare = (storage, ct) => R2BucketSetup.PrepareAsync(client, accountId, Name()!, storage.IsEmptyAsync, ct);
 
-        async Task LoadAsync(string? select)
+        async Task LoadAsync()
         {
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                var names = await client.ListBucketsAsync(accountId, timeout.Token);
-                bucket.ItemsSource = names;
-                if (select != null)
-                    bucket.SelectedItem = names.FirstOrDefault(x => x == select);
-                if (select != null && bucket.SelectedItem == null)
-                    bucket.Text = select;
+                bucket.ItemsSource = await client.ListBucketsAsync(accountId, timeout.Token);
             }
             catch (Exception e)
             {
@@ -179,29 +170,7 @@ public sealed class AddStorageWindow : ChromeWindow
             }
         }
 
-        create.Click += async (_, _) =>
-        {
-            var dialog = new NamePromptDialog("新建 Bucket", "");
-            if (!await dialog.ShowDialog<bool>(this))
-                return;
-            create.IsEnabled = false;
-            _status.Foreground = null;
-            _status.Text = "创建中…";
-            try
-            {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                await client.CreateBucketAsync(accountId, dialog.NameText, timeout.Token);
-                _status.Text = "";
-                await LoadAsync(dialog.NameText);
-            }
-            catch (Exception e)
-            {
-                _status.Foreground = new SolidColorBrush(Color.Parse("#E5484D"));
-                _status.Text = e is OperationCanceledException ? "连接超时" : e.Message;
-            }
-            create.IsEnabled = true;
-        };
-        _ = LoadAsync(null);
+        _ = LoadAsync();
     }
 
     private void ShowLocal()
