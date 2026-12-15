@@ -87,7 +87,7 @@ public sealed class QualityTestDialog : ChromeWindow
         var complete = _seconds.Value != null && _spans.Value != null && _skipStart.Value != null && _skipEnd.Value != null;
         var tooMuch = _skipStart.Value + _skipEnd.Value > (decimal)QualityTestSettings.MaxSkip;
         _ok.IsEnabled = complete && !tooMuch;
-        _note.Text = tooMuch ? $"跳过的部分合计不能超过 {QualityTestSettings.MaxSkip:0}%" : "CRF 都不勾选时，测试窗口里当前的 CRF";
+        _note.Text = tooMuch ? $"跳过的部分合计不能超过 {QualityTestSettings.MaxSkip:0}%" : "「测试全部」会测勾选的 CRF；都不勾选时，只测当前的 CRF";
     }
 
     private QualityTestSettings Read() => new QualityTestSettings

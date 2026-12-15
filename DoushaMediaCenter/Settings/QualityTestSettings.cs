@@ -18,7 +18,7 @@ public sealed class QualityTestSettings
     /// <summary>Percent of the duration left out at the end.</summary>
     public double SkipEnd { get; set; } = 5;
 
-    /// <summary>CRFs one press of 测试 measures; empty = the one chosen in the window.</summary>
+    /// <summary>CRFs 测试全部 measures; empty = the file's current one. 测试 alone measures only the current one.</summary>
     public List<int> Crfs { get; set; } = [];
 
     /// <summary>A copy with every value in its range (the file can be edited by hand).</summary>

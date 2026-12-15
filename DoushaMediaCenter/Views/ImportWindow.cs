@@ -43,6 +43,7 @@ public sealed class ImportWindow : ChromeWindow
     private readonly NumericUpDown _crf = new() { Minimum = 0, Maximum = 51, Increment = 1, FormatString = "0.#", Width = 110 };
     private readonly ComboBox _encoder = new() { ItemsSource = new[] { "GPU", "CPU" }, SelectedIndex = 0, Width = 80 };
     private readonly SplitButton _test = new() { Content = "测试" };
+    private readonly MenuItem _testAll = new() { Header = "测试全部" };
     private readonly Button _full = new() { Content = "转码整片", MinWidth = 84, HorizontalContentAlignment = HorizontalAlignment.Center };
     /// <summary>Everything this window is working on, as one thin line under the list.</summary>
     private readonly ProgressBar _overall = new()
@@ -136,10 +137,11 @@ public sealed class ImportWindow : ChromeWindow
                 RememberChoice();
         };
         _encoder.SelectionChanged += (_, _) => UpdateFull();
-        _test.Click += (_, _) => StartTests();
+        _test.Click += (_, _) => StartProbe(ProbeScope.Sample);
         var testSettings = new MenuItem { Header = "设置…" };
         testSettings.Click += (_, _) => _ = EditTestSettingsAsync();
-        _test.Flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight, Items = { testSettings } };
+        _testAll.Click += (_, _) => _ = TestAllAsync(_shown is { } row ? [row] : []);
+        _test.Flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight, Items = { _testAll, testSettings } };
         _full.Click += (_, _) =>
         {
             if (CurrentKey() is { } key && QualityProbeTask.Find(key) is { Scope: ProbeScope.Full } task)
@@ -179,9 +181,9 @@ public sealed class ImportWindow : ChromeWindow
             _list.SelectedIndex = Math.Min(index, _rows.Count - 1);
             UpdateSummary();
         };
-        var testItem = new MenuItem { Header = "测试…" };
+        var testItem = new MenuItem { Header = "测试全部" };
         var fullItem = new MenuItem { Header = "转码整片" };
-        testItem.Click += (_, _) => _ = TestSelectedAsync();
+        testItem.Click += (_, _) => _ = TestAllAsync(SelectedRows());
         fullItem.Click += (_, _) => _ = FullSelectedAsync();
         var menu = new ContextMenu { ItemsSource = new[] { testItem, fullItem } };
         menu.Opening += (_, _) => testItem.IsEnabled = fullItem.IsEnabled = SelectedRows().Any(Eligible);
@@ -774,21 +776,6 @@ public sealed class ImportWindow : ChromeWindow
 
     private static QualityTestSettings TestSettings => App.Current.AppSettings.Value.QualityTest.Normalized();
 
-    /// <summary>测试: the shown file at the bottom quality and every CRF of the test settings (none set: the bottom CRF).</summary>
-    private void StartTests()
-    {
-        var crfs = TestSettings.Crfs;
-        if (crfs.Count == 0)
-        {
-            StartProbe(ProbeScope.Sample);
-            return;
-        }
-        if (_shown is not { } row || _quality.SelectedItem is not QualityChoice q)
-            return;
-        foreach (var crf in crfs)
-            StartProbeFor(row, q, crf, Encoder, ProbeScope.Sample, choose: crfs.Count == 1);
-    }
-
     private async Task EditTestSettingsAsync()
     {
         if (await QualityTestDialog.ShowAsync(this, TestSettings, (double)(_crf.Value ?? 0)) is not { } settings)
@@ -801,8 +788,8 @@ public sealed class ImportWindow : ChromeWindow
     private void UpdateTestTip()
     {
         var s = TestSettings;
-        ToolTip.SetTip(_test, $"在片中均匀取 {s.Spans} 段、每段 {s.SpanSeconds:0.#} 秒编码，测码率和 VMAF"
-                              + (s.Crfs.Count > 0 ? $"\nCRF {string.Join("、", s.Crfs)}" : ""));
+        ToolTip.SetTip(_test, $"用当前 CRF，在片中均匀取 {s.Spans} 段、每段 {s.SpanSeconds:0.#} 秒编码，测码率和 VMAF");
+        ToolTip.SetTip(_testAll, s.Crfs.Count > 0 ? $"CRF {string.Join("、", s.Crfs)}" : "设置里没有勾选 CRF，只测当前的 CRF");
     }
 
     private void StartProbe(ProbeScope scope)
@@ -835,35 +822,33 @@ public sealed class ImportWindow : ChromeWindow
         ShowResults();
     }
 
-    /// <summary>Right-click 测试: a GPU test at one quality and CRF for every selected file.</summary>
-    private async Task TestSelectedAsync()
+    /// <summary>
+    /// 测试全部 for the given files: the bottom quality and CPU/GPU at every CRF of the test settings (none set: each file's own CRF).
+    /// </summary>
+    private async Task TestAllAsync(IReadOnlyList<ImportRow> rows)
     {
-        var rows = SelectedRows().Where(Eligible).ToList();
-        if (rows.Count == 0)
+        if (_quality.SelectedItem is not QualityChoice current)
             return;
-        var first = rows[0];
-        var qualities = await LoadQualitiesAsync(first);
-        if (_closed || qualities.Count == 0)
-            return;
-        var result = await ImportTestDialog.ShowAsync(this,
-            qualities.Select(q => (q.Rung.Id, QualityProbe.QualityName(q.Rung), q.Rung.Crf)).ToList(), first.ChosenCrf);
-        if (result == null || _closed)
-            return;
+        var rungId = current.Rung.Id;
+        var encoder = Encoder;
+        var crfs = TestSettings.Crfs;
         var skipped = 0;
-        foreach (var row in rows)
+        foreach (var row in rows.Where(Eligible).ToList())
         {
             var list = await LoadQualitiesAsync(row);
             if (_closed)
                 return;
-            var found = list.Where(x => x.Rung.Id == result.RungId).Select(x => ((TranscodePlan, VideoRung)?)x).FirstOrDefault();
+            var found = list.Where(x => x.Rung.Id == rungId).Select(x => ((TranscodePlan, VideoRung)?)x).FirstOrDefault();
             if (found is not { } item)
             {
                 skipped++;
                 continue;
             }
             var (plan, rung) = item;
-            StartProbeFor(row, new QualityChoice(plan, rung, QualityProbe.QualityId(plan, rung), QualityProbe.QualityName(rung)),
-                result.Crf, ProbeEncoder.Gpu, ProbeScope.Sample);
+            var q = new QualityChoice(plan, rung, QualityProbe.QualityId(plan, rung), QualityProbe.QualityName(rung));
+            var own = row.ChosenQuality == q.Id && row.ChosenCrf is { } c ? c : rung.Crf;
+            foreach (var crf in crfs.Count > 0 ? crfs.Select(x => (double)x) : [own])
+                StartProbeFor(row, q, crf, encoder, ProbeScope.Sample, choose: false);
         }
         if (skipped > 0)
             _probeStatus.Text = $"{skipped} 个文件没有这个质量，已跳过";
