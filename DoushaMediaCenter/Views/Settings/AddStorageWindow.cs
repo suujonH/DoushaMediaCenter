@@ -28,7 +28,9 @@ public sealed class AddStorageWindow : ChromeWindow
     {
         Title = "添加存储";
         Width = 800;
-        Height = 600;
+        // Low for the type buttons, taller for a form; a form that needs more scrolls.
+        SizeToContent = SizeToContent.Height;
+        MaxHeight = 640;
         CanResize = false;
         CanMinimize = false;
         CanMaximize = false;
@@ -59,7 +61,7 @@ public sealed class AddStorageWindow : ChromeWindow
         _back.IsVisible = false;
         _add.IsVisible = false;
         _status.Text = "";
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(0, 24), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         var r2Ready = App.Current.Pipeline.Value.Cloudflare.R2Ready;
         buttons.Children.Add(TypeButton("Cloudflare R2", () => _ = OpenR2Async(r2Ready), r2Ready ? "#2D7FF9" : "#8A8F98"));
         buttons.Children.Add(TypeButton("本地目录或 NAS", ShowLocal));
