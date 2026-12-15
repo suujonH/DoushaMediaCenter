@@ -58,7 +58,8 @@ public sealed class AddMediaWindow : ChromeWindow
         {
             ItemsSource = _files,
             SelectionMode = SelectionMode.Multiple | SelectionMode.Toggle,
-            ItemTemplate = new FuncDataTemplate<FileRow>((row, _) => FileView(row)),
+            // Avalonia builds the row once more with null when it leaves the list.
+            ItemTemplate = new FuncDataTemplate<FileRow>((row, _) => row == null ? null : FileView(row)),
             Background = Brushes.Transparent,
         };
         _fileList.SelectionChanged += (_, _) => OnFilesChanged();

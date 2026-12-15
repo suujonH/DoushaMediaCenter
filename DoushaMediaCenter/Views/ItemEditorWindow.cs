@@ -67,7 +67,7 @@ public sealed class ItemEditorWindow : ChromeWindow
         else
         {
             panel.Children.Add(Header("子项目（视频、图片、音乐的顺序）"));
-            _children.ItemTemplate = new FuncDataTemplate<ItemRecord>((child, _) => new StackPanel
+            _children.ItemTemplate = new FuncDataTemplate<ItemRecord>((child, _) => child == null ? null : new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 8,
                 Children =
