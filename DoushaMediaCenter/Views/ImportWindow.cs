@@ -184,7 +184,7 @@ public sealed class ImportWindow : ChromeWindow
             UpdateSummary();
         };
         var testItem = new MenuItem { Header = "测试全部" };
-        var fullItem = new MenuItem { Header = "转码整片" };
+        var fullItem = new MenuItem { Header = "转码整片…" };
         testItem.Click += (_, _) => _ = TestAllAsync(SelectedRows());
         fullItem.Click += (_, _) => _ = FullSelectedAsync();
         var menu = new ContextMenu { ItemsSource = new[] { testItem, fullItem } };
@@ -918,10 +918,10 @@ public sealed class ImportWindow : ChromeWindow
             StartProbeFor(row, q, (double)value, Encoder, scope);
     }
 
-    private void StartProbeFor(ImportRow row, QualityChoice q, double crf, ProbeEncoder encoder, ProbeScope scope, bool choose = true)
+    private QualityProbeTask? StartProbeFor(ImportRow row, QualityChoice q, double crf, ProbeEncoder encoder, ProbeScope scope, bool choose = true)
     {
         if (row.Sha256 is not { } sha || row.Duration is not { } duration || duration <= 0)
-            return;
+            return null;
         var key = new QualityKey(sha, q.Id, crf, encoder);
         // A full measurement already answers a test of the same key.
         if (scope == ProbeScope.Sample && QualityStore.Default.Load(key) is { Scope: ProbeScope.Full })
@@ -930,7 +930,7 @@ public sealed class ImportWindow : ChromeWindow
             if (choose)
                 Choose(row, q.Id, crf);
             ShowResults();
-            return;
+            return null;
         }
         var task = QualityProbeTask.Start(App.Current.Tasks, key, row.Path, row.Name, q.Plan, q.Rung, scope, duration, TestSettings, _skip);
         if (!_probes.Contains(task))
@@ -940,6 +940,7 @@ public sealed class ImportWindow : ChromeWindow
         }
         _drawn.Add(key);
         ShowResults();
+        return task;
     }
 
     /// <summary>
@@ -975,15 +976,21 @@ public sealed class ImportWindow : ChromeWindow
         ShowResults();
     }
 
-    /// <summary>Right-click 转码整片: the bottom quality and CPU/GPU, each file at its own chosen CRF.</summary>
+    /// <summary>Right-click 转码整片: asks for one CRF, encodes every selected file at it and sets each encode once it is done.</summary>
     private async Task FullSelectedAsync()
     {
         if (_quality.SelectedItem is not QualityChoice current)
             return;
-        var rungId = current.Rung.Id;
+        var rows = SelectedRows().Where(Eligible).ToList();
+        if (rows.Count == 0)
+            return;
         var encoder = Encoder;
+        if (await FullEncodeDialog.ShowAsync(this, $"{rows.Count} 个文件 · {current} · {EncoderName(encoder)}", _crf.Value ?? (decimal)current.Rung.Crf,
+                _crf.Maximum) is not { } crf)
+            return;
+        var rungId = current.Rung.Id;
         var skipped = 0;
-        foreach (var row in SelectedRows().Where(Eligible).ToList())
+        foreach (var row in rows)
         {
             var list = await LoadQualitiesAsync(row);
             if (_closed)
@@ -995,16 +1002,44 @@ public sealed class ImportWindow : ChromeWindow
                 continue;
             }
             var (plan, rung) = item;
-            var q = new QualityChoice(plan, rung, QualityProbe.QualityId(plan, rung), QualityProbe.QualityName(rung));
-            var crf = row.ChosenQuality == q.Id && row.ChosenCrf is { } c ? c : rung.Crf;
-            var key = new QualityKey(row.Sha256!, q.Id, crf, encoder);
-            if (QualityProbeTask.Find(key) != null || (QualityStore.Default.HasFull(key) && QualityStore.Default.HasEncode(key)))
-                continue;
-            StartProbeFor(row, q, crf, encoder, ProbeScope.Full);
+            _ = FullAndSetAsync(row, new QualityChoice(plan, rung, QualityProbe.QualityId(plan, rung), QualityProbe.QualityName(rung)), crf, encoder);
         }
         if (skipped > 0)
             _probeStatus.Text = $"{skipped} 个文件没有这个质量，已跳过";
         ShowResults();
+    }
+
+    /// <summary>Encodes the whole file (unless that encode is there already) and sets it; also when the window was closed meanwhile.</summary>
+    private async Task FullAndSetAsync(ImportRow row, QualityChoice q, double crf, ProbeEncoder encoder)
+    {
+        var key = new QualityKey(row.Sha256!, q.Id, crf, encoder);
+        try
+        {
+            // A short test of the same key goes first.
+            if (QualityProbeTask.Find(key) is { Scope: ProbeScope.Sample } test)
+                await test.Completion;
+            if (!QualityStore.Default.HasFull(key) || !QualityStore.Default.HasEncode(key))
+            {
+                if (_closed || StartProbeFor(row, q, crf, encoder, ProbeScope.Full) is not { } task || await task.Completion != TaskState.Completed)
+                    return;
+            }
+            else
+            {
+                if (!_closed)
+                    Choose(row, q.Id, crf);
+                if (App.Current.Adoptions.Store.Get(key.Sha256) is { State: not AdoptionState.Failed } set
+                    && set.EncodePath == QualityStore.Default.EncodePathOf(key))
+                    return;  // set already
+            }
+            await AdoptAsync(row, q, key);
+            // 确定 drops the encodes that were not set; this one came later.
+            if (_closed && _current == null)
+                await Task.Run(() => App.Current.Adoptions.DropOtherEncodes([key.Sha256]));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            Log.Warning("Import", $"Could not set the encode of {row.Name}: {e.Message}");
+        }
     }
 
     /// <param name="choose">Make its CRF the file's choice once done; not for one of several, which would keep changing it.</param>
@@ -1147,7 +1182,7 @@ public sealed class ImportWindow : ChromeWindow
         button.Click += (_, _) =>
         {
             button.IsEnabled = false;
-            _ = AdoptAsync(row, q, record);
+            _ = AdoptAsync(row, q, record.Key);
         };
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         Grid.SetColumn(button, 1);
@@ -1156,12 +1191,12 @@ public sealed class ImportWindow : ChromeWindow
         return grid;
     }
 
-    private async Task AdoptAsync(ImportRow row, QualityChoice q, QualityRecord record)
+    private async Task AdoptAsync(ImportRow row, QualityChoice q, QualityKey key)
     {
         if (row.Sha256 is not { } sha || !_adoptingShas.Add(sha))
             return;
         _probeStatus.Text = "正在设置…";
-        var task = App.Current.Adoptions.AdoptAsync(new AdoptRequest(sha, row.Path, row.Name, q.Plan, q.Rung, record.Key));
+        var task = App.Current.Adoptions.AdoptAsync(new AdoptRequest(sha, row.Path, row.Name, q.Plan, q.Rung, key));
         _adopting.Add(task);
         try
         {
@@ -1171,8 +1206,9 @@ public sealed class ImportWindow : ChromeWindow
         }
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         {
+            Log.Warning("Import", $"设置失败 {row.Name}：{e.Message}");
             if (!_closed)
-                _probeStatus.Text = "设置失败：" + e.Message;
+                _probeStatus.Text = $"{row.Name} 设置失败：{e.Message}";
         }
         finally
         {
