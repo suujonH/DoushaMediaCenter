@@ -47,6 +47,9 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// <summary>Raised with the file's hash when a job's Archive stage has finished (the archive layout may need tidying).</summary>
     public event Action<string>? ArchiveCompleted;
 
+    /// <summary>Raised when the user removed a job from the list.</summary>
+    public event Action? Removed;
+
     /// <summary>Raised when the user started (confirmed) a job.</summary>
     public event Action? Confirmed;
 
@@ -1049,8 +1052,10 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// <summary>Removes finished jobs from the list (outputs stay).</summary>
     public void Remove(string id)
     {
-        if (Store.Get(id) is { IsFinished: true })
-            Store.Delete(id);
+        if (Store.Get(id) is not { IsFinished: true })
+            return;
+        Store.Delete(id);
+        Removed?.Invoke();
     }
 
     /// <summary>Deletes source/&lt;sha256&gt; from the storage that holds it, unless another job still needs it. Never throws.</summary>

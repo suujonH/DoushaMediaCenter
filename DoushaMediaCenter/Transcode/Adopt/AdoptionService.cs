@@ -220,6 +220,12 @@ public sealed class AdoptionService
     {
         var sha = r.Sha256;
 
+        if (r.State is not (AdoptionState.Uploaded or AdoptionState.Superseded) && r.JobId != null && Transcode.Store.Get(r.JobId) == null)
+        {
+            Forget(r);
+            return;
+        }
+
         if (r.State == AdoptionState.Ready)
         {
             var superseded = (r.JobId != null && Transcode.Store.Get(r.JobId) is { State: JobState.Completed })
@@ -252,6 +258,29 @@ public sealed class AdoptionService
 
         if (r.State is AdoptionState.Uploaded or AdoptionState.Superseded && Directory.Exists(r.PackagePath))
             DeleteDirectory(r.PackagePath);
+    }
+
+    /// <summary>
+    /// The user removed the job from the list: its setting, the local package and the video it put into 未分类 go too.
+    /// The kept whole-file encode stays, so the file can be set again.
+    /// </summary>
+    private void Forget(AdoptionRecord r)
+    {
+        List<TrackedTask> running;
+        lock (_workGate)
+            running = _work.GetValueOrDefault(r.Sha256)?.Where(t => t.ScheduledState is TaskState.Queued or TaskState.Running).ToList() ?? [];
+        if (running.Count > 0)
+        {
+            // They still use the package: look again once they have stopped.
+            foreach (var task in running)
+                task.Cancel();
+            RequestCheck();
+            return;
+        }
+        if (!Store.Delete(r.Sha256, r.Id))
+            return;
+        DeleteDirectory(r.PackagePath);
+        _library.DropUnsorted(r.Sha256);
     }
 
     /// <summary>Where the media's output goes: its own streaming storage, else its library's (as the dispatch server does).</summary>

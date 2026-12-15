@@ -224,6 +224,15 @@ public sealed class LibraryStore(ResourceDatabase database)
         return created;
     }
 
+    /// <summary>
+    /// Removes the file's video from 未分类 when nothing is left behind it: no job, no transcoded stream and no archive.
+    /// </summary>
+    public void DropUnsorted(string sha256) =>
+        Execute("DELETE FROM Item WHERE LibraryId = $unsorted AND Id IN (SELECT ItemId FROM ItemFile WHERE Role = $role AND Sha256 = $sha) " +
+                "AND NOT EXISTS (SELECT 1 FROM TranscodeJob WHERE Sha256 = $sha) " +
+                "AND EXISTS (SELECT 1 FROM File WHERE Sha256 = $sha AND OutputId IS NULL AND ArchivePath IS NULL)",
+            ("$unsorted", UnsortedId), ("$role", SourceRole), ("$sha", sha256));
+
     /// <summary>Saves the metadata of an existing item (not its library, parent or order).</summary>
     public void UpdateItem(ItemRecord item) =>
         Execute("UPDATE Item SET Kind = $kind, Name = $name, SortName = $sortName, Overview = $overview, Year = $year, " +

@@ -341,6 +341,56 @@ public sealed class AdoptTests : IDisposable
         Assert.Equal(AdoptionState.Superseded, f.Record.State);
     }
 
+    [Fact]
+    public void Removing_the_job_also_removes_its_setting_package_and_unsorted_video()
+    {
+        var f = Fixture();
+        var encode = f.WriteEncode();
+        var jobId = f.AddJob(JobState.Canceled);
+        f.Library.EnsureUnsorted(f.Sha, "clip.mkv");
+        f.WritePackage(jobId);
+        f.Put(jobId);
+        var removed = 0;
+        f.Transcode.Removed += () => removed++;
+
+        f.Service.CheckNow();
+        Assert.NotNull(f.Library.PrimaryItemOf(f.Sha));
+
+        f.Transcode.Remove(jobId);
+        f.Service.CheckNow();
+
+        Assert.Equal(1, removed);
+        Assert.Null(f.Library.PrimaryItemOf(f.Sha));
+        Assert.Null(f.Service.Store.Get(f.Sha));
+        Assert.False(Directory.Exists(f.PackageDir));
+        Assert.True(File.Exists(encode));
+        Assert.True(File.Exists(f.Source));
+    }
+
+    [Theory]
+    [InlineData("placed")]
+    [InlineData("archived")]
+    [InlineData("other job")]
+    public void Removing_the_job_keeps_a_video_that_is_still_needed(string why)
+    {
+        var f = Fixture();
+        var jobId = f.AddJob(JobState.Canceled);
+        if (why == "placed")
+            f.Place();
+        else
+            f.Library.EnsureUnsorted(f.Sha, "clip.mkv");
+        if (why == "archived")
+            f.Db.Execute("UPDATE File SET ArchivePath = 'a/clip.mkv' WHERE Sha256 = $sha", ("$sha", f.Sha));
+        if (why == "other job")
+            f.AddJob();
+        f.Put(jobId);
+
+        f.Transcode.Remove(jobId);
+        f.Service.CheckNow();
+
+        Assert.NotNull(f.Library.PrimaryItemOf(f.Sha));
+    }
+
     // ---- AdoptUploadTask ----
 
     [Fact]

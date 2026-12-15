@@ -102,6 +102,16 @@ public sealed class AdoptionStore(ResourceDatabase database)
         return updated > 0;
     }
 
+    public bool Delete(string sha256, string id)
+    {
+        int deleted;
+        using (var connection = database.Open())
+            deleted = Run(connection, "DELETE FROM AdoptedEncode WHERE Sha256 = $sha AND Id = $id", ("$sha", sha256), ("$id", id));
+        if (deleted > 0)
+            Changed?.Invoke();
+        return deleted > 0;
+    }
+
     /// <summary>After a restart: uploads go back to Ready; the interrupted packagings are returned to be redone.</summary>
     public IReadOnlyList<AdoptionRecord> ResetInterrupted()
     {
