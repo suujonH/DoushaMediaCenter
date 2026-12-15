@@ -61,7 +61,7 @@ public sealed class LibraryPanel : UserControl
                 Edit(node);
         };
         _tree.ContextMenu = BuildContextMenu();
-        _tree.SelectionChanged += (_, _) => RaiseSelectedFiles();
+        _tree.SelectionChanged += (_, _) => RaiseScope();
         DragDrop.SetAllowDrop(_tree, true);
         _tree.AddHandler(PointerPressedEvent, OnPointerPressed, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         _tree.AddHandler(PointerMovedEvent, OnPointerMoved, handledEventsToo: true);
@@ -121,39 +121,40 @@ public sealed class LibraryPanel : UserControl
 
     private LibraryNode? Selected => _tree.SelectedItem as LibraryNode;
 
-    /// <summary>Files (SHA-256) of the selected library or item and everything under it; empty when nothing is selected.</summary>
-    public event Action<IReadOnlySet<string>>? SelectedFilesChanged;
+    /// <summary>
+    /// The files of the selected library or item and everything under it, null when nothing is selected. Raised for a new
+    /// choice and when the tree changed under the same one.
+    /// </summary>
+    public event Action<LibraryScope?>? ScopeChanged;
 
-    private string? _raisedKey;
     private bool _reloading;
 
-    private void RaiseSelectedFiles()
+    private void RaiseScope()
     {
         if (_reloading)
             return;
         var node = Selected;
-        // Reload re-selects the same node; that is no new choice.
-        if (node?.Key == _raisedKey)
-            return;
-        _raisedKey = node?.Key;
         if (node == null)
         {
-            SelectedFilesChanged?.Invoke(new HashSet<string>());
+            ScopeChanged?.Invoke(null);
             return;
         }
-        var ids = Flatten([node]).Where(n => n.Item != null).Select(n => n.Item!.Id).ToHashSet();
-        HashSet<string> shas;
+        LibraryScope scope;
         try
         {
-            shas = _service.Store.ListFiles().Where(f => ids.Contains(f.ItemId)).Select(f => f.Sha256).ToHashSet();
+            scope = LibraryScope.Of(_service.Store, node.Title, node.Library?.Id == LibraryStore.UnsortedId,
+                Flatten([node]).Where(n => n.Item != null).Select(n => n.Item!.Id).ToHashSet());
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {
             Log.Error("Library", e.Message);
             return;
         }
-        SelectedFilesChanged?.Invoke(shas);
+        ScopeChanged?.Invoke(scope);
     }
+
+    /// <summary>Selects nothing, which shows the files of all libraries.</summary>
+    public void ClearSelection() => _tree.SelectedItem = null;
 
     private static Control NodeView(LibraryNode node)
     {
@@ -229,7 +230,7 @@ public sealed class LibraryPanel : UserControl
         if (selectedKey != null && Flatten(_roots).FirstOrDefault(n => n.Key == selectedKey) is { } again)
             _tree.SelectedItem = again;
         _reloading = false;
-        RaiseSelectedFiles();
+        RaiseScope();
     }
 
     private void AddChildren(LibraryNode parent, string libraryId, string? parentId, ILookup<(string, string?), ItemRecord> byParent,
@@ -545,6 +546,8 @@ public sealed class LibraryPanel : UserControl
             _tree.SelectedItem = null;
         if (!point.IsLeftButtonPressed)
             return;
+        if (NodeAt(e.Source) == null && (e.Source as Visual)?.FindAncestorOfType<Avalonia.Controls.Primitives.ScrollBar>(includeSelf: true) == null)
+            ClearSelection();
         _pressed = e;
         _pressedAt = e.GetPosition(_tree);
         _pressedNode = NodeAt(e.Source);

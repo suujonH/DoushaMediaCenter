@@ -182,6 +182,24 @@ public sealed class LibraryTests : IDisposable
     }
 
     [Fact]
+    public void Unsorted_scope_has_only_what_no_other_library_has()
+    {
+        var (service, _) = Service();
+        var store = service.Store;
+        var library = store.CreateLibrary("电影", LibraryCategory.Video);
+        string filed = _db.AddVideo(), unsorted = _db.AddVideo(), nowhere = _db.AddVideo();
+        var item = store.CreateItems([(ItemRecord.New(library.Id, null, ItemKind.Video, "片"), filed)])[0];
+        store.EnsureUnsorted(unsorted, "a.mkv");
+
+        var scope = LibraryScope.Of(store, "未分类", unsorted: true, new HashSet<string>());
+        Assert.Equal([false, true, true], new[] { filed, unsorted, nowhere }.Select(scope.Contains));
+        var media = LibraryScope.Of(store, "片", unsorted: false, new HashSet<string> { item.Id });
+        Assert.Equal([true, false, false], new[] { filed, unsorted, nowhere }.Select(media.Contains));
+        // A library without files shows none.
+        Assert.False(LibraryScope.Of(store, "空", unsorted: false, new HashSet<string>()).Contains(filed));
+    }
+
+    [Fact]
     public async Task Update_episodes_fills_the_gaps_in_place()
     {
         var (service, _) = Service();

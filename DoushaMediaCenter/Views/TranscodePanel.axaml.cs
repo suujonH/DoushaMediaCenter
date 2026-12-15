@@ -10,6 +10,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.MediaLibrary;
 using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Transcode;
 
@@ -35,8 +36,16 @@ public partial class TranscodePanel : UserControl
     /// <summary>The job last clicked (null when nothing is selected); the player and metadata follow it.</summary>
     public event Action<TranscodeJobRecord?>? JobSelected;
 
-    /// <summary>Every job in the list, in order.</summary>
-    public IEnumerable<TranscodeJobRecord> AllJobs => _rows.Select(r => r.Record);
+    /// <summary>Every job in order, also those the 媒体库 choice leaves out of the list.</summary>
+    public IEnumerable<TranscodeJobRecord> AllJobs => _jobs;
+
+    private IReadOnlyList<TranscodeJobRecord> _jobs = [];
+
+    // What 媒体库 limits the list to; null = everything.
+    private LibraryScope? _scope;
+
+    /// <summary>The user wants the whole list back.</summary>
+    public event Action? ShowAllRequested;
 
     public TranscodePanel(TranscodeService service)
     {
@@ -72,6 +81,7 @@ public partial class TranscodePanel : UserControl
                 _refresh.Start();
         });
 
+        ShowAllButton.Click += (_, _) => ShowAll();
         DeleteItem.Click += async (_, _) => await DeleteAsync();
         RemoveItem.Click += (_, _) => ForSelected(r => r.Record.IsFinished, service.Remove);
         // Stage icons: running -> pause, paused -> resume, failed -> retry.
@@ -147,6 +157,9 @@ public partial class TranscodePanel : UserControl
         Reload();
         if (ids.Count == 0)
             Summary.Text = "没有可加入的视频";
+        // What was just added must be seen.
+        if (ids.Count > 0 && _rows.All(r => r.Id != ids[0]))
+            ShowAll();
         if (ids.Count > 0 && _rows.FirstOrDefault(r => r.Id == ids[0]) is { } first)
         {
             Jobs.SelectedItems?.Clear();
@@ -193,17 +206,21 @@ public partial class TranscodePanel : UserControl
         JobSelected?.Invoke(row?.Record);
     }
 
-    /// <summary>Selects exactly the jobs of these files (none when empty), e.g. following the 媒体库 selection.</summary>
-    public void SelectFiles(IReadOnlySet<string> shas)
+    /// <summary>Lists only the jobs of these files (null = all), following the 媒体库 choice. A single one is selected too.</summary>
+    public void ShowOnly(LibraryScope? scope)
     {
-        var rows = _rows.Where(r => shas.Contains(r.Record.Sha256)).ToList();
-        if (rows.Count == 0 && SelectedRows().Count == 0)
-            return;
-        Jobs.SelectedItems?.Clear();
-        foreach (var row in rows)
-            Jobs.SelectedItems?.Add(row);
-        if (rows.Count > 0)
-            Jobs.ScrollIntoView(rows[0]);
+        _scope = scope;
+        ScopeBar.IsVisible = scope != null;
+        ScopeText.Text = scope == null ? "" : $"只显示「{scope.Name}」";
+        Reload();
+        if (scope is { AllBut: false, Files.Count: 1 } && _rows.Count == 1)
+            Jobs.SelectedItem = _rows[0];
+    }
+
+    private void ShowAll()
+    {
+        ShowOnly(null);
+        ShowAllRequested?.Invoke();
     }
 
     private List<JobRow> SelectedRows() => Jobs.SelectedItems?.OfType<JobRow>().ToList() ?? [];
@@ -265,7 +282,8 @@ public partial class TranscodePanel : UserControl
         IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> streams;
         try
         {
-            jobs = _service.Store.List();
+            _jobs = _service.Store.List();
+            jobs = _scope is { } scope ? _jobs.Where(j => scope.Contains(j.Sha256)).ToList() : _jobs;
             vmaf = _service.Store.ListVmaf();
             streams = _service.Store.ListStreams();
             workers = App.Current.Workers.ListWorkers().ToDictionary(w => w.Id, w => w.Name);
@@ -314,6 +332,7 @@ public partial class TranscodePanel : UserControl
         if (wanted.Count > 0)
             _ = LoadBarsAsync(wanted);
         EmptyText.IsVisible = _rows.Count == 0;
+        EmptyText.Text = _scope != null && _jobs.Count > 0 ? "这里没有视频" : "把视频文件拖到这里";
         if (!Summary.Text?.StartsWith("正在") ?? true)
             Summary.Text = string.Join(" · ", jobs.GroupBy(j => j.State).OrderBy(g => g.Key)
                 .Select(g => $"{JobRow.StateName(g.Key)} {g.Count()}"));

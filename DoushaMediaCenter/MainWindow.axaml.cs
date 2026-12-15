@@ -49,8 +49,9 @@ public partial class MainWindow : ChromeWindow
         var metadataPanel = _metadataPanel = new MetadataPanel(_player);
         var libraryPanel = new LibraryPanel(App.Current.Libraries);
         var bitrateView = _bitrateView = new BitrateView();
-        // Choosing in 媒体库 selects, in the transcode list, just the files added under that choice.
-        libraryPanel.SelectedFilesChanged += transcodePanel.SelectFiles;
+        // Choosing in 媒体库 limits the transcode list to the files under that choice.
+        libraryPanel.ScopeChanged += transcodePanel.ShowOnly;
+        transcodePanel.ShowAllRequested += libraryPanel.ClearSelection;
         var panels = new[]
         {
             playerDockable,
