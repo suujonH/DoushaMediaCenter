@@ -83,7 +83,11 @@ public sealed class CloudflareSettingsView : UserControl
                 else if (check.Missing.Count > 0)
                     Show("缺少权限：" + string.Join("、", check.Missing), true);
                 else
+                {
                     Show($"已连接：{check.AccountName}");
+                    // Null when another page was opened meanwhile.
+                    (TopLevel.GetTopLevel(this) as SettingsWindow)?.ShowSuccess();
+                }
             }
             catch (Exception e)
             {

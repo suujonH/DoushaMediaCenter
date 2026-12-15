@@ -20,6 +20,9 @@ public partial class SettingsWindow : ChromeWindow
         Categories.SelectedItem = pages.FirstOrDefault();
     }
 
+    /// <summary>Plays the green tick in the middle of the page.</summary>
+    public void ShowSuccess() => Success.Play();
+
     public void SelectPage(string title)
     {
         if (Categories.ItemsSource?.OfType<SettingsPage>().FirstOrDefault(p => p.Title == title) is { } page)
