@@ -42,6 +42,9 @@ public sealed class QualityProbeTask : TrackedTask
 
     public ProbeScope Scope { get; }
 
+    /// <summary>What a whole-file encode has produced so far.</summary>
+    public LiveProbe Live { get; } = new();
+
     /// <summary>Set when the task completed (the stored record: an existing Full wins over a Sample).</summary>
     public QualityRecord? Result { get; private set; }
 
@@ -52,6 +55,10 @@ public sealed class QualityProbeTask : TrackedTask
     /// <summary>Whether a test or whole-file encode of this file is running (not just queued).</summary>
     public static bool IsRunning(string sha256) =>
         Running.Values.Any(t => t.Key.Sha256 == sha256 && t.ScheduledState == TaskState.Running);
+
+    /// <summary>The queued and running tasks of this file.</summary>
+    public static IReadOnlyList<QualityProbeTask> ActiveOf(string sha256) =>
+        Running.Values.Where(t => t.Key.Sha256 == sha256 && t.IsActive).OrderBy(t => t.CreatedAt).ToList();
 
     /// <summary>The running task for this key, else a new one enqueued in <paramref name="tasks"/>.</summary>
     public static QualityProbeTask Start(TaskCenter tasks, QualityKey key, string source, string fileName, TranscodePlan plan,
@@ -71,7 +78,7 @@ public sealed class QualityProbeTask : TrackedTask
     {
         Task<QualityRecord> Work() => QualityProbe.RunAsync(Key.Sha256, _source, _plan, _rung, Key.Crf, Key.Encoder, Scope, _duration,
             (p, text) => progress.Report(p, text), cancellationToken,
-            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null, _sampling);
+            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null, _sampling, Live);
 
         QualityRecord record;
         if (Key.Encoder == ProbeEncoder.Gpu)
@@ -82,6 +89,7 @@ public sealed class QualityProbeTask : TrackedTask
         else
             record = await Work();
         Result = QualityStore.Default.Save(record);
+        QualityStore.Default.DeleteOtherSamples(record);
         progress.Report(1, $"{record.Kbps:0} kbps" + (record.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : ""));
     }
 }

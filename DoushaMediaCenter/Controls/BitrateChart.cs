@@ -18,6 +18,8 @@ public sealed class BitrateChart : Control
     private const double MarginLeft = 64, MarginRight = 10, MarginRightVmaf = 40, MarginTop = 10, MarginBottom = 24;
     private const double MinSpanSeconds = 0.5;
     private const double ZoomFactor = 0.8;
+    /// <summary>Smoothing width as a share of the visible columns, so it looks the same at every zoom.</summary>
+    private const double SmoothShare = 1 / 60.0;
 
     private static readonly IBrush FillBrush = new SolidColorBrush(Color.Parse("#593B82F6"));
     private static readonly IPen AveragePen = new Pen(new SolidColorBrush(Color.Parse("#3B82F6")), 1);
@@ -49,6 +51,7 @@ public sealed class BitrateChart : Control
     private double? _hoverX;
     private bool _dragging;
     private double _dragStartX, _dragStartFrom;
+    private bool _smooth;
 
     public BitrateChart()
     {
@@ -59,6 +62,17 @@ public sealed class BitrateChart : Control
             _to = _axis;
             InvalidateVisual();
         };
+    }
+
+    /// <summary>Draws all curves smoothed; the tooltip keeps the exact numbers.</summary>
+    public bool Smooth
+    {
+        get => _smooth;
+        set
+        {
+            _smooth = value;
+            InvalidateVisual();
+        }
     }
 
     /// <param name="data">Packets to draw; null clears the chart.</param>
@@ -253,10 +267,17 @@ public sealed class BitrateChart : Control
 
         var series = _overlays.Select(o => Series(o, count)).ToArray();
 
-        var m = 0.0;
-        foreach (var b in buckets)
-            m = Math.Max(m, Math.Max(b.MaxKbps, b.AverageKbps));
-        foreach (var sr in series)
+        // Buckets that start past the data (live) are not drawn.
+        var valid = 0;
+        while (_data != null && valid < buckets.Length && buckets[valid].StartSeconds < _data.DurationSeconds)
+            valid++;
+        double[] Curve(double[] values) => _smooth ? BitrateMath.Smooth(values, count * SmoothShare) : values;
+        var average = Curve(buckets.Take(valid).Select(b => b.AverageKbps).ToArray());
+        var highest = Curve(buckets.Take(valid).Select(b => b.MaxKbps).ToArray());
+        var curves = series.Select(s => (Kbps: Curve(s.Kbps), Vmaf: Curve(s.Vmaf))).ToArray();
+
+        var m = average.Concat(highest).DefaultIfEmpty(0).Max();
+        foreach (var sr in curves)
             foreach (var v in sr.Kbps)
                 if (!double.IsNaN(v))
                     m = Math.Max(m, v);
@@ -274,7 +295,7 @@ public sealed class BitrateChart : Control
         }
 
         // Right axis: VMAF, from a round value below the lowest shown score up to 100 (scores sit high, 0-100 would flatten them).
-        var vMin = series.SelectMany(sr => sr.Vmaf).Where(v => !double.IsNaN(v)).DefaultIfEmpty(0).Min();
+        var vMin = curves.SelectMany(sr => sr.Vmaf).Where(v => !double.IsNaN(v)).DefaultIfEmpty(0).Min();
         var vLow = Math.Clamp(Math.Floor((vMin - 2) / 5) * 5, 0, 90);
         var vRange = 100 - vLow;
         var bottom = plot.Bottom;
@@ -320,10 +341,6 @@ public sealed class BitrateChart : Control
                 }
             }
 
-            // Buckets that start past the data (live) are not drawn.
-            var valid = 0;
-            while (_data != null && valid < buckets.Length && buckets[valid].StartSeconds < _data.DurationSeconds)
-                valid++;
             if (valid > 0)
             {
                 var fill = new StreamGeometry();
@@ -332,7 +349,7 @@ public sealed class BitrateChart : Control
                     g.BeginFigure(new Point(plot.Left, plot.Bottom), true);
                     for (var i = 0; i < valid; i++)
                     {
-                        var y = Y(buckets[i].AverageKbps);
+                        var y = Y(average[i]);
                         g.LineTo(new Point(plot.Left + i, y));
                         g.LineTo(new Point(plot.Left + i + 1, y));
                     }
@@ -344,10 +361,10 @@ public sealed class BitrateChart : Control
                 var outline = new StreamGeometry();
                 using (var g = outline.Open())
                 {
-                    g.BeginFigure(new Point(plot.Left, Y(buckets[0].AverageKbps)), false);
+                    g.BeginFigure(new Point(plot.Left, Y(average[0])), false);
                     for (var i = 0; i < valid; i++)
                     {
-                        var y = Y(buckets[i].AverageKbps);
+                        var y = Y(average[i]);
                         g.LineTo(new Point(plot.Left + i, y));
                         g.LineTo(new Point(plot.Left + i + 1, y));
                     }
@@ -360,9 +377,9 @@ public sealed class BitrateChart : Control
                     var peak = new StreamGeometry();
                     using (var g = peak.Open())
                     {
-                        g.BeginFigure(new Point(plot.Left + 0.5, Y(buckets[0].MaxKbps)), false);
+                        g.BeginFigure(new Point(plot.Left + 0.5, Y(highest[0])), false);
                         for (var i = 1; i < valid; i++)
-                            g.LineTo(new Point(plot.Left + i + 0.5, Y(buckets[i].MaxKbps)));
+                            g.LineTo(new Point(plot.Left + i + 0.5, Y(highest[i])));
                         g.EndFigure(false);
                     }
                     context.DrawGeometry(null, PeakPen, peak);
@@ -388,16 +405,14 @@ public sealed class BitrateChart : Control
                 }
             }
 
-            // Overlay curves: bitrate solid, VMAF dashed.
+            // Overlay curves: bit rate on the left axis, VMAF on the right one.
             for (var k = 0; k < _overlays.Length; k++)
             {
                 var brush = new SolidColorBrush(_overlays[k].Overlay.Color);
-                DrawSeries(context, new Pen(brush, 1.5), plot.Left, series[k].Kbps, Y);
+                var pen = new Pen(brush, 1.5);
+                DrawSeries(context, pen, plot.Left, curves[k].Kbps, Y);
                 if (_hasVmaf)
-                {
-                    var dashed = new Pen(brush, 1.5, new DashStyle([4, 3], 0));
-                    DrawSeries(context, dashed, plot.Left, series[k].Vmaf, vmafY);
-                }
+                    DrawSeries(context, pen, plot.Left, curves[k].Vmaf, vmafY);
             }
         }
 

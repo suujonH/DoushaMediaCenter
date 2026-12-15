@@ -475,6 +475,79 @@ public sealed class QualityProbeTests : IDisposable
         Assert.False(File.Exists(skipped));
     }
 
+    /// <summary>A whole file is compared segment by segment while it is encoded; the result is that of comparing it as a whole.</summary>
+    [Theory]
+    [InlineData("h264", 0, ProbeEncoder.Cpu)]
+    [InlineData("h265", 0, ProbeEncoder.Cpu)]
+    [InlineData("h265", 0.5, ProbeEncoder.Cpu)]
+    [InlineData("h265", 0, ProbeEncoder.Gpu)]
+    public async Task Full_is_measured_while_it_is_encoded(string codec, double videoStart, ProbeEncoder encoder)
+    {
+        // 23.976 fps: segments differ in length. A sound track from 0 and video from later shifts the clock.
+        var clip = Path.Combine(_dir, "moving.mkv");
+        if (!await TryRunFfmpeg("-v", "error", "-y", "-itsoffset", videoStart.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24000/1001:duration=50,noise=alls=12:allf=t",
+                "-f", "lavfi", "-i", "sine=duration=50", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "aac", clip))
+            return;
+        if (encoder == ProbeEncoder.Gpu && !await HasGpuVmafAsync())
+            return;
+        var plan = Plan("ultrafast");
+        var rung = Rung(codec, 640, 360, 30, 0);
+        var kept = Path.Combine(_dir, "kept.mp4");
+        var live = new LiveProbe();
+        Assert.Null(live.Take());
+        var r = await QualityProbe.RunAsync("sha", clip, plan, rung, 30, encoder, ProbeScope.Full, 50 + videoStart, (_, _) => { },
+            CancellationToken.None, kept, live: live);
+        var end = live.Take()!.Record!;
+        Assert.Equal(r.Frames.Select(f => f.Size), end.Frames.Select(f => f.Size));
+        Assert.All(r.Frames.Zip(end.Frames), p => Assert.Equal(p.First.Time, p.Second.Time, 0.002));
+        Assert.Equal(videoStart, r.Frames[0].Time, 0.03);
+        if (!await HasGpuVmafAsync())
+            return;
+        Assert.Equal(r.Frames.Select(f => f.Vmaf), end.Frames.Select(f => f.Vmaf));  // no fallback to the whole file
+        var whole = await QualityProbe.GpuVmafAsync(clip, kept, plan, QualityProbe.FilterChain(plan, rung, ProbeEncoder.Cpu),
+            codec == "h264" ? "yuv420p" : "yuv420p10le", null, "whole.json", _dir, r.Frames.Length, _ => { }, CancellationToken.None);
+        // Only the frame at the edge of a batch may differ (VMAF looks at the neighboring frames): at most one per segment and side.
+        var off = r.Frames.Select((f, i) => Math.Abs(f.Vmaf - whole[i])).ToList();
+        Assert.True(off.Count(d => d > 0.1) <= 18, $"{off.Count(d => d > 0.1)} frames differ, max {off.Max()}");
+        Assert.Equal(whole.Average(), r.MeanVmaf!.Value, 0.1);
+    }
+
+    [Fact]
+    public async Task Cancelling_a_running_full_encode_leaves_nothing()
+    {
+        if (await MakeClipAsync() is not { } clip)
+            return;
+        using var cts = new CancellationTokenSource();
+        var kept = Path.Combine(_dir, "never.mp4");
+        var task = QualityProbe.RunAsync("sha", clip, Plan("veryslow"), Rung("h265", 640, 360, 20, 0), 20,
+            ProbeEncoder.Cpu, ProbeScope.Full, 20, (_, _) => cts.Cancel(), cts.Token, kept);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.False(File.Exists(kept));
+    }
+
+    [Fact]
+    public void A_new_test_removes_those_made_with_other_settings()
+    {
+        var store = new QualityStore(Path.Combine(_dir, "store"));
+        QualityRecord Make(string sha, string quality, double crf, ProbeScope scope, double start) => new()
+        {
+            Key = new QualityKey(sha, quality, crf, ProbeEncoder.Gpu), Scope = scope, SourceDuration = 100, MaxKbps = 0,
+            Spans = [(start, start + 5)], Frames = [new ProbeFrame(start, 10, 90)], Created = DateTimeOffset.UtcNow,
+        };
+        store.Save(Make("a", "q", 20, ProbeScope.Sample, 10));  // other settings
+        store.Save(Make("a", "q", 21, ProbeScope.Sample, 30));  // same settings
+        store.Save(Make("a", "q", 22, ProbeScope.Full, 0));
+        store.Save(Make("a", "other", 20, ProbeScope.Sample, 10));
+        store.Save(Make("b", "q", 20, ProbeScope.Sample, 10));
+        var latest = store.Save(Make("a", "q", 23, ProbeScope.Sample, 30));
+        Assert.Equal(1, store.DeleteOtherSamples(latest));
+        Assert.Equal([21.0, 22, 23], store.List("a", "q").Select(r => r.Key.Crf).Order());
+        Assert.Single(store.List("a", "other"));
+        Assert.Single(store.List("b"));
+        Assert.Equal(0, store.DeleteOtherSamples(Make("a", "q", 22, ProbeScope.Full, 0)));
+    }
+
     [Fact]
     public async Task Cancelling_stops_the_probe()
     {

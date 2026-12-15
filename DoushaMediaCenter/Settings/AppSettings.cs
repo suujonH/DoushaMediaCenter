@@ -13,4 +13,7 @@ public sealed class AppSettings
 
     /// <summary>What 测试 in the import window measures.</summary>
     public QualityTestSettings QualityTest { get; set; } = new();
+
+    /// <summary>Bit rate charts draw smoothed curves.</summary>
+    public bool SmoothCharts { get; set; }
 }

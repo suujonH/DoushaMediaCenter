@@ -175,6 +175,38 @@ public sealed class QualityStore(string directory)
         }
     }
 
+    /// <summary>
+    /// Deletes the file's short tests of the same quality that covered other parts of it than <paramref name="latest"/> (made with
+    /// other test settings): their numbers cannot be compared. Whole-file measurements stay. Returns the count deleted.
+    /// </summary>
+    public int DeleteOtherSamples(QualityRecord latest)
+    {
+        if (latest.Scope != ProbeScope.Sample)
+            return 0;
+        var deleted = 0;
+        lock (_lock)
+        {
+            foreach (var old in List(latest.Key.Sha256, latest.Key.Quality))
+            {
+                if (old.Scope != ProbeScope.Sample || SameSpans(old.Spans, latest.Spans))
+                    continue;
+                try
+                {
+                    File.Delete(PathOf(old.Key));
+                    deleted++;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warning("Quality", $"Could not delete an old test: {e.Message}");
+                }
+            }
+        }
+        return deleted;
+
+        static bool SameSpans(IReadOnlyList<(double Start, double End)> a, IReadOnlyList<(double Start, double End)> b) =>
+            a.Count == b.Count && a.Zip(b).All(p => Math.Abs(p.First.Start - p.Second.Start) < 0.01 && Math.Abs(p.First.End - p.Second.End) < 0.01);
+    }
+
     /// <summary>Deletes the kept encodes of a file except <paramref name="keepPath"/>; the records stay. Returns the count deleted.</summary>
     public int DeleteEncodesExcept(string sha256, string? keepPath)
     {

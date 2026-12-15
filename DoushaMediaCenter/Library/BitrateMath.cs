@@ -126,6 +126,38 @@ public static class BitrateMath
         return result;
     }
 
+    /// <summary>Gaussian smoothing over <paramref name="sigma"/> columns; gaps (NaN) stay gaps and nothing crosses them.</summary>
+    public static double[] Smooth(double[] values, double sigma)
+    {
+        var radius = (int)Math.Ceiling(sigma * 3);
+        if (radius < 1)
+            return values;
+        var weights = Enumerable.Range(0, radius + 1).Select(i => Math.Exp(-i * i / (2 * sigma * sigma))).ToArray();
+        var result = new double[values.Length];
+        for (var c = 0; c < values.Length; c++)
+        {
+            if (double.IsNaN(values[c]))
+            {
+                result[c] = double.NaN;
+                continue;
+            }
+            double sum = values[c], total = 1;
+            foreach (var step in new[] { -1, 1 })
+            {
+                for (var i = 1; i <= radius; i++)
+                {
+                    var at = c + step * i;
+                    if (at < 0 || at >= values.Length || double.IsNaN(values[at]))
+                        break;
+                    sum += values[at] * weights[i];
+                    total += weights[i];
+                }
+            }
+            result[c] = sum / total;
+        }
+        return result;
+    }
+
     /// <summary>Index of the first sample with PtsMs >= <paramref name="ptsMs"/>; Length when all are smaller.</summary>
     public static int LowerBound(PacketSample[] samples, int ptsMs)
     {

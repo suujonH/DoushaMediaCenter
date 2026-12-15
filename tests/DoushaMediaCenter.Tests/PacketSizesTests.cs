@@ -431,4 +431,17 @@ public sealed class PacketReadCancelTests : IDisposable
         await Task.Delay(300);
         Assert.True(Process.GetProcessesByName("ffprobe").Length <= before);
     }
+
+    [Fact]
+    public void Smoothing_flattens_spikes_and_keeps_gaps()
+    {
+        double[] values = [.. Enumerable.Repeat(10.0, 20), 100, .. Enumerable.Repeat(10.0, 20), double.NaN, .. Enumerable.Repeat(50.0, 10)];
+        var smooth = BitrateMath.Smooth(values, 3);
+        Assert.Equal(values.Length, smooth.Length);
+        Assert.InRange(smooth[20], 12, 40);
+        Assert.Equal(10, smooth[0], 6);
+        Assert.True(double.IsNaN(smooth[41]));
+        Assert.All(smooth[42..], v => Assert.Equal(50, v, 6));
+        Assert.Same(values, BitrateMath.Smooth(values, 0));
+    }
 }

@@ -7,7 +7,7 @@ using DoushaMediaCenter.Library;
 
 namespace DoushaMediaCenter.Views;
 
-/// <summary>Bit rate chart with its statistics line and a hint line; shared by the bit rate window and the import window.</summary>
+/// <summary>Bit rate chart with its statistics line and the 平缓显示 switch; shared by the bit rate window and the import window.</summary>
 public sealed class BitratePanel : UserControl
 {
     private readonly BitrateChart _chart = new();
@@ -28,15 +28,26 @@ public sealed class BitratePanel : UserControl
 
     public BitratePanel()
     {
-        var hint = new TextBlock { Text = "滚轮缩放 · 拖动平移 · 双击复原", FontSize = 12, Opacity = 0.6, Margin = new Avalonia.Thickness(0, 6, 0, 0) };
+        var smooth = new CheckBox
+        {
+            Content = "平缓显示", FontSize = 12, IsChecked = App.Current.AppSettings.Value.SmoothCharts,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        _chart.Smooth = smooth.IsChecked == true;
+        smooth.IsCheckedChanged += (_, _) =>
+        {
+            _chart.Smooth = smooth.IsChecked == true;
+            App.Current.AppSettings.Value.SmoothCharts = _chart.Smooth;
+            App.Current.AppSettings.Save();
+        };
         var middle = new Grid();
         middle.Children.Add(_chart);
         middle.Children.Add(_placeholder);
         var root = new DockPanel();
         DockPanel.SetDock(_stats, Avalonia.Controls.Dock.Top);
-        DockPanel.SetDock(hint, Avalonia.Controls.Dock.Bottom);
+        DockPanel.SetDock(smooth, Avalonia.Controls.Dock.Bottom);
         root.Children.Add(_stats);
-        root.Children.Add(hint);
+        root.Children.Add(smooth);
         root.Children.Add(middle);
         Content = root;
     }

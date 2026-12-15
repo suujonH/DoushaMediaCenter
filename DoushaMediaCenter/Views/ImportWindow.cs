@@ -43,7 +43,15 @@ public sealed class ImportWindow : ChromeWindow
     private readonly NumericUpDown _crf = new() { Minimum = 0, Maximum = 51, Increment = 1, FormatString = "0.#", Width = 110 };
     private readonly ComboBox _encoder = new() { ItemsSource = new[] { "GPU", "CPU" }, SelectedIndex = 0, Width = 80 };
     private readonly SplitButton _test = new() { Content = "测试" };
-    private readonly Button _full = new() { Content = "转码整片" };
+    private readonly Button _full = new() { Content = "转码整片", MinWidth = 84, HorizontalContentAlignment = HorizontalAlignment.Center };
+    /// <summary>Everything this window is working on, as one thin line under the list.</summary>
+    private readonly ProgressBar _overall = new()
+    {
+        Height = 2, MinHeight = 2, MinWidth = 0, Minimum = 0, Maximum = 1, IsVisible = false, VerticalAlignment = VerticalAlignment.Bottom,
+    };
+    // What the line counts: the work since the window was last idle.
+    private readonly HashSet<QualityProbeTask> _batch = [];
+    private readonly HashSet<ImportRow> _batchRows = [];
     private readonly TextBlock _probeStatus = new() { Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel _results = new() { Spacing = 2 };
     // Results drawn on the chart, and the tasks started from this window.
@@ -132,9 +140,14 @@ public sealed class ImportWindow : ChromeWindow
         var testSettings = new MenuItem { Header = "设置…" };
         testSettings.Click += (_, _) => _ = EditTestSettingsAsync();
         _test.Flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight, Items = { testSettings } };
-        _full.Click += (_, _) => StartProbe(ProbeScope.Full);
+        _full.Click += (_, _) =>
+        {
+            if (CurrentKey() is { } key && QualityProbeTask.Find(key) is { Scope: ProbeScope.Full } task)
+                task.Cancel();
+            else
+                StartProbe(ProbeScope.Full);
+        };
         UpdateTestTip();
-        ToolTip.SetTip(_full, "在本机把整个文件编码一遍，测准确的体积和 VMAF，并保留编码结果");
         Label(_encoder, "GPU：NVENC，CRF 数值作为 CQ，快，仅供参考；CPU：与转码节点相同的参数，慢");
         var controls = new WrapPanel
         {
@@ -190,6 +203,7 @@ public sealed class ImportWindow : ChromeWindow
             Margin = new Avalonia.Thickness(12, 4, 12, 12),
         };
         root.Children.Add(_list);
+        root.Children.Add(_overall);
         root.Children.Add(right);
         Grid.SetRow(bottom, 1);
         Grid.SetColumnSpan(bottom, 2);
@@ -376,12 +390,32 @@ public sealed class ImportWindow : ChromeWindow
             row.IsWorking = row.IsBusy || row.Setting is { Working: true }
                             || (row.Sha256 is { } sha && (_adoptingShas.Contains(sha) || QualityProbeTask.IsRunning(sha)));
         }
+        UpdateOverall();
         // Live data changes every second; settled data is read once.
         if (_tick % 3 == 0 || (_shown != null && !_packets.ContainsKey(_shown)))
             RefreshChart();
         // Progress of running tests.
         if (_tick % 3 == 0 && _probes.Any(t => t.IsActive))
             ShowResults();
+    }
+
+    private void UpdateOverall()
+    {
+        _batch.UnionWith(_probes.Where(t => t.IsActive));
+        _batchRows.UnionWith(_rows.Where(r => r.IsBusy));
+        _batchRows.IntersectWith(_rows);
+        _overall.IsVisible = _batch.Any(t => t.IsActive) || _batchRows.Any(r => r.IsBusy);
+        if (!_overall.IsVisible)
+        {
+            _batch.Clear();
+            _batchRows.Clear();
+            return;
+        }
+        // Reading a file counts like encoding a minute of it.
+        const double reading = 60;
+        var total = _batch.Sum(t => t.Weight) + reading * _batchRows.Count;
+        var done = _batch.Sum(t => t.Weight * (t.IsActive ? t.Progress ?? 0 : 1)) + _batchRows.Sum(r => reading * (r.IsBusy ? r.Progress : 1));
+        _overall.Value = done / total;
     }
 
     // ---- per-file state ----
@@ -706,7 +740,7 @@ public sealed class ImportWindow : ChromeWindow
         UpdateFull();
     }
 
-    /// <summary>The full-encode button is off while the current key has a full result or is running.</summary>
+    /// <summary>The full-encode button cancels while the current key is queued or running, and is off once it has a full result.</summary>
     private void UpdateFull()
     {
         var key = CurrentKey();
@@ -723,8 +757,11 @@ public sealed class ImportWindow : ChromeWindow
                 done = false;
             }
         }
-        var running = key != null && QualityProbeTask.Find(key) != null;
-        _full.IsEnabled = ready && !done && !running;
+        var task = key != null ? QualityProbeTask.Find(key) : null;
+        var cancels = task is { Scope: ProbeScope.Full };
+        _full.Content = cancels ? "取消" : "转码整片";
+        ToolTip.SetTip(_full, cancels ? null : "在本机把整个文件编码一遍，测准确的体积和 VMAF，并保留编码结果");
+        _full.IsEnabled = cancels || (ready && !done && task == null);
     }
 
     private void Choose(ImportRow row, string quality, double crf)
@@ -888,6 +925,17 @@ public sealed class ImportWindow : ChromeWindow
         + (r.Scope == ProbeScope.Full && r.VmafRange is { } range ? $" · VMAF {range.Min:0.0}/{range.Mean:0.0}/{range.Max:0.0}"
             : r.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
 
+    /// <summary>Average bit rate, estimated size and VMAF of the part done so far.</summary>
+    private static string LiveText(QualityRecord part) =>
+        $" · {part.Kbps:N0} kbps · 约 {LibSize.Format(part.EstBytes)}"
+        + (part.VmafRange is { } v ? $" · VMAF {v.Min:0.0}/{v.Mean:0.0}/{v.Max:0.0}" : "");
+
+    private static ChartOverlay Overlay(QualityRecord record, Color color) =>
+        new($"CRF {record.Key.Crf:0.#} {EncoderName(record.Key.Encoder)}", color,
+            record.Frames.Select(f => (f.Time, f.Size)).ToList(),
+            record.Frames.Where(f => !float.IsNaN(f.Vmaf)).Select(f => (f.Time, f.Vmaf)).ToList(),
+            record.Spans);
+
     /// <summary>Lists the results of the selected file at the selected quality (running ones first) and draws the ticked ones.</summary>
     private void ShowResults()
     {
@@ -899,11 +947,23 @@ public sealed class ImportWindow : ChromeWindow
             UpdateFull();
             return;
         }
+        // Also those an earlier import window started.
+        foreach (var task in QualityProbeTask.ActiveOf(sha).Except(_probes).ToList())
+        {
+            _probes.Add(task);
+            _drawn.Add(task.Key);
+            _ = FollowAsync(task, choose: false);
+        }
+        var live = new List<(QualityRecord Record, TextBlock Text)>();
         foreach (var task in _probes.Where(t => t.IsActive && t.Key.Sha256 == sha && t.Key.Quality == q.Id))
         {
-            var text = new TextBlock { Opacity = 0.8 };
+            var text = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+            var part = task.Scope == ProbeScope.Full ? task.Live.Take()?.Record : null;
+            if (part != null)
+                live.Add((part, text));
             text.Text = $"CRF {task.Key.Crf:0.#} · {EncoderName(task.Key.Encoder)} · {(task.Scope == ProbeScope.Full ? "整片" : "测试")} · "
-                        + (task.Progress is { } p ? $"{p:P0} {task.Message}" : task.Message ?? "排队中…");
+                        + (task.Progress is { } p ? $"{p:P0} · {task.Message}" : task.Message ?? "排队中…")
+                        + (part != null ? LiveText(part) : "");
             _results.Children.Add(text);
         }
         List<QualityRecord> records;
@@ -942,10 +1002,14 @@ public sealed class ImportWindow : ChromeWindow
             };
             _results.Children.Add(record.Scope == ProbeScope.Full ? FullRow(box, row, q, record, adoption) : box);
             if (box.IsChecked == true)
-                overlays.Add(new ChartOverlay($"CRF {record.Key.Crf:0.#} {EncoderName(record.Key.Encoder)}", color,
-                    record.Frames.Select(f => (f.Time, f.Size)).ToList(),
-                    record.Frames.Where(f => !float.IsNaN(f.Vmaf)).Select(f => (f.Time, f.Vmaf)).ToList(),
-                    record.Spans));
+                overlays.Add(Overlay(record, color));
+        }
+        // The finished part of a running whole-file encode, growing segment by segment.
+        for (var i = 0; i < live.Count; i++)
+        {
+            var color = Palette[(records.Count + i) % Palette.Length];
+            live[i].Text.Foreground = new SolidColorBrush(color);
+            overlays.Add(Overlay(live[i].Record, color));
         }
         if (records.Count == 0 && _results.Children.Count == 0)
             _results.Children.Add(new TextBlock { Text = "还没有测试结果", Opacity = 0.5, FontSize = 12 });
