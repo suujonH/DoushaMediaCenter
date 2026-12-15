@@ -11,7 +11,7 @@ public sealed record AdoptRequest(string Sha256, string SourcePath, string FileN
 
 /// <summary>
 /// Sets a kept whole-file local encode as the output of a file: packages it locally (Worker layout), queues a Pending
-/// transcode job at the initial CRF that confirms itself once the file is in a library, and uploads the package to the
+/// transcode job at the same CRF for a Worker's CPU, and once the user starts it uploads the package to the
 /// media's streaming storage so the file plays before the Worker's result arrives.
 /// </summary>
 public sealed class AdoptionService
@@ -94,8 +94,11 @@ public sealed class AdoptionService
             throw new InvalidOperationException("上一次设置还在处理中");
 
         Library.LocalPaths.Remember(sha, request.SourcePath);
-        // An unfinished job is reused with its plan as it is (a CRF the user chose there wins); a new one gets the preset's initial CRF.
         var jobId = Transcode.AddRecorded(sha, request.SourcePath, Transcode.Settings.Value.FindPreset(null), confirm: false);
+        // The Worker encodes the source again on its CPU at the CRF of this encode; the other rungs of the codec move with it.
+        if (PlanCrf.Read(Transcode.Store.Get(jobId)!.Plan) is { } plan)
+            Transcode.SetVideoCrfs(jobId, PlanCrf.Shift(plan.Video, plan.Video.ToDictionary(v => v.Id, v => v.Crf),
+                request.Rung.Id, request.Key.Crf, sameCodec: true));
         var job = Transcode.Store.Get(jobId)!;
 
         if (existing != null)
@@ -197,7 +200,7 @@ public sealed class AdoptionService
             RequestCheck();
     }
 
-    /// <summary>One pass: upload the ready packages of started jobs whose file is in a library, tidy finished ones.</summary>
+    /// <summary>One pass: upload the ready packages of started jobs, tidy finished ones.</summary>
     internal void CheckNow()
     {
         foreach (var r in Store.List())
@@ -216,9 +219,8 @@ public sealed class AdoptionService
     private void Check(AdoptionRecord r)
     {
         var sha = r.Sha256;
-        var placed = _library.PrimaryItemOf(sha) is { } item && item.LibraryId != LibraryStore.UnsortedId;
 
-        if (r.State == AdoptionState.Ready && placed)
+        if (r.State == AdoptionState.Ready)
         {
             var superseded = (r.JobId != null && Transcode.Store.Get(r.JobId) is { State: JobState.Completed })
                              // Any Worker output (whenever it completed) beats the interim package.
@@ -229,8 +231,8 @@ public sealed class AdoptionService
                     DeleteDirectory(r.PackagePath);
                 return;
             }
-            // Adding or placing a file sends nothing: the upload waits for the user's 开始, like the archive.
-            if (r.JobId != null && Transcode.Store.Get(r.JobId) is { } job && job.Stage(JobStage.Confirm).State != StageState.Done)
+            // The upload waits for the user's 开始, like the archive; the file need not be in a library.
+            if (r.JobId == null || Transcode.Store.Get(r.JobId)?.Stage(JobStage.Confirm).State != StageState.Done)
                 return;
             if (TargetOf(sha) is not { } storage)
                 return;

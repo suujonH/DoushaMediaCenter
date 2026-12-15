@@ -907,7 +907,7 @@ public sealed class ImportWindow : ChromeWindow
         ToolTip.SetTip(button, adopted ? AdoptionText(adoption!.State)
             : !hasEncode ? "没有保留整片编码结果"
             : same ? adoption!.Error
-            : "设为这个文件的转码结果：开始并入库后上传，同时按初始 CRF 排入 CPU 转码");
+            : "设为这个文件的转码结果：开始后上传，并由节点用 CPU 按相同 CRF 再转码一次");
         if (row.Sha256 is { } rowSha && _adoptingShas.Contains(rowSha))
             button.IsEnabled = false;
         button.Click += (_, _) =>
@@ -952,7 +952,7 @@ public sealed class ImportWindow : ChromeWindow
     private static string AdoptionText(AdoptionState state) => state switch
     {
         AdoptionState.Packaging => "正在打包",
-        AdoptionState.Ready => "开始并入库后上传",
+        AdoptionState.Ready => "开始后上传",
         AdoptionState.Uploading => "正在上传",
         AdoptionState.Uploaded => "已上传",
         AdoptionState.Superseded => "已由转码节点的结果替换",

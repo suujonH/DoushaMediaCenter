@@ -193,27 +193,27 @@ public sealed class AdoptTests : IDisposable
     }
 
     [Fact]
-    public async Task AdoptAsync_creates_a_pending_job_at_the_initial_crf_and_records_the_setting()
+    public async Task AdoptAsync_creates_a_pending_job_at_the_same_crf_and_records_the_setting()
     {
         var f = Fixture();
         f.WriteEncode();
         var initial = PlanCrf.Read(f.Transcode.CreatePlan(f.Sha, f.Settings.Value.FindPreset(null)))!.Video[0].Crf;
         Assert.NotEqual(f.Key.Crf, initial);
 
-        await f.Service.AdoptAsync(Request(f));
+        var rungs = PlanCrf.Read(f.Transcode.CreatePlan(f.Sha, f.Settings.Value.FindPreset(null)))!.Video;
+        await f.Service.AdoptAsync(Request(f) with { Rung = rungs[0] });
 
         var record = f.Record;
         var job = f.Transcode.Store.Get(record.JobId!)!;
         Assert.Equal(JobState.Pending, job.State);
-        Assert.Equal(initial, PlanCrf.Read(job.Plan)!.Video[0].Crf);
-        // The setting keeps the CRF and encoder of the whole-file run, not the job's plan.
+        Assert.Equal(f.Key.Crf, PlanCrf.Read(job.Plan)!.Video[0].Crf);
         Assert.Equal((17.5, ProbeEncoder.Gpu, f.Key.Quality, 4), (record.Crf, record.Encoder, record.Quality, record.SegmentSeconds));
         Assert.Equal(f.Quality.EncodePathOf(f.Key), record.EncodePath);
         Assert.Equal(LibraryStore.UnsortedId, f.Library.PrimaryItemOf(f.Sha)!.LibraryId);
     }
 
     [Fact]
-    public async Task AdoptAsync_reuses_an_unconfirmed_job_and_keeps_its_plan()
+    public async Task AdoptAsync_reuses_an_unconfirmed_job_and_sets_its_crf()
     {
         var f = Fixture();
         f.WriteEncode();
@@ -221,10 +221,11 @@ public sealed class AdoptTests : IDisposable
         var edited = PlanCrf.Apply(f.Transcode.Store.Get(jobId)!.Plan, new Dictionary<string, double> { [PlanCrf.Read(f.Transcode.Store.Get(jobId)!.Plan)!.Video[0].Id] = 30 });
         f.Transcode.Store.SetPlan(jobId, f.Transcode.Store.Get(jobId)!.Preset, edited);
 
-        await f.Service.AdoptAsync(Request(f));
+        var rungs = PlanCrf.Read(f.Transcode.CreatePlan(f.Sha, f.Settings.Value.FindPreset(null)))!.Video;
+        await f.Service.AdoptAsync(Request(f) with { Rung = rungs[0] });
 
         Assert.Equal(jobId, f.Record.JobId);
-        Assert.Equal(edited, f.Transcode.Store.Get(jobId)!.Plan);
+        Assert.Equal(f.Key.Crf, PlanCrf.Read(f.Transcode.Store.Get(jobId)!.Plan)!.Video[0].Crf);
         Assert.Equal("1", f.Text($"SELECT count(*) FROM TranscodeJob WHERE Sha256 = '{f.Sha}'"));
     }
 
@@ -256,27 +257,11 @@ public sealed class AdoptTests : IDisposable
     // ---- CheckNow ----
 
     [Fact]
-    public void CheckNow_does_not_confirm_or_upload_before_the_file_is_in_a_library()
+    public async Task Nothing_is_sent_until_the_job_is_started_and_no_library_is_needed()
     {
         var f = Fixture();
         var jobId = f.AddJob();
         f.Library.EnsureUnsorted(f.Sha, "clip.mkv");
-        f.WritePackage(jobId);
-        f.Put(jobId);
-
-        f.Service.CheckNow();
-
-        Assert.Equal(StageState.NotStarted, f.Transcode.Store.Get(jobId)!.Stage(JobStage.Confirm).State);
-        Assert.Equal(AdoptionState.Ready, f.Record.State);
-        Assert.Empty(f.Storages.Fake.Keys);
-    }
-
-    [Fact]
-    public async Task Placing_the_file_sends_nothing_until_the_job_is_started()
-    {
-        var f = Fixture();
-        var jobId = f.AddJob();
-        f.Place();
         f.WritePackage(jobId);
         f.Put(jobId);
 
