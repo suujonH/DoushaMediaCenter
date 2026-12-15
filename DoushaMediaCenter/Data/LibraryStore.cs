@@ -130,11 +130,11 @@ public sealed class LibraryStore(ResourceDatabase database)
     /// <summary>The library a file belongs to; a file in no library counts as 未分类.</summary>
     public LibraryRecord? LibraryOf(string sha256) => GetLibrary(PrimaryItemOf(sha256)?.LibraryId ?? UnsortedId);
 
-    /// <summary>Deletes the library and all its items; the files themselves stay recorded.</summary>
+    /// <summary>Deletes the library and all its items; the files and their transcodes stay recorded, in no library.</summary>
     public void DeleteLibrary(string id)
     {
         RequireNotUnsorted(id);
-        DeleteTree("SELECT Id FROM Item WHERE LibraryId = $id", id, "DELETE FROM Library WHERE Id = $id");
+        Delete("DELETE FROM Library WHERE Id = $id", id);
     }
 
     /// <summary>Gives the libraries the order of <paramref name="ids"/>.</summary>
@@ -244,12 +244,10 @@ public sealed class LibraryStore(ResourceDatabase database)
             ("$studios", Json(item.Studios)), ("$people", Json(item.People)), ("$providers", Json(item.ProviderIds)),
             ("$now", Now()));
 
-    /// <summary>Deletes the item, its descendants and their file and image links.</summary>
+    /// <summary>Deletes the item, its descendants and their file and image links; transcoded videos do not go back to 未分类.</summary>
     public void DeleteItem(string id)
     {
-        // Videos below the item that have a transcoded stream must not vanish: they go back to 未分类.
-        DeleteTree("WITH RECURSIVE Tree (Id) AS (SELECT $id UNION ALL SELECT i.Id FROM Item i JOIN Tree t ON i.ParentId = t.Id) SELECT Id FROM Tree",
-            id, "DELETE FROM Item WHERE Id = $id");
+        Delete("DELETE FROM Item WHERE Id = $id", id);
     }
 
     /// <summary>
@@ -468,36 +466,14 @@ public sealed class LibraryStore(ResourceDatabase database)
 
     private static string Prefixed(string alias) => string.Join(", ", ItemColumns.Split(", ").Select(c => $"{alias}.{c}"));
 
-    /// <summary>
-    /// Runs <paramref name="deleteSql"/> (parameter $id). First collects the transcoded source files of the doomed videos
-    /// (<paramref name="itemIdsSql"/> lists the doomed item ids); afterwards those no longer used anywhere get a new video in 未分类.
-    /// </summary>
-    private void DeleteTree(string itemIdsSql, string id, string deleteSql)
+    private void Delete(string sql, string id)
     {
-        using var connection = database.Open();
-        using var transaction = connection.BeginTransaction();
-        var orphans = new List<(string Sha, string Name)>();
-        using (var command = Command(connection,
-                   $"SELECT f.Sha256, i.Name FROM Item i JOIN ItemFile f ON f.ItemId = i.Id AND f.Role = $role JOIN File x ON x.Sha256 = f.Sha256 " +
-                   $"WHERE i.Kind = $kind AND x.OutputId IS NOT NULL AND i.Id IN ({itemIdsSql}) ORDER BY i.Id",
-                   ("$role", SourceRole), ("$kind", nameof(ItemKind.Video)), ("$id", id)))
-        using (var reader = command.ExecuteReader())
+        using (var connection = database.Open())
         {
-            while (reader.Read())
-                orphans.Add((reader.GetString(0), reader.GetString(1)));
+            if (Run(connection, sql, ("$id", id)) == 0)
+                return;
         }
-        var changed = Run(connection, deleteSql, ("$id", id)) > 0;
-        var rehomed = new HashSet<string>();
-        foreach (var (sha, name) in orphans)
-        {
-            if (!rehomed.Add(sha) || Scalar(connection, "SELECT 1 FROM ItemFile WHERE Sha256 = $sha", ("$sha", sha)) != null)
-                continue;
-            var item = Insert(connection, ItemRecord.New(UnsortedId, null, ItemKind.Video, name) with { SortOrder = -1 });
-            SetFile(connection, item.Id, SourceRole, sha);
-        }
-        transaction.Commit();
-        if (changed)
-            Changed?.Invoke();
+        Changed?.Invoke();
     }
 
     private static void SetFile(SqliteConnection connection, string itemId, string role, string sha256) =>

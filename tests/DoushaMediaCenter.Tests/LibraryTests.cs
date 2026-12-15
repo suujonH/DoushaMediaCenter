@@ -278,7 +278,7 @@ public sealed class LibraryTests : IDisposable
     [Theory]
     [InlineData("item")]
     [InlineData("library")]
-    public void Deleting_a_tree_puts_its_transcoded_videos_back_into_the_unsorted_library(string what)
+    public void Deleting_a_tree_is_final_and_takes_its_videos_out_of_the_catalog(string what)
     {
         var store = new LibraryStore(_db.Database);
         var lib = store.CreateLibrary("剧集", LibraryCategory.Video);
@@ -299,15 +299,18 @@ public sealed class LibraryTests : IDisposable
         var keep = store.CreateLibrary("保留", LibraryCategory.Video);
         store.CreateItems([(ItemRecord.New(keep.Id, null, ItemKind.Video, "留下") with { SortOrder = -1 }, shared)]);
 
+        var publisher = new CatalogPublisher(_db.Database, new JsonSettings<PipelineSettings>($"test-pipeline-{Guid.NewGuid():N}.json"));
+        HashSet<string> Published() => publisher.LoadEntries(publisher.LoadLibraries()).Select(e => e.Sha256).ToHashSet();
+        Assert.Equal(new HashSet<string> { done, shared }, Published());
+
         if (what == "item")
             store.DeleteItem(box.Id);
         else
             store.DeleteLibrary(lib.Id);
 
-        var homed = Assert.Single(Unsorted(store));
-        Assert.Equal(("已转码", ItemKind.Video, (string?)null), (homed.Name, homed.Kind, homed.ParentId));
-        Assert.Equal(done, store.GetSource(homed.Id));
-        Assert.DoesNotContain(store.ListFiles(), f => f.Sha256 == notYet);     // untranscoded: nothing to keep reachable
+        Assert.Equal([shared], Published());
+        Assert.Empty(Unsorted(store));
+        Assert.DoesNotContain(store.ListFiles(), f => f.Sha256 == done || f.Sha256 == notYet);
         Assert.Single(store.ListFiles(), f => f.Sha256 == shared);    // still used elsewhere: not duplicated
         Assert.Null(store.GetItem(season.Id));
     }

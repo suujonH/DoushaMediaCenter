@@ -20,19 +20,27 @@ public sealed class CatalogPublisher(ResourceDatabase database, JsonSettings<Pip
 
     private static readonly HttpClient Http = new();
 
+    /// <summary>The transcoded videos to publish. One in no library was deleted from it and stays out.</summary>
+    internal List<CatalogEntry> LoadEntries(CatalogLibraries libraries)
+    {
+        var media = new MediaInfoStore(database);
+        var edits = new MediaEditStore(database);
+        var used = libraries.Files.Select(f => f.Sha256).ToHashSet();
+        return CatalogWriter.EntriesFrom(new TranscodeStore(database).ListOutputs(), media.LoadChapters, m => Log.Warning("Publish", m))
+            .Where(e => used.Contains(e.Sha256))
+            .Select(e => CatalogWriter.ApplyEdits(e, edits.Load(e.Sha256), media.FileTags(e.Sha256))).ToList();
+    }
+
     /// <summary>Returns a short result for the user; throws with a readable message on failure.</summary>
     public async Task<string> PublishAsync(CancellationToken cancellationToken = default)
     {
         var publish = settings.Value.Publish;
         var version = publish.CatalogVersion + 1;
-        var transcodes = new TranscodeStore(database);
-        var media = new MediaInfoStore(database);
         var entries = await Task.Run(() =>
         {
-            var edits = new MediaEditStore(database);
-            var list = CatalogWriter.EntriesFrom(transcodes.ListOutputs(), media.LoadChapters, m => Log.Warning("Publish", m))
-                .Select(e => CatalogWriter.ApplyEdits(e, edits.Load(e.Sha256), media.FileTags(e.Sha256))).ToList();
-            CatalogWriter.Write(CatalogPath, list, version, DateTimeOffset.UtcNow, publish.MediaBaseUrl, LoadLibraries());
+            var libraries = LoadLibraries();
+            var list = LoadEntries(libraries);
+            CatalogWriter.Write(CatalogPath, list, version, DateTimeOffset.UtcNow, publish.MediaBaseUrl, libraries);
             return list;
         }, cancellationToken);
         Log.Info("Publish", $"Wrote catalog version {version} with {entries.Count} video(s) to {CatalogPath}");

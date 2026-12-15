@@ -120,7 +120,6 @@ public sealed class ArchiveOrganizerTests : IDisposable
         var media = _library.CreateItem(ItemRecord.New(_lib.Id, null, ItemKind.Collection, "系列") with { SortOrder = -1 });
         var file = AddFile();
         Video("第一集", media.Id, file);
-        // Only transcoded videos are re-homed on delete.
         _db.Execute("INSERT INTO TranscodeOutput (Id, Sha256, JobId, Prefix, Manifest, CompletedAt) VALUES ('o', $sha, 'j', 'media/o/', '{}', 1)", ("$sha", file.Sha));
         _db.Execute("UPDATE File SET OutputId = 'o' WHERE Sha256 = $sha", ("$sha", file.Sha));
         Pass();
