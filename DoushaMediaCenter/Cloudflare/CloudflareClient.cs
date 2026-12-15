@@ -93,11 +93,22 @@ public sealed class CloudflareClient(HttpClient http, Func<string?> token)
         return names;
     }
 
+    /// <summary>Asks for the bucket itself: the list is paged and may not show every bucket.</summary>
+    public async Task<bool> BucketExistsAsync(string accountId, string name, CancellationToken ct)
+    {
+        var r = await GetAsync($"accounts/{accountId}/r2/buckets/{Uri.EscapeDataString(name)}", ct);
+        if (r.Status == HttpStatusCode.NotFound)
+            return false;
+        return r.Ok ? true : throw new InvalidOperationException($"查询 R2 存储桶失败（HTTP {(int)r.Status}）");
+    }
+
     public async Task CreateBucketAsync(string accountId, string name, CancellationToken ct)
     {
         using var request = NewRequest(HttpMethod.Post, $"accounts/{accountId}/r2/buckets");
         request.Content = new StringContent(JsonSerializer.Serialize(new { name }), Encoding.UTF8, "application/json");
         using var response = await http.SendAsync(request, ct);
+        if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("API Key 没有新建 Bucket 的权限");
         var body = await response.Content.ReadAsStringAsync(ct);
         if (!response.IsSuccessStatusCode || !ParseSuccess(body, out _))
             throw new InvalidOperationException($"创建 R2 存储桶失败（HTTP {(int)response.StatusCode}）");

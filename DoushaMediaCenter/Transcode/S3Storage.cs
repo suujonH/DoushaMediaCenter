@@ -28,8 +28,15 @@ public sealed class S3Storage : IStorageClient, ISourceBucket
 
     private readonly AmazonS3Client _client;
     private readonly StorageRecord _record;
+    // R2 implements neither streaming SigV4 nor the SDK's default upload checksums (501 NotImplemented);
+    // uploads then go unsigned, which the SDK only allows over HTTPS.
+    private readonly bool _plainUploads;
 
-    public S3Storage(StorageRecord record)
+    public S3Storage(StorageRecord record) : this(record, null)
+    {
+    }
+
+    internal S3Storage(StorageRecord record, HttpClientFactory? httpClients)
     {
         if (string.IsNullOrWhiteSpace(record.Bucket) || string.IsNullOrWhiteSpace(record.AccessKeyId) || string.IsNullOrEmpty(record.SecretAccessKey))
             throw new InvalidOperationException("S3 存储桶未设置（桶名、Access Key）");
@@ -48,6 +55,15 @@ public sealed class S3Storage : IStorageClient, ISourceBucket
         }
         if (record.SkipTlsVerify)
             config.HttpClientFactory = new InsecureTlsHttpClientFactory();
+        if (httpClients != null)
+            config.HttpClientFactory = httpClients;
+        _plainUploads = !record.UseHttp
+            && record.Endpoint?.Split('/', ':')[0].EndsWith(".r2.cloudflarestorage.com", StringComparison.OrdinalIgnoreCase) == true;
+        if (_plainUploads)
+        {
+            config.RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED;
+            config.ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED;
+        }
         AWSCredentials credentials = string.IsNullOrEmpty(record.SessionToken)
             ? new BasicAWSCredentials(record.AccessKeyId, record.SecretAccessKey)
             : new SessionAWSCredentials(record.AccessKeyId, record.SecretAccessKey, record.SessionToken);
@@ -114,6 +130,8 @@ public sealed class S3Storage : IStorageClient, ISourceBucket
             FilePath = path,
             PartSize = PartSize,
             ContentType = contentType,
+            DisablePayloadSigning = _plainUploads,
+            DisableDefaultChecksumValidation = _plainUploads,
         };
         // The SDK raises this as it reads each chunk to send; blocking here paces all parts together.
         long counted = 0;
@@ -213,9 +231,16 @@ public sealed class S3Storage : IStorageClient, ISourceBucket
         await DeleteAsync(fromKey, ct);
     }
 
+    private PutObjectRequest Plain(PutObjectRequest request)
+    {
+        request.DisablePayloadSigning = _plainUploads;
+        request.DisableDefaultChecksumValidation = _plainUploads;
+        return request;
+    }
+
     public async Task PutBytesAsync(string key, byte[] data, string contentType, string? cacheControl, CancellationToken ct)
     {
-        var request = new PutObjectRequest { BucketName = Bucket, Key = key, InputStream = new MemoryStream(data), ContentType = contentType };
+        var request = Plain(new PutObjectRequest { BucketName = Bucket, Key = key, InputStream = new MemoryStream(data), ContentType = contentType });
         if (!string.IsNullOrEmpty(cacheControl))
             request.Headers.CacheControl = cacheControl;
         await _client.PutObjectAsync(request, ct);
@@ -269,7 +294,7 @@ public sealed class S3Storage : IStorageClient, ISourceBucket
         {
             await _client.ListObjectsV2Async(new ListObjectsV2Request { BucketName = Bucket, MaxKeys = 1 }, ct);
             var key = ".dmc-write-test-" + Guid.NewGuid().ToString("N");
-            await _client.PutObjectAsync(new PutObjectRequest { BucketName = Bucket, Key = key, ContentBody = "test" }, ct);
+            await _client.PutObjectAsync(Plain(new PutObjectRequest { BucketName = Bucket, Key = key, ContentBody = "test" }), ct);
             await DeleteAsync(key, ct);
             return null;
         }

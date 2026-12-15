@@ -20,6 +20,8 @@ public sealed class AddStorageWindow : ChromeWindow
     private readonly Button _add = new() { Content = "添加", Padding = new Thickness(16, 5), Classes = { "accent" }, IsVisible = false };
     private Func<StorageRecord>? _build;
     private Func<bool>? _ready;
+    // R2 only: creates a missing bucket, refuses one that already holds files.
+    private Func<IStorageClient, CancellationToken, Task<string?>>? _prepare;
 
     public AddStorageWindow()
     {
@@ -52,6 +54,7 @@ public sealed class AddStorageWindow : ChromeWindow
     {
         _build = null;
         _ready = null;
+        _prepare = null;
         _back.IsVisible = false;
         _add.IsVisible = false;
         _status.Text = "";
@@ -153,6 +156,7 @@ public sealed class AddStorageWindow : ChromeWindow
         var client = new CloudflareClient(http, () => cloudflare.ApiToken);
         var accountId = cloudflare.AccountId!;
         Closed += (_, _) => http.Dispose();
+        _prepare = (storage, ct) => R2BucketSetup.PrepareAsync(client, accountId, Name()!, storage.IsEmptyAsync, ct);
 
         async Task LoadAsync(string? select)
         {
@@ -307,8 +311,9 @@ public sealed class AddStorageWindow : ChromeWindow
         try
         {
             using var client = StorageClients.Create(record);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            error = await client.TestAsync(timeout.Token);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            error = _prepare == null ? null : await _prepare(client, timeout.Token);
+            error ??= await client.TestAsync(timeout.Token);
         }
         catch (OperationCanceledException)
         {

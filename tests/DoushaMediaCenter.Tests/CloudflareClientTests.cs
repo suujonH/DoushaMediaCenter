@@ -168,6 +168,51 @@ public sealed class CloudflareClientTests : IDisposable
         Assert.DoesNotContain(Token, e.ToString());
     }
 
+    private static Task<string?> Prepare(CloudflareClient client, string bucket, bool empty) =>
+        R2BucketSetup.PrepareAsync(client, "acc456", bucket, _ => Task.FromResult(empty), CancellationToken.None);
+
+    [Fact]
+    public async Task R2_bucket_that_exists_must_be_empty()
+    {
+        var client = Client(new() { ["accounts/acc456/r2/buckets/media"] = (HttpStatusCode.OK, Ok("""{"name":"media"}""")) });
+        Assert.Null(await Prepare(client, "media", empty: true));
+        Assert.Contains("已有文件", await Prepare(client, "media", empty: false));
+    }
+
+    [Fact]
+    public async Task R2_missing_bucket_is_created_without_an_emptiness_check()
+    {
+        var calls = new List<string>();
+        var handler = new StubHandler(path =>
+        {
+            calls.Add(path);
+            return path.EndsWith("/media") ? (HttpStatusCode.NotFound, "{}") : (HttpStatusCode.OK, Ok("{}"));
+        });
+        var client = new CloudflareClient(new HttpClient(handler), () => Token);
+        Assert.Null(await Prepare(client, "media", empty: false));
+        Assert.Equal(["accounts/acc456/r2/buckets/media", "accounts/acc456/r2/buckets"], calls);
+    }
+
+    [Fact]
+    public async Task R2_missing_bucket_without_permission_is_an_error()
+    {
+        var client = Client(new()
+        {
+            ["accounts/acc456/r2/buckets/media"] = (HttpStatusCode.NotFound, "{}"),
+            ["accounts/acc456/r2/buckets"] = Denied,
+        });
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => Prepare(client, "media", empty: true));
+        Assert.Equal("API Key 没有新建 Bucket 的权限", e.Message);
+    }
+
+    [Fact]
+    public async Task R2_failed_lookup_neither_creates_nor_passes()
+    {
+        var client = Client(new() { ["accounts/acc456/r2/buckets/media"] = Denied });
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => Prepare(client, "media", empty: true));
+        Assert.Contains("查询 R2 存储桶失败", e.Message);
+    }
+
     [Fact]
     public void Create_R2_ready_uses_account_endpoint()
     {
