@@ -36,7 +36,7 @@ public static class EditEngine
         Process process;
         try
         {
-            process = Process.Start(start) ?? throw new EditEngineException("无法启动 Python，请在设置里检查 Python 路径");
+            process = ChildProcess.Start(start) ?? throw new EditEngineException("无法启动 Python，请在设置里检查 Python 路径");
         }
         catch (Win32Exception)
         {

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using DoushaMedia.Shared;
 
 namespace DoushaMediaCenter.Library;
 
@@ -80,7 +81,7 @@ public static class Ffprobe
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(Timeout);
         try
@@ -125,7 +126,7 @@ public static class Ffprobe
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         var output = await process.StandardOutput.ReadToEndAsync(cancellationToken);
         await process.WaitForExitAsync(cancellationToken);
@@ -317,7 +318,7 @@ public static class Ffprobe
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         var stats = streams.ToDictionary(s => s, _ => new PacketStats());
         var ticks = new List<long>();
@@ -416,7 +417,7 @@ public static class Ffprobe
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffprobe did not start");
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         collector ??= new PacketSizeCollector();
         double? origin = null;

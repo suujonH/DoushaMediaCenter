@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using DoushaMediaCenter.Data;
+using DoushaMedia.Shared;
 
 namespace DoushaMediaCenter.Library;
 
@@ -165,7 +166,7 @@ public static class MetadataRewriter
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe 未能启动");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffprobe 未能启动");
         var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         await process.WaitForExitAsync(cancellationToken);
@@ -236,7 +237,7 @@ public static class MetadataRewriter
         start.ArgumentList.Add(plan.Format);
         start.ArgumentList.Add(output);
 
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffmpeg 未能启动");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffmpeg 未能启动");
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         var progressLines = ReadProgressAsync(process.StandardOutput, plan.Duration, progress);
         try
@@ -297,7 +298,7 @@ public static class MetadataRewriter
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffprobe 未能启动");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffprobe 未能启动");
         var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         await process.WaitForExitAsync(cancellationToken);

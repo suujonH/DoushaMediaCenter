@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using DoushaMedia.Shared;
 
 namespace DoushaMediaCenter.Library;
 
@@ -26,7 +27,7 @@ public static class Ffmpeg
         foreach (var argument in new[] { "-hide_banner", "-nostats", "-ss", seconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
                      "-i", path, "-map", $"0:{streamIndex}", "-vf", "idet", "-frames:v", frames.ToString(), "-an", "-sn", "-f", "null", "-" })
             start.ArgumentList.Add(argument);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffmpeg did not start");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffmpeg did not start");
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         try
         {
@@ -63,7 +64,7 @@ public static class Ffmpeg
         };
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffmpeg did not start");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffmpeg did not start");
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         try
         {
@@ -92,7 +93,7 @@ public static class Ffmpeg
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffmpeg did not start");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffmpeg did not start");
         var error = process.StandardError.ReadToEndAsync(cancellationToken);
         try
         {

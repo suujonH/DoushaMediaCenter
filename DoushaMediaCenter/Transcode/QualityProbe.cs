@@ -5,6 +5,7 @@ using DoushaMediaCenter.Edit;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
+using DoushaMedia.Shared;
 
 namespace DoushaMediaCenter.Transcode;
 
@@ -715,7 +716,7 @@ public static class QualityProbe
         };
         foreach (var a in args)
             start.ArgumentList.Add(a);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException($"{exe} 未能启动");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException($"{exe} 未能启动");
         using var registration = ct.Register(() =>
         {
             try { process.Kill(entireProcessTree: true); }
@@ -745,7 +746,7 @@ public static class QualityProbe
         };
         foreach (var a in args)
             start.ArgumentList.Add(a);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffmpeg.exe 未能启动");
+        using var process = ChildProcess.Start(start) ?? throw new InvalidOperationException("ffmpeg.exe 未能启动");
         var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
         var broken = false;
         try

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using DoushaMedia.Shared;
 
 namespace DoushaMediaEditor;
 
@@ -237,7 +238,7 @@ public sealed class MediaTracks
         Process process;
         try
         {
-            process = Process.Start(start) ?? throw new InvalidOperationException($"{tool} 未能启动");
+            process = ChildProcess.Start(start) ?? throw new InvalidOperationException($"{tool} 未能启动");
         }
         catch (Win32Exception)
         {

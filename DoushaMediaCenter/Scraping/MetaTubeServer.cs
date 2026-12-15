@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using DoushaMedia.Shared;
 using DoushaMediaCenter.Logging;
 
 namespace DoushaMediaCenter.Scraping;
@@ -19,7 +19,6 @@ public sealed class MetaTubeServer(string exe, string dataDirectory) : IDisposab
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Lock _lock = new();
     private Process? _process;
-    private ChildJob? _job;
     private volatile string? _url;
     private bool _disposed;
 
@@ -97,11 +96,7 @@ public sealed class MetaTubeServer(string exe, string dataDirectory) : IDisposab
                 throw new InvalidOperationException("无法启动 MetaTube：" + e.Message, e);
             }
             _process = process;
-            if (OperatingSystem.IsWindows())
-            {
-                _job ??= ChildJob.Create();
-                _job?.Add(process);
-            }
+            ChildProcess.Tie(process);
         }
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -185,71 +180,6 @@ public sealed class MetaTubeServer(string exe, string dataDirectory) : IDisposab
         {
             _disposed = true;
             StopProcess();
-            _job?.Dispose();
-            _job = null;
         }
-    }
-
-    /// <summary>A Windows job whose processes end when this app does, also when it crashes or is killed.</summary>
-    private sealed class ChildJob : SafeHandle
-    {
-        private const int ExtendedLimitInformation = 9;
-        private const uint KillOnJobClose = 0x2000;
-
-        private ChildJob(IntPtr handle) : base(IntPtr.Zero, true) => SetHandle(handle);
-
-        public override bool IsInvalid => handle == IntPtr.Zero;
-
-        public static ChildJob? Create()
-        {
-            var handle = CreateJobObjectW(IntPtr.Zero, null);
-            if (handle == IntPtr.Zero)
-                return null;
-            var job = new ChildJob(handle);
-            var limits = new ExtendedLimits { Basic = { LimitFlags = KillOnJobClose } };
-            if (SetInformationJobObject(handle, ExtendedLimitInformation, ref limits, Marshal.SizeOf<ExtendedLimits>()))
-                return job;
-            job.Dispose();
-            return null;
-        }
-
-        public void Add(Process process)
-        {
-            if (!AssignProcessToJobObject(handle, process.Handle))
-                Log.Warning("Scrape", $"MetaTube is not tied to the app: error {Marshal.GetLastPInvokeError()}");
-        }
-
-        protected override bool ReleaseHandle() => CloseHandle(handle);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct BasicLimits
-        {
-            public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
-            public uint LimitFlags;
-            public nuint MinimumWorkingSetSize, MaximumWorkingSetSize;
-            public uint ActiveProcessLimit;
-            public nuint Affinity;
-            public uint PriorityClass, SchedulingClass;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct ExtendedLimits
-        {
-            public BasicLimits Basic;
-            public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
-            public nuint ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
-        }
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern IntPtr CreateJobObjectW(IntPtr attributes, string? name);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool SetInformationJobObject(IntPtr job, int kind, ref ExtendedLimits limits, int size);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool CloseHandle(IntPtr handle);
     }
 }
