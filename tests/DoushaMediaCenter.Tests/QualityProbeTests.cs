@@ -348,6 +348,33 @@ public sealed class QualityProbeTests : IDisposable
     }
 
     [Fact]
+    public async Task Sample_follows_the_test_settings()
+    {
+        if (await MakeClipAsync() is not { } clip)
+            return;
+        var r = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung("h264", 640, 360, 26, 0), 26,
+            ProbeEncoder.Cpu, ProbeScope.Sample, 20, (_, _) => { }, CancellationToken.None,
+            sampling: new DoushaMediaCenter.Settings.QualityTestSettings { SpanSeconds = 2, Spans = 3, SkipStart = 50, SkipEnd = 10 });
+        Assert.Equal(3, r.Spans.Count);
+        Assert.Equal(6, r.CoveredSeconds, 3);
+        Assert.True(r.Spans[0].Start >= 10 && r.Spans[^1].End <= 18);
+    }
+
+    [Fact]
+    public void Test_settings_are_kept_in_range()
+    {
+        var s = new DoushaMediaCenter.Settings.QualityTestSettings
+        {
+            SpanSeconds = double.NaN, Spans = 0, SkipStart = 70, SkipEnd = 50, Crfs = [24, 60, 20, -1, 24],
+        }.Normalized();
+        Assert.Equal((5, 1, 70, 20), (s.SpanSeconds, s.Spans, s.SkipStart, s.SkipEnd));
+        Assert.Equal([20, 24], s.Crfs);
+        var back = System.Text.Json.JsonSerializer.Deserialize<DoushaMediaCenter.Settings.QualityTestSettings>(System.Text.Json.JsonSerializer.Serialize(s))!;
+        Assert.Equal(s.Crfs, back.Crfs);
+        Assert.Equal(s.SkipEnd, back.SkipEnd);
+    }
+
+    [Fact]
     public async Task Cpu_h264_full_measures_every_frame()
     {
         if (await MakeClipAsync() is not { } clip)

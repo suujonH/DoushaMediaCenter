@@ -8,15 +8,17 @@ public static class EncodeSpans
     public const int MaxSpans = 8;
     public const double DefaultLength = 3;
 
-    /// <summary>Evenly spread spans, keeping 5% of the duration free at both ends.</summary>
-    public static List<(double Start, double End)> Auto(double duration, int count = 4, double length = DefaultLength)
+    /// <summary>Evenly spread spans, leaving out a share of the duration (5% unless given) at each end.</summary>
+    public static List<(double Start, double End)> Auto(double duration, int count = 4, double length = DefaultLength,
+        double skipStart = 0.05, double skipEnd = 0.05)
     {
         if (duration <= 0)
             return [];
-        var margin = duration * 0.05;
-        var usable = duration - 2 * margin;
+        var margin = duration * skipStart;
+        var tail = duration * skipEnd;
+        var usable = duration - margin - tail;
         if (usable < length)
-            return usable >= 0.5 ? [(margin, duration - margin)] : [(0, duration)];
+            return usable >= 0.5 ? [(margin, duration - tail)] : [(0, duration)];
         var n = Math.Clamp((int)Math.Floor(usable / length), 1, Math.Max(1, count));
         var list = new List<(double Start, double End)>();
         for (var i = 0; i < n; i++)

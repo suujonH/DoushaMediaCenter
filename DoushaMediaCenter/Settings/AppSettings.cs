@@ -11,4 +11,6 @@ public sealed class AppSettings
     /// <summary>Preview panel fields pinned (e.g. "section:文件/大小"): they show even while their group is folded.</summary>
     public List<string> PinnedMetadata { get; set; } = [];
 
+    /// <summary>What 测试 in the import window measures.</summary>
+    public QualityTestSettings QualityTest { get; set; } = new();
 }

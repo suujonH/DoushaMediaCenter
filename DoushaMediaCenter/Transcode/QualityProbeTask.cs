@@ -1,12 +1,13 @@
 using System.Collections.Concurrent;
 using DoushaMediaCenter.Edit;
 using DoushaMediaCenter.Library;
+using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
-/// One quality measurement (10 s sample or whole file). Runs one at a time (the encoder pool); the GPU variant holds
+/// One quality measurement (sample spans or whole file). Runs one at a time (the encoder pool); the GPU variant holds
 /// the GPU slot of the editing tasks throughout, the CPU variant only for its VMAF. The result is saved in <see cref="QualityStore.Default"/>; a whole-file run keeps
 /// its encode next to the record.
 /// </summary>
@@ -18,9 +19,10 @@ public sealed class QualityProbeTask : TrackedTask
     private readonly TranscodePlan _plan;
     private readonly VideoRung _rung;
     private readonly double _duration;
+    private readonly QualityTestSettings? _sampling;
 
     private QualityProbeTask(QualityKey key, string source, string fileName, TranscodePlan plan, VideoRung rung, ProbeScope scope,
-        double duration)
+        double duration, QualityTestSettings? sampling)
         : base(TaskKind.Encode, (scope == ProbeScope.Sample ? "测试画质 · " : "整片测量 · ") + fileName)
     {
         Key = key;
@@ -29,6 +31,7 @@ public sealed class QualityProbeTask : TrackedTask
         _plan = plan;
         _rung = rung;
         _duration = duration;
+        _sampling = sampling;
     }
 
     public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Encoder];
@@ -52,11 +55,11 @@ public sealed class QualityProbeTask : TrackedTask
 
     /// <summary>The running task for this key, else a new one enqueued in <paramref name="tasks"/>.</summary>
     public static QualityProbeTask Start(TaskCenter tasks, QualityKey key, string source, string fileName, TranscodePlan plan,
-        VideoRung rung, ProbeScope scope, double duration)
+        VideoRung rung, ProbeScope scope, double duration, QualityTestSettings? sampling = null)
     {
         if (Find(key) is { } running)
             return running;
-        var task = new QualityProbeTask(key, source, fileName, plan, rung, scope, duration);
+        var task = new QualityProbeTask(key, source, fileName, plan, rung, scope, duration, sampling);
         Running[key] = task;
         tasks.Enqueue(task);
         _ = task.Completion.ContinueWith(_ => Running.TryRemove(new KeyValuePair<QualityKey, QualityProbeTask>(key, task)),
@@ -68,7 +71,7 @@ public sealed class QualityProbeTask : TrackedTask
     {
         Task<QualityRecord> Work() => QualityProbe.RunAsync(Key.Sha256, _source, _plan, _rung, Key.Crf, Key.Encoder, Scope, _duration,
             (p, text) => progress.Report(p, text), cancellationToken,
-            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null);
+            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null, _sampling);
 
         QualityRecord record;
         if (Key.Encoder == ProbeEncoder.Gpu)

@@ -4,11 +4,12 @@ using System.Text.Json;
 using DoushaMediaCenter.Edit;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Settings;
 
 namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
-/// Quality measurement of one (source, quality, CRF, encoder): encodes 10 s of samples (2 spans) or the whole file, reads
+/// Quality measurement of one (source, quality, CRF, encoder): encodes sample spans (as set by the user) or the whole file, reads
 /// every frame's encoded size and measures every frame's VMAF (always on the GPU) against the same frames scaled but not encoded. The sample's
 /// files are deleted; a whole-file encode can be kept (<c>keepEncodeAs</c>). The numbers are always kept.
 /// </summary>
@@ -20,9 +21,6 @@ public static class QualityProbe
     private const string EightBit = "yuv420p";
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private static readonly Lazy<Task<string>> Encoders = new(ListEncodersAsync);
-
-    public const int SampleSpans = 2;
-    public const double SampleSeconds = 5;
 
     /// <summary>One row of the H.264 level table (DoushaMediaWorker AvcLevels.Table).</summary>
     internal readonly record struct AvcLevel(int Idc, int MaxMbps, int MaxFrameMbs, int MaxDpbMbs, int MaxKbps, int MaxCpbKbits);
@@ -52,11 +50,14 @@ public static class QualityProbe
     /// Encodes (CPU: Worker args; GPU: NVENC), reads per-frame sizes (ffprobe on the output), measures per-frame VMAF.
     /// </summary>
     public static async Task<QualityRecord> RunAsync(string sha256, string source, TranscodePlan plan, VideoRung rung, double crf,
-        ProbeEncoder encoder, ProbeScope scope, double duration, Action<double, string> onProgress, CancellationToken ct, string? keepEncodeAs = null)
+        ProbeEncoder encoder, ProbeScope scope, double duration, Action<double, string> onProgress, CancellationToken ct, string? keepEncodeAs = null,
+        QualityTestSettings? sampling = null)
     {
         if (duration <= 0)
             throw new InvalidOperationException("时长未知，无法测量");
-        var spans = scope == ProbeScope.Full ? [(0.0, duration)] : EncodeSpans.Auto(duration, SampleSpans, SampleSeconds);
+        var parts = (sampling ?? new QualityTestSettings()).Normalized();
+        var spans = scope == ProbeScope.Full ? [(0.0, duration)]
+            : EncodeSpans.Auto(duration, parts.Spans, parts.SpanSeconds, parts.SkipStart / 100, parts.SkipEnd / 100);
         if (spans.Count == 0)
             throw new InvalidOperationException("时长未知，无法测量");
         var gpu = encoder == ProbeEncoder.Gpu;

@@ -6,7 +6,7 @@ using DoushaMediaCenter.Controls;
 namespace DoushaMediaCenter.Views;
 
 /// <summary>
-/// 测试: picks the quality and CRF for a batch 10-second test of the selected files. Closes with the choice, or null.
+/// 测试: picks the quality and CRF for a batch test of the selected files. Closes with the choice, or null.
 /// </summary>
 public sealed class ImportTestDialog : ChromeWindow
 {

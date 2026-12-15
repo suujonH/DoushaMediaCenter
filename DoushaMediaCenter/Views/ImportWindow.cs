@@ -11,6 +11,7 @@ using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Tasks;
 using DoushaMediaCenter.Transcode;
 using DoushaMediaCenter.Transcode.Adopt;
@@ -20,7 +21,7 @@ namespace DoushaMediaCenter.Views;
 
 /// <summary>
 /// Files dropped on the transcode list, before they are added: each is read (hash, metadata, frame sizes), the bit rate
-/// chart of the selected one shows (live while its packets are read). Below it, a 10 s test or a full measuring encode at
+/// chart of the selected one shows (live while its packets are read). Below it, a test of some spans or a full measuring encode at
 /// a chosen quality, CRF and CPU/GPU adds that result's per-frame bit rate and VMAF to the chart; results are kept per
 /// (file, quality, CRF, CPU/GPU). The list is multi-select: the context menu runs a GPU test or a full encode on all
 /// selected files. Each row remembers its chosen CRF in memory only (forgotten on close); a full result can be set
@@ -41,7 +42,7 @@ public sealed class ImportWindow : ChromeWindow
     private readonly ComboBox _quality = new() { MinWidth = 260 };
     private readonly NumericUpDown _crf = new() { Minimum = 0, Maximum = 51, Increment = 1, FormatString = "0.#", Width = 110 };
     private readonly ComboBox _encoder = new() { ItemsSource = new[] { "GPU", "CPU" }, SelectedIndex = 0, Width = 80 };
-    private readonly Button _test = new() { Content = "测试 10 秒" };
+    private readonly SplitButton _test = new() { Content = "测试" };
     private readonly Button _full = new() { Content = "转码整片" };
     private readonly TextBlock _probeStatus = new() { Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel _results = new() { Spacing = 2 };
@@ -127,9 +128,12 @@ public sealed class ImportWindow : ChromeWindow
                 RememberChoice();
         };
         _encoder.SelectionChanged += (_, _) => UpdateFull();
-        _test.Click += (_, _) => StartProbe(ProbeScope.Sample);
+        _test.Click += (_, _) => StartTests();
+        var testSettings = new MenuItem { Header = "设置…" };
+        testSettings.Click += (_, _) => _ = EditTestSettingsAsync();
+        _test.Flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight, Items = { testSettings } };
         _full.Click += (_, _) => StartProbe(ProbeScope.Full);
-        ToolTip.SetTip(_test, "在片中均匀取 2 段、共 10 秒编码，测码率和 VMAF");
+        UpdateTestTip();
         ToolTip.SetTip(_full, "在本机把整个文件编码一遍，测准确的体积和 VMAF，并保留编码结果");
         Label(_encoder, "GPU：NVENC，CRF 数值作为 CQ，快，仅供参考；CPU：与转码节点相同的参数，慢");
         var controls = new WrapPanel
@@ -731,36 +735,70 @@ public sealed class ImportWindow : ChromeWindow
             FillQuality();
     }
 
+    private static QualityTestSettings TestSettings => App.Current.AppSettings.Value.QualityTest.Normalized();
+
+    /// <summary>测试: the shown file at the bottom quality and every CRF of the test settings (none set: the bottom CRF).</summary>
+    private void StartTests()
+    {
+        var crfs = TestSettings.Crfs;
+        if (crfs.Count == 0)
+        {
+            StartProbe(ProbeScope.Sample);
+            return;
+        }
+        if (_shown is not { } row || _quality.SelectedItem is not QualityChoice q)
+            return;
+        foreach (var crf in crfs)
+            StartProbeFor(row, q, crf, Encoder, ProbeScope.Sample, choose: crfs.Count == 1);
+    }
+
+    private async Task EditTestSettingsAsync()
+    {
+        if (await QualityTestDialog.ShowAsync(this, TestSettings, (double)(_crf.Value ?? 0)) is not { } settings)
+            return;
+        App.Current.AppSettings.Value.QualityTest = settings;
+        App.Current.AppSettings.Save();
+        UpdateTestTip();
+    }
+
+    private void UpdateTestTip()
+    {
+        var s = TestSettings;
+        ToolTip.SetTip(_test, $"在片中均匀取 {s.Spans} 段、每段 {s.SpanSeconds:0.#} 秒编码，测码率和 VMAF"
+                              + (s.Crfs.Count > 0 ? $"\nCRF {string.Join("、", s.Crfs)}" : ""));
+    }
+
     private void StartProbe(ProbeScope scope)
     {
         if (_shown is { } row && _quality.SelectedItem is QualityChoice q && _crf.Value is { } value)
             StartProbeFor(row, q, (double)value, Encoder, scope);
     }
 
-    private void StartProbeFor(ImportRow row, QualityChoice q, double crf, ProbeEncoder encoder, ProbeScope scope)
+    private void StartProbeFor(ImportRow row, QualityChoice q, double crf, ProbeEncoder encoder, ProbeScope scope, bool choose = true)
     {
         if (row.Sha256 is not { } sha || row.Duration is not { } duration || duration <= 0)
             return;
         var key = new QualityKey(sha, q.Id, crf, encoder);
-        // A full measurement already answers a 10 s test of the same key.
+        // A full measurement already answers a test of the same key.
         if (scope == ProbeScope.Sample && QualityStore.Default.Load(key) is { Scope: ProbeScope.Full })
         {
             _drawn.Add(key);
-            Choose(row, q.Id, crf);
+            if (choose)
+                Choose(row, q.Id, crf);
             ShowResults();
             return;
         }
-        var task = QualityProbeTask.Start(App.Current.Tasks, key, row.Path, row.Name, q.Plan, q.Rung, scope, duration);
+        var task = QualityProbeTask.Start(App.Current.Tasks, key, row.Path, row.Name, q.Plan, q.Rung, scope, duration, TestSettings);
         if (!_probes.Contains(task))
         {
             _probes.Add(task);
-            _ = FollowAsync(task);
+            _ = FollowAsync(task, choose);
         }
         _drawn.Add(key);
         ShowResults();
     }
 
-    /// <summary>Right-click 测试: a GPU 10 s test at one quality and CRF for every selected file.</summary>
+    /// <summary>Right-click 测试: a GPU test at one quality and CRF for every selected file.</summary>
     private async Task TestSelectedAsync()
     {
         var rows = SelectedRows().Where(Eligible).ToList();
@@ -827,7 +865,8 @@ public sealed class ImportWindow : ChromeWindow
         ShowResults();
     }
 
-    private async Task FollowAsync(QualityProbeTask task)
+    /// <param name="choose">Make its CRF the file's choice once done; not for one of several, which would keep changing it.</param>
+    private async Task FollowAsync(QualityProbeTask task, bool choose)
     {
         var state = await task.Completion;
         if (_closed)
@@ -836,7 +875,7 @@ public sealed class ImportWindow : ChromeWindow
         var row = _rows.FirstOrDefault(r => r.Sha256 == task.Key.Sha256);
         if (state == TaskState.Failed)
             _probeStatus.Text = $"{row?.Name}：CRF {task.Key.Crf:0.#} {EncoderName(task.Key.Encoder)} 失败：{task.Error}";
-        else if (state == TaskState.Completed && row != null)
+        else if (state == TaskState.Completed && row != null && choose)
             Choose(row, task.Key.Quality, task.Key.Crf);
         ShowResults();
     }
@@ -844,7 +883,7 @@ public sealed class ImportWindow : ChromeWindow
     private static string EncoderName(ProbeEncoder encoder) => encoder == ProbeEncoder.Gpu ? "GPU" : "CPU";
 
     private static string Describe(QualityRecord r) =>
-        $"CRF {r.Key.Crf:0.#} · {EncoderName(r.Key.Encoder)} · {(r.Scope == ProbeScope.Full ? "整片" : "10 秒")} · "
+        $"CRF {r.Key.Crf:0.#} · {EncoderName(r.Key.Encoder)} · {(r.Scope == ProbeScope.Full ? "整片" : $"{r.CoveredSeconds:0.#} 秒")} · "
         + $"{r.Kbps:N0} kbps{(r.Capped ? "（达上限）" : "")} · {(r.Scope == ProbeScope.Full ? "" : "约 ")}{LibSize.Format(r.EstBytes)}"
         + (r.Scope == ProbeScope.Full && r.VmafRange is { } range ? $" · VMAF {range.Min:0.0}/{range.Mean:0.0}/{range.Max:0.0}"
             : r.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
@@ -863,7 +902,7 @@ public sealed class ImportWindow : ChromeWindow
         foreach (var task in _probes.Where(t => t.IsActive && t.Key.Sha256 == sha && t.Key.Quality == q.Id))
         {
             var text = new TextBlock { Opacity = 0.8 };
-            text.Text = $"CRF {task.Key.Crf:0.#} · {EncoderName(task.Key.Encoder)} · {(task.Scope == ProbeScope.Full ? "整片" : "10 秒")} · "
+            text.Text = $"CRF {task.Key.Crf:0.#} · {EncoderName(task.Key.Encoder)} · {(task.Scope == ProbeScope.Full ? "整片" : "测试")} · "
                         + (task.Progress is { } p ? $"{p:P0} {task.Message}" : task.Message ?? "排队中…");
             _results.Children.Add(text);
         }
