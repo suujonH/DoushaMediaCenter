@@ -27,8 +27,8 @@ public sealed class AddStorageWindow : ChromeWindow
     public AddStorageWindow()
     {
         Title = "添加存储";
-        Width = 720;
-        Height = 480;
+        Width = 800;
+        Height = 600;
         CanResize = false;
         CanMinimize = false;
         CanMaximize = false;
@@ -98,7 +98,8 @@ public sealed class AddStorageWindow : ChromeWindow
             field.Changed += Update;
         Update();
         _name = new RequiredField("名称", "方便识别，留空则用 Bucket 名或目录名", false);
-        _page.Content = new ScrollViewer { Content = new StackPanel { Spacing = 12, Children = { _name, form } }, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+        // The scroll bar floats over the content: keep the right edge free for it.
+        _page.Content = new ScrollViewer { Content = new StackPanel { Spacing = 12, Margin = new Thickness(0, 0, 18, 0), Children = { _name, form } }, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
     }
 
     private async Task OpenR2Async(bool ready)
