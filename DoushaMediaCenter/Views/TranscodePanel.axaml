@@ -35,10 +35,8 @@
     <DockPanel>
         <TextBlock x:Name="Summary" DockPanel.Dock="Bottom" Margin="10,4" FontSize="11"
                    Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-        <DockPanel x:Name="ScopeBar" DockPanel.Dock="Top" Margin="10,4" IsVisible="False">
-            <Button x:Name="ShowAllButton" DockPanel.Dock="Right" Content="显示全部" FontSize="12" Padding="8,2" />
-            <TextBlock x:Name="ScopeText" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-        </DockPanel>
+        <Button x:Name="ShowAllButton" DockPanel.Dock="Top" HorizontalAlignment="Right" Margin="10,4" IsVisible="False"
+                Content="显示全部" FontSize="12" Padding="8,2" />
         <Panel>
             <TextBlock x:Name="EmptyText" Text="把视频文件拖到这里" HorizontalAlignment="Center"
                        VerticalAlignment="Center" Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />

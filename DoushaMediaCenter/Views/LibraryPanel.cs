@@ -142,7 +142,7 @@ public sealed class LibraryPanel : UserControl
         LibraryScope scope;
         try
         {
-            scope = LibraryScope.Of(_service.Store, node.Title, node.Library?.Id == LibraryStore.UnsortedId,
+            scope = LibraryScope.Of(_service.Store, node.Library?.Id == LibraryStore.UnsortedId,
                 Flatten([node]).Where(n => n.Item != null).Select(n => n.Item!.Id).ToHashSet());
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)

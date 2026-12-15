@@ -210,8 +210,7 @@ public partial class TranscodePanel : UserControl
     public void ShowOnly(LibraryScope? scope)
     {
         _scope = scope;
-        ScopeBar.IsVisible = scope != null;
-        ScopeText.Text = scope == null ? "" : $"只显示「{scope.Name}」";
+        ShowAllButton.IsVisible = scope != null;
         Reload();
         if (scope is { AllBut: false, Files.Count: 1 } && _rows.Count == 1)
             Jobs.SelectedItem = _rows[0];

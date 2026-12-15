@@ -191,12 +191,12 @@ public sealed class LibraryTests : IDisposable
         var item = store.CreateItems([(ItemRecord.New(library.Id, null, ItemKind.Video, "片"), filed)])[0];
         store.EnsureUnsorted(unsorted, "a.mkv");
 
-        var scope = LibraryScope.Of(store, "未分类", unsorted: true, new HashSet<string>());
+        var scope = LibraryScope.Of(store, unsorted: true, new HashSet<string>());
         Assert.Equal([false, true, true], new[] { filed, unsorted, nowhere }.Select(scope.Contains));
-        var media = LibraryScope.Of(store, "片", unsorted: false, new HashSet<string> { item.Id });
+        var media = LibraryScope.Of(store, unsorted: false, new HashSet<string> { item.Id });
         Assert.Equal([true, false, false], new[] { filed, unsorted, nowhere }.Select(media.Contains));
         // A library without files shows none.
-        Assert.False(LibraryScope.Of(store, "空", unsorted: false, new HashSet<string>()).Contains(filed));
+        Assert.False(LibraryScope.Of(store, unsorted: false, new HashSet<string>()).Contains(filed));
     }
 
     [Fact]

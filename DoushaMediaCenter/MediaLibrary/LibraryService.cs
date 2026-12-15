@@ -17,17 +17,17 @@ public sealed record MediaFile(string Sha256, string Name, string Mime)
 }
 
 /// <summary>The files under a library or item; those of 未分类 are the ones no other library has, filed or not.</summary>
-public sealed record LibraryScope(string Name, IReadOnlySet<string> Files, bool AllBut = false)
+public sealed record LibraryScope(IReadOnlySet<string> Files, bool AllBut = false)
 {
     public bool Contains(string sha256) => Files.Contains(sha256) != AllBut;
 
     /// <param name="itemIds">The item chosen and everything under it; ignored for 未分类 as a whole.</param>
-    public static LibraryScope Of(LibraryStore store, string name, bool unsorted, IReadOnlySet<string> itemIds)
+    public static LibraryScope Of(LibraryStore store, bool unsorted, IReadOnlySet<string> itemIds)
     {
         if (!unsorted)
-            return new LibraryScope(name, store.ListFiles().Where(f => itemIds.Contains(f.ItemId)).Select(f => f.Sha256).ToHashSet());
+            return new LibraryScope(store.ListFiles().Where(f => itemIds.Contains(f.ItemId)).Select(f => f.Sha256).ToHashSet());
         var filed = store.ListAllItems().Where(i => i.LibraryId != LibraryStore.UnsortedId).Select(i => i.Id).ToHashSet();
-        return new LibraryScope(name, store.ListFiles().Where(f => filed.Contains(f.ItemId)).Select(f => f.Sha256).ToHashSet(), AllBut: true);
+        return new LibraryScope(store.ListFiles().Where(f => filed.Contains(f.ItemId)).Select(f => f.Sha256).ToHashSet(), AllBut: true);
     }
 }
 
