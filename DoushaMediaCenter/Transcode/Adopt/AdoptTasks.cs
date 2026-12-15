@@ -108,6 +108,9 @@ internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord reco
             if (committed)
             {
                 Log.Info("Adopt", $"已上传本机转码 {fileName} 到 {storage.Name}");
+                // Measured right after the local encode, of this very video.
+                if (owner.MeasuredVmaf(record) is { } v)
+                    owner.Transcode.Store.SaveVmaf(outputId, [v]);
                 AdoptionService.DeleteDirectory(record.PackagePath);
             }
             else

@@ -401,9 +401,16 @@ public sealed class AdoptTests : IDisposable
         f.Place();
         f.WritePackage(jobId);
         var record = f.Put(jobId, AdoptionState.Ready);
+        f.Quality.Save(new QualityRecord
+        {
+            Key = f.Key, Scope = ProbeScope.Full, SourceDuration = 2, MaxKbps = 0, Spans = [(0, 2)],
+            Frames = [new ProbeFrame(0, 1, 90), new ProbeFrame(1, 1, 96)], Created = DateTimeOffset.UtcNow,
+        });
 
         f.Tasks.Enqueue(new AdoptUploadTask(f.Service, record, f.Streaming!, "clip.mkv"));
         await Eventually(() => f.Record.State == AdoptionState.Uploaded && !Directory.Exists(f.PackageDir), "the upload");
+        // The local encode's own measurement is the output's VMAF.
+        Assert.Equal([new OutputVmaf("720p", 90, 93, 96)], f.Transcode.Store.ListVmaf()[jobId].Vmaf);
         Assert.Equal("0", f.Text("SELECT count(*) FROM PendingPurge"));
 
         var outputId = f.Record.OutputId!;

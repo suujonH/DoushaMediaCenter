@@ -9,7 +9,7 @@ namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
 /// Quality measurement of one (source, quality, CRF, encoder): encodes 10 s of samples (2 spans) or the whole file, reads
-/// every frame's encoded size and measures every frame's VMAF against the same frames scaled but not encoded. The sample's
+/// every frame's encoded size and measures every frame's VMAF (always on the GPU) against the same frames scaled but not encoded. The sample's
 /// files are deleted; a whole-file encode can be kept (<c>keepEncodeAs</c>). The numbers are always kept.
 /// </summary>
 public static class QualityProbe
@@ -83,7 +83,7 @@ public static class QualityProbe
                 var label = $"编码 {k + 1}/{spans.Count}";
                 onProgress(encodeShare * baseDone / total, label);
                 var args = Head();
-                AddRange(args, scope, start, length);
+                AddRange(args, scope == ProbeScope.Sample ? (start, length) : null);
                 args.AddRange(["-i", source, "-filter_complex", $"[0:V:0]{chain}[e]", "-map", "[e]", "-an", "-sn", "-dn",
                     "-map_metadata", "-1", "-map_chapters", "-1"]);
                 args.AddRange(encodeArgs);
@@ -106,23 +106,18 @@ public static class QualityProbe
                 var log = $"v{k}.json";
                 void VmafProgress(double secs) =>
                     onProgress(encodeShare + (1 - encodeShare) * (baseDone + Math.Min(secs, length)) / total, $"VMAF {k + 1}/{spans.Count}");
-                var scores = scope == ProbeScope.Full && !plan.TonemapHdr
-                    ? await GpuVmafAsync(source, Path.Combine(temp, encoded), plan, chain, vmafFormat, log, temp, sizes[k].Count, VmafProgress, ct)
-                    : null;
-                if (scores == null)
+                float[]? scores = null;
+                try
                 {
-                    try
-                    {
-                        var args = Head();
-                        AddRange(args, scope, start, length);
-                        args.AddRange(CpuVmafArgs(source, encoded, chain, vmafFormat, log));
-                        await RunFfmpegAsync(args, temp, VmafProgress, ct);
-                        scores = ReadFrameVmaf(Path.Combine(temp, log));
-                    }
-                    catch (Exception e) when (e is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
-                    {
-                        Log.Warning("Quality", $"VMAF 未能计算：{e.Message}");
-                    }
+                    Task<float[]> Measure() => GpuVmafAsync(source, Path.Combine(temp, encoded), plan, chain, vmafFormat,
+                        scope == ProbeScope.Sample ? (start, length) : null, log, temp, sizes[k].Count, VmafProgress, ct);
+                    // An NVENC probe already holds the GPU slot.
+                    scores = gpu ? await Measure()
+                        : await EditService.RunOnGpuAsync(Measure, () => VmafProgress(0), ct);
+                }
+                catch (InvalidOperationException e)
+                {
+                    Log.Warning("Quality", $"VMAF 未能计算：{e.Message}");
                 }
                 for (var i = 0; i < sizes[k].Count; i++)
                 {
@@ -158,43 +153,69 @@ public static class QualityProbe
 
     private static List<string> Head() => ["-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:1"];
 
-    private static void AddRange(List<string> args, ProbeScope scope, double start, double length)
+    private static void AddRange(List<string> args, (double Start, double Length)? range)
     {
-        if (scope == ProbeScope.Sample)
-            args.AddRange(["-ss", start.ToString("0.###", Inv), "-t", length.ToString("0.###", Inv)]);
+        if (range is { } r)
+            args.AddRange(["-ss", r.Start.ToString("0.###", Inv), "-t", r.Length.ToString("0.###", Inv)]);
     }
 
     // ---- VMAF ----
 
-    /// <summary>Optional second ffmpeg with libvmaf_cuda (no zscale, no encoders); null = VMAF runs on the CPU.</summary>
+    /// <summary>Second ffmpeg with libvmaf_cuda (no zscale, no encoders). Without it there is no VMAF: it never runs on the CPU.</summary>
     private const string VmafTool = "ffmpeg-vmaf.exe";
 
-    internal static List<string> CpuVmafArgs(string source, string encoded, string chain, string format, string log)
+    /// <summary>How the source's frames reach the GPU, fastest first.</summary>
+    internal enum VmafSource
     {
-        var compare = $"format={format},{FrameClock}";
-        var threads = Math.Max(1, Environment.ProcessorCount / 2).ToString(Inv);
-        return ["-i", source, "-i", encoded, "-filter_complex",
-            $"[0:V:0]{chain},{compare}[r];[1:v]{compare}[d];[d][r]libvmaf=log_fmt=json:log_path={log}:n_threads={threads}",
-            "-f", "null", "-"];
+        /// <summary>Decoded on the GPU and compared as they are.</summary>
+        Direct,
+        /// <summary>Decoded on the GPU, filtered on the CPU (same lanczos as the encode).</summary>
+        Filtered,
+        /// <summary>Decoded and filtered by the normal ffmpeg (tonemapping needs its zscale), piped in as raw video.</summary>
+        Piped,
     }
 
-    /// <summary>Both inputs decode on the GPU. The source is scaled on the CPU (same lanczos as the encode) unless
-    /// <paramref name="sourceOnGpu"/>: then it needs no scaling and its frames never leave the GPU.</summary>
-    internal static List<string> GpuVmafArgs(string source, string encoded, string chain, string format, string log, bool sourceOnGpu)
+    internal static List<string> GpuVmafArgs(string source, string encoded, string chain, string format,
+        (double Start, double Length)? range, string log, VmafSource mode)
     {
         string[] decode = ["-hwaccel", "cuda", "-hwaccel_device", "cu"];
         string[] keep = ["-hwaccel_output_format", "cuda"];
         var planar = $"scale_cuda=format={format},{FrameClock}";
-        var reference = sourceOnGpu ? planar : $"{chain},format={format},{FrameClock},hwupload_cuda";
-        List<string> args = ["-init_hw_device", "cuda=cu", "-filter_hw_device", "cu", .. decode];
-        if (sourceOnGpu)
-            args.AddRange(keep);
-        args.AddRange(["-i", source, .. decode, .. keep, "-i", encoded, "-filter_complex",
+        List<string> args = ["-init_hw_device", "cuda=cu", "-filter_hw_device", "cu"];
+        if (mode == VmafSource.Piped)
+            args.AddRange(["-f", "nut", "-i", "pipe:0"]);
+        else
+        {
+            args.AddRange(decode);
+            if (mode == VmafSource.Direct)
+                args.AddRange(keep);
+            AddRange(args, range);
+            args.AddRange(["-i", source]);
+        }
+        var reference = mode switch
+        {
+            VmafSource.Direct => planar,
+            VmafSource.Filtered => $"{chain},format={format},{FrameClock},hwupload_cuda",
+            _ => $"{FrameClock},hwupload_cuda",
+        };
+        args.AddRange([.. decode, .. keep, "-i", encoded, "-filter_complex",
             $"[0:V:0]{reference}[r];[1:v]{planar}[d];[d][r]libvmaf_cuda=log_fmt=json:log_path={log}", "-an", "-sn", "-f", "null", "-"]);
         return args;
     }
 
-    private const string FrameClock = "settb=1/25,setpts=N";
+    /// <summary>The normal ffmpeg's side of <see cref="VmafSource.Piped"/>.</summary>
+    internal static List<string> PipeArgs(string source, string chain, string format, (double Start, double Length)? range)
+    {
+        List<string> args = ["-hide_banner", "-nostdin", "-v", "error"];
+        AddRange(args, range);
+        args.AddRange(["-i", source, "-filter_complex", $"[0:V:0]{chain},format={format}[r]", "-map", "[r]",
+            "-c:v", "rawvideo", "-f", "nut", "pipe:1"]);
+        return args;
+    }
+
+    /// <summary>Pairs frames by number. The same color tags on both sides (pixels untouched): libvmaf_cuda refuses to link inputs
+    /// whose tags differ, and piped video has none.</summary>
+    private const string FrameClock = "settb=1/25,setpts=N,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
 
     /// <summary>Whether the filter chain would leave the source's pixels as they are (8 to 10 bit is exact, 10 to 8 is not).</summary>
     internal static bool SourceNeedsNoFilter(TranscodePlan plan, string format, (int Width, int Height, string Format) source,
@@ -202,29 +223,62 @@ public static class QualityProbe
         !plan.Deinterlace && !plan.TonemapHdr && source.Width > 0 && source.Width == encoded.Width && source.Height == encoded.Height
         && (source.Format == EightBit || source.Format == format);
 
-    /// <summary>Per-frame VMAF on the GPU; null (the caller uses the CPU) without the tool or when it fails.</summary>
-    internal static async Task<float[]?> GpuVmafAsync(string source, string encoded, TranscodePlan plan, string chain, string format, string log,
-        string workDir, int frames, Action<double> onSeconds, CancellationToken ct)
+    /// <summary>
+    /// Per-frame VMAF on the GPU of <paramref name="encoded"/> against the source (or its <paramref name="range"/>) filtered by
+    /// <paramref name="chain"/>. Throws <see cref="InvalidOperationException"/> when it cannot be measured. The caller holds the GPU slot.
+    /// </summary>
+    internal static async Task<float[]> GpuVmafAsync(string source, string encoded, TranscodePlan plan, string chain, string format,
+        (double Start, double Length)? range, string log, string workDir, int frames, Action<double> onSeconds, CancellationToken ct)
     {
         try { Ffprobe.LocateTool(VmafTool); }
-        catch (FileNotFoundException) { return null; }
-        var direct = SourceNeedsNoFilter(plan, format, await ProbePictureAsync(source, ct), await ProbePictureAsync(encoded, ct));
-        foreach (var sourceOnGpu in direct ? new[] { true, false } : [false])
+        catch (FileNotFoundException) { throw new InvalidOperationException($"没有 {VmafTool}"); }
+        var modes = new List<VmafSource>();
+        if (SourceNeedsNoFilter(plan, format, await ProbePictureAsync(source, ct), await ProbePictureAsync(encoded, ct)))
+            modes.Add(VmafSource.Direct);
+        if (!plan.TonemapHdr)
+            modes.Add(VmafSource.Filtered);
+        modes.Add(VmafSource.Piped);
+
+        var problem = "";
+        foreach (var mode in modes)
         {
             try
             {
-                await RunFfmpegAsync([.. Head(), .. GpuVmafArgs(source, encoded, chain, format, log, sourceOnGpu)], workDir, onSeconds, ct, VmafTool);
+                // A log left by the previous attempt must not be read as this one's.
+                File.Delete(Path.Combine(workDir, log));
+                List<string> args = [.. Head(), .. GpuVmafArgs(source, encoded, chain, format, range, log, mode)];
+                await RunFfmpegAsync(args, workDir, onSeconds, ct, VmafTool,
+                    mode == VmafSource.Piped ? PipeArgs(source, chain, format, range) : null);
                 var scores = ReadFrameVmaf(Path.Combine(workDir, log));
                 if (scores != null && scores.Length == frames)
                     return scores;
-                Log.Warning("Quality", $"GPU VMAF 帧数不符：{scores?.Length ?? 0}/{frames}");
+                problem = $"帧数不符：{scores?.Length ?? 0}/{frames}";
             }
             catch (Exception e) when (e is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
             {
-                Log.Warning("Quality", $"GPU VMAF 未能计算：{e.Message}");
+                problem = e.Message;
             }
+            Log.Warning("Quality", $"GPU VMAF ({mode}) 未能计算：{problem}");
         }
-        return null;
+        throw new InvalidOperationException(problem);
+    }
+
+    /// <summary>
+    /// VMAF of every frame of a finished encode of the whole source; sizes and times come from the file itself.
+    /// Throws when it cannot be measured.
+    /// </summary>
+    public static async Task<ProbeFrame[]> MeasureFileAsync(string source, string encoded, TranscodePlan plan, string codec,
+        string workDir, Action<double> onSeconds, CancellationToken ct)
+    {
+        var sizes = await ReadSizesAsync(encoded, ct);
+        if (sizes.Count == 0)
+            throw new InvalidOperationException("流文件中没有视频帧");
+        // The source is scaled to the size the encode really has.
+        var (width, height, _) = await ProbePictureAsync(encoded, ct);
+        var chain = FilterChain(plan, new VideoRung("", codec, width, height, 0, 0), ProbeEncoder.Cpu);
+        var scores = await GpuVmafAsync(source, encoded, plan, chain, codec == "h264" ? EightBit : TenBit, null, "vmaf.json",
+            workDir, sizes.Count, onSeconds, ct);
+        return sizes.Select((p, i) => new ProbeFrame(p.Time, p.Size, scores[i])).ToArray();
     }
 
     private static async Task<(int Width, int Height, string Format)> ProbePictureAsync(string path, CancellationToken ct)
@@ -397,14 +451,14 @@ public static class QualityProbe
     }
 
     private static async Task RunFfmpegAsync(List<string> args, string workDir, Action<double> onSeconds, CancellationToken ct,
-        string tool = "ffmpeg.exe")
+        string tool = "ffmpeg.exe", IReadOnlyList<string>? feeder = null)
     {
         var (exit, error) = await RunToolAsync(tool, args, workDir, line =>
         {
             if (line.StartsWith("out_time_us=", StringComparison.Ordinal)
                 && long.TryParse(line.AsSpan(12), NumberStyles.Integer, Inv, out var us) && us >= 0)
                 onSeconds(us / 1e6);
-        }, ct);
+        }, ct, feeder);
         if (exit != 0)
             throw new InvalidOperationException($"ffmpeg 失败：{Tail(error)}");
     }
@@ -412,12 +466,16 @@ public static class QualityProbe
     internal static string Tail(string text) =>
         string.Join(" ", text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).TakeLast(5));
 
-    /// <summary>Runs a tool, feeding stdout lines to <paramref name="onLine"/>; cancelling kills the whole process tree.</summary>
+    /// <summary>
+    /// Runs a tool, feeding stdout lines to <paramref name="onLine"/>; cancelling kills the whole process tree.
+    /// <paramref name="feeder"/>: arguments of a normal ffmpeg whose stdout becomes the tool's stdin.
+    /// </summary>
     internal static async Task<(int Exit, string Error)> RunToolAsync(string exe, IEnumerable<string> args, string? workDir,
-        Action<string> onLine, CancellationToken ct)
+        Action<string> onLine, CancellationToken ct, IReadOnlyList<string>? feeder = null)
     {
         var start = new ProcessStartInfo(Ffprobe.LocateTool(exe))
         {
+            RedirectStandardInput = feeder != null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -433,11 +491,44 @@ public static class QualityProbe
             catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         });
         var error = process.StandardError.ReadToEndAsync();
+        var feeding = feeder != null ? FeedAsync(feeder, process.StandardInput.BaseStream, ct) : null;
         while (await process.StandardOutput.ReadLineAsync() is { } line)
             onLine(line);
         await process.WaitForExitAsync();
+        var fed = feeding != null ? await feeding : (0, "");
         ct.ThrowIfCancellationRequested();
-        return (process.ExitCode, await error);
+        // The tool's own error comes first: a feeder usually only fails because the tool went away.
+        return process.ExitCode == 0 ? fed.Item1 == 0 ? (0, await error) : fed : (process.ExitCode, await error);
+    }
+
+    /// <summary>Runs ffmpeg and copies its stdout into <paramref name="target"/>, closing it at the end.</summary>
+    private static async Task<(int Exit, string Error)> FeedAsync(IReadOnlyList<string> args, Stream target, CancellationToken ct)
+    {
+        await using var _ = target;
+        var start = new ProcessStartInfo(Ffprobe.LocateTool("ffmpeg.exe"))
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var a in args)
+            start.ArgumentList.Add(a);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("ffmpeg.exe 未能启动");
+        var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        var broken = false;
+        try
+        {
+            await process.StandardOutput.BaseStream.CopyToAsync(target, 1 << 20, ct);
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException)
+        {
+            broken = true;  // the reader is gone or the task was canceled
+            try { process.Kill(entireProcessTree: true); }
+            catch (Exception k) when (k is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+        await process.WaitForExitAsync(CancellationToken.None);
+        return (broken ? -1 : process.ExitCode, await error);
     }
 
     private static async Task<string> ListEncodersAsync()

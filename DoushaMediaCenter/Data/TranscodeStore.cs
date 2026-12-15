@@ -47,6 +47,22 @@ public sealed record TranscodeJobRecord(
 public sealed record TranscodeOutputRecord(string Sha256, string JobId, string Manifest, DateTimeOffset CompletedAt, string FileName,
     string Prefix = "", string? StorageId = null);
 
+/// <summary>VMAF of one video rendition of an output; min and max are of 1-second averages.</summary>
+public sealed record OutputVmaf(string VideoId, double Min, double Mean, double Max)
+{
+    /// <summary>"VMAF 95.2", or with several renditions "VMAF 1080p 95.2 · 720p 93.1" (codec added when two share a height).</summary>
+    public static string Describe(IReadOnlyList<OutputVmaf> list)
+    {
+        string Name(OutputVmaf v)
+        {
+            var parts = v.VideoId.Split('-');
+            var height = int.TryParse(parts[0], out _) ? parts[0] + "p" : parts[0];
+            return parts.Length > 1 && list.Count(o => o.VideoId.Split('-')[0] == parts[0]) > 1 ? $"{height} {parts[1].ToUpperInvariant()}" : height;
+        }
+        return "VMAF " + (list.Count == 1 ? $"{list[0].Mean:0.0}" : string.Join(" · ", list.Select(v => $"{Name(v)} {v.Mean:0.0}")));
+    }
+}
+
 /// <summary>
 /// Rows of TranscodeJob and TranscodeOutput. Called from the UI, tasks and the dispatch server's request
 /// threads; every write raises <see cref="Changed"/> (on the writing thread).
@@ -323,6 +339,47 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             "SELECT o.Id, o.CompletedAt FROM File f JOIN TranscodeOutput o ON o.Id = f.OutputId WHERE f.Sha256 = $sha", ("$sha", sha256));
         using var reader = command.ExecuteReader();
         return reader.Read() ? (reader.GetString(0), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(1))) : null;
+    }
+
+    /// <summary>Current outputs by job id, each with its VMAF rows (empty: not measured). Local only, never synced.</summary>
+    public IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<OutputVmaf> Vmaf)> ListVmaf()
+    {
+        using var connection = database.Open();
+        using var command = Command(connection,
+            "SELECT o.JobId, o.Id, v.VideoId, v.Min, v.Mean, v.Max FROM File f JOIN TranscodeOutput o ON o.Id = f.OutputId " +
+            "LEFT JOIN OutputVmaf v ON v.OutputId = o.Id ORDER BY o.JobId, CAST(v.VideoId AS INTEGER) DESC, v.VideoId");
+        using var reader = command.ExecuteReader();
+        var result = new Dictionary<string, (string, IReadOnlyList<OutputVmaf>)>();
+        while (reader.Read())
+        {
+            var job = reader.GetString(0);
+            if (!result.TryGetValue(job, out var entry))
+                result[job] = entry = (reader.GetString(1), new List<OutputVmaf>());
+            if (!reader.IsDBNull(2))
+                ((List<OutputVmaf>)entry.Item2).Add(new OutputVmaf(reader.GetString(2), reader.GetDouble(3), reader.GetDouble(4), reader.GetDouble(5)));
+        }
+        return result;
+    }
+
+    /// <summary>Replaces the VMAF of an output; false when the output no longer exists.</summary>
+    public bool SaveVmaf(string outputId, IReadOnlyList<OutputVmaf> values)
+    {
+        using (var connection = database.Open())
+        using (var transaction = connection.BeginTransaction())
+        {
+            using (var check = Command(connection, "SELECT 1 FROM TranscodeOutput WHERE Id = $out", ("$out", outputId)))
+            {
+                if (check.ExecuteScalar() == null)
+                    return false;
+            }
+            Run(connection, "DELETE FROM OutputVmaf WHERE OutputId = $out", ("$out", outputId));
+            foreach (var v in values)
+                Run(connection, "INSERT INTO OutputVmaf (OutputId, VideoId, Min, Mean, Max, CreatedAt) VALUES ($out, $id, $min, $mean, $max, $now)",
+                    ("$out", outputId), ("$id", v.VideoId), ("$min", v.Min), ("$mean", v.Mean), ("$max", v.Max), ("$now", Now()));
+            transaction.Commit();
+        }
+        Notify(progressOnly: true);
+        return true;
     }
 
     /// <summary>A file with no library item (replaced or orphaned) gets a video in 未分类 so it stays reachable.</summary>

@@ -37,7 +37,7 @@
 | 整理 | 用户 | 媒体库面板：「未分类」只含已转码条目；拖入媒体后归档按固定格式重命名（`ArchiveOrganizer`，只按 DB 计算，移动后改 DB，规则见 §5）。导入窗口里「设置」了本机整片转码的文件也会先进「未分类」。 |
 | 替换（删除属性） | MediaCenter | 任何状态都可以：停掉本地归档/上传，运行中的任务收回（409）并清理部分产物；旧归档移到 `.replaced/` 回收站，新内容写到同一命名位置；`FileRekey` 迁到新 sha（`Uid`、`OutputId`、条目都跟着走）；旧产物继续提供播放；没有未完成任务时自动加一个 Pending 任务（仍需用户确认编码）。新产物完成 → 旧产物与回收站清理。 |
 | 缩略图（用户手动开始） | MediaCenter | 通过 HTTP Range 拉取 HLS 产物截取原图，原图存本地 `resource.db`，按设置缩小后存进 catalog.db。 |
-| VMAF（按需） | MediaCenter | 下载产物自行计算，永久保存在本地 `resource.db`。 |
+| VMAF | MediaCenter | 一律用 GPU 计算（`ffmpeg-vmaf.exe`），永久保存在本地 `resource.db` 的 `OutputVmaf`。本机转码直接得出；Worker 转码的留空，点「确认 VMAF」后下载归档文件与流文件计算。 |
 | 发布 | MediaCenter | 媒体库、刮削信息、产物信息变更后，由 `SyncService` 按同步协议（§10）把同步表推送给 Backend（图片先上传到图片存储，§5）。旧 C# Backend 的「生成 catalog.db 并上传」（§6）为遗留。 |
 | 断连 | — | 归档存储不可达：归档/上传阶段失败，用户重试；转码 Worker 失联：沿用 §4 的失联规则；远端不可达：变更留在 `ChangeLog`，重连后续推；MediaCenter 不可达时，转码 Worker 把完成/失败结果交给 Backend（§11），MediaCenter 下次同步时拉取并落地；另一台 MediaCenter 持有租约：只显示状态，不推送。 |
 | 启动 | MediaCenter | 继续未完成的任务；`PurgeService` 处理到期清理；`ArchiveOrganizer` 把命名不符的归档改名。 |
@@ -55,7 +55,7 @@
 | 库 | 所在 | 内容 |
 | --- | --- | --- |
 | `app.db`（MediaCenter 库，与媒体无关） | MediaCenter 运行目录 | `Setting`（pipeline / app / mcp 三份设置的 JSON，密钥为 `dpapi:` 前缀的 DPAPI 字符串）、`Storage`（存储表，含外部访问配置，见 §5）、`Worker`（转码 Worker 注册表）、`Log`（每次运行的全部日志，界面只显示本次）。窗口与界面状态（`ui.json`、`layout.json`）仍是文件 |
-| `resource.db`（媒体资源库，本地权威） | MediaCenter 运行目录 | 同步的表（见下）+ 本地专用表：`TranscodeJob`、`JobStage`（转码任务与阶段，按文件 sha 关联，替换时随文件改键）、`ChangeLog`、`SyncState`、`PendingPurge`（待清理的对象 / 前缀，带到期时间）、`ImageUpload`（已上传到流媒体存储的图片记录，v15）、`AdoptedEncode`（导入窗口「设置」的本机整片转码：质量、CRF、CPU/GPU、本地包、上传后的产物，v16）；另有 FileDerivation、每秒码率、原图缩略图、VMAF 等只供管理用的数据 |
+| `resource.db`（媒体资源库，本地权威） | MediaCenter 运行目录 | 同步的表（见下）+ 本地专用表：`TranscodeJob`、`JobStage`（转码任务与阶段，按文件 sha 关联，替换时随文件改键）、`ChangeLog`、`SyncState`、`PendingPurge`（待清理的对象 / 前缀，带到期时间）、`ImageUpload`（已上传到流媒体存储的图片记录，v15）、`AdoptedEncode`（导入窗口「设置」的本机整片转码：质量、CRF、CPU/GPU、本地包、上传后的产物，v16）、`OutputVmaf`（每个产物各画质的 VMAF，v18）；另有 FileDerivation、每秒码率、原图缩略图、VMAF 等只供管理用的数据 |
 | 远端（D1 或 SQLite，Backend 持有） | Cloudflare Worker / Node 进程 | 12 个同步表，列与 `resource.db` 相同（本地专用列为 NULL），**无类型、无外键、无触发器**（每表 `WITHOUT ROWID`，主键同本地）；另有同列无主键的暂存表 `Snap_<表>`（快照用）、`SyncMeta`（`AppliedSeq`、`SchemaVersion`、`CatalogVersion`、`LastSyncAt` 等）、`SyncLease`、`RemoteChange`（远端报告等待 MediaCenter 拉取），以及 Jellyfin 用的 `User`、`Token`、`UserData`、`DisplayPreferences`。只接受 1 个 MediaCenter（租约），见 §10 |
 | `catalog.db`（**遗留**，旧 C# Backend 用） | MediaCenter 曾生成并上传 | 结构见 §6；新后端不使用，旧版是否退役待用户决定 |
 

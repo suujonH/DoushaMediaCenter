@@ -283,6 +283,11 @@ public sealed class AdoptionService
         _library.DropUnsorted(r.Sha256);
     }
 
+    /// <summary>VMAF of the kept encode from its whole-file measurement; null when it could not be measured.</summary>
+    internal OutputVmaf? MeasuredVmaf(AdoptionRecord record) =>
+        _quality.Load(new QualityKey(record.Sha256, record.Quality, record.Crf, record.Encoder)) is { Scope: ProbeScope.Full, VmafRange: { } v }
+            ? new OutputVmaf(record.Rung.Id, v.Min, v.Mean, v.Max) : null;
+
     /// <summary>Where the media's output goes: its own streaming storage, else its library's (as the dispatch server does).</summary>
     internal StorageRecord? TargetOf(string sha256) => StreamingTarget.Resolve(_storages, _library, sha256);
 

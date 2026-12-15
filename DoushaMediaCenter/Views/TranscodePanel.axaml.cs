@@ -78,6 +78,7 @@ public partial class TranscodePanel : UserControl
         RemoveItem.Click += (_, _) => ForSelected(r => r.Record.IsFinished, service.Remove);
         UploadItem.Click += (_, _) => ForSelected(r => CanUpload(r),
             service.UploadToBucket);
+        VmafItem.Click += (_, _) => ForSelected(r => r.CanConfirmVmaf, StartVmaf);
         // Stage icons: running -> pause, paused -> resume, failed -> retry.
         Jobs.AddHandler(TappedEvent, (_, e) =>
         {
@@ -202,7 +203,26 @@ public partial class TranscodePanel : UserControl
         // Any job state; the window locates the file itself and is read-only once the encode is confirmed.
         CrfItem.IsEnabled = SelectedRows().LastOrDefault() != null;
         UploadItem.IsEnabled = SelectedRows().Any(CanUpload);
+        VmafItem.IsEnabled = SelectedRows().Any(r => r.CanConfirmVmaf);
     }
+
+    private void ConfirmVmaf(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if ((sender as Control)?.DataContext is JobRow row)
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    StartVmaf(row.Id);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("Transcode", ex.Message);
+                }
+            });
+    }
+
+    private void StartVmaf(string jobId) => VmafConfirmTask.Start(App.Current.Tasks, _service, jobId);
 
     private JobRow? _shown;
 
@@ -255,9 +275,11 @@ public partial class TranscodePanel : UserControl
     {
         IReadOnlyList<TranscodeJobRecord> jobs;
         Dictionary<string, string> workers;
+        IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<OutputVmaf> Vmaf)> vmaf;
         try
         {
             jobs = _service.Store.List();
+            vmaf = _service.Store.ListVmaf();
             workers = App.Current.Workers.ListWorkers().ToDictionary(w => w.Id, w => w.Name);
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
@@ -271,16 +293,17 @@ public partial class TranscodePanel : UserControl
         for (var i = 0; i < jobs.Count; i++)
         {
             var job = jobs[i];
+            var measured = vmaf.TryGetValue(job.Id, out var v) ? v : default;
             if (byId.Remove(job.Id, out var row))
             {
-                row.Update(job, workers);
+                row.Update(job, workers, measured);
                 var index = _rows.IndexOf(row);
                 if (index != i)
                     _rows.Move(index, i);
             }
             else
             {
-                _rows.Insert(i, new JobRow(job, workers));
+                _rows.Insert(i, new JobRow(job, workers, measured));
             }
         }
         foreach (var gone in byId.Values)
@@ -306,9 +329,12 @@ public sealed class JobRow : INotifyPropertyChanged
 
     private TranscodeJobRecord _record;
     private string? _worker;
+    private (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) _output;
 
-    public JobRow(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers)
+    public JobRow(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
+        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output)
     {
+        _output = output;
         _record = record;
         _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
         SyncStages();
@@ -352,6 +378,16 @@ public sealed class JobRow : INotifyPropertyChanged
             return string.Join(" · ", parts);
         }
     }
+
+    private bool VmafRunning => _output.OutputId is { } id && VmafConfirmTask.IsRunning(id);
+
+    /// <summary>The output's VMAF, or that it is being measured; null when blank.</summary>
+    public string? VmafText => _output.Vmaf is { Count: > 0 } list ? OutputVmaf.Describe(list) : VmafRunning ? "正在确认 VMAF" : null;
+
+    public string? VmafTip => _output.Vmaf is { Count: > 0 } list
+        ? string.Join("\n", list.Select(v => $"{v.VideoId}：最低 {v.Min:0.0} · 平均 {v.Mean:0.0} · 最高 {v.Max:0.0}")) : null;
+
+    public bool CanConfirmVmaf => _output is { OutputId: not null, Vmaf: null or { Count: 0 } } && !VmafRunning;
 
     public IReadOnlyList<StageVm> StageItems { get; private set; } = [];
 
@@ -410,8 +446,10 @@ public sealed class JobRow : INotifyPropertyChanged
             item.Set(_record.Stages.FirstOrDefault(r => r.Stage == item.Stage));
     }
 
-    public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers)
+    public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
+        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output)
     {
+        _output = output;
         _record = record;
         _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
         SyncStages();

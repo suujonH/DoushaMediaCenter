@@ -21,6 +21,7 @@
                         <MenuItem x:Name="RetryItem" Header="重试" />
                         <MenuItem x:Name="CancelItem" Header="取消" />
                         <MenuItem x:Name="UploadItem" Header="上传到分发桶" />
+                        <MenuItem x:Name="VmafItem" Header="确认 VMAF" />
                         <MenuItem x:Name="LibraryItem" Header="加入媒体库…" />
                         <Separator />
                         <MenuItem x:Name="CopyErrorItem" Header="复制错误信息" />
@@ -68,9 +69,16 @@
                                 <TextBlock Grid.Row="1" Grid.Column="2" FontSize="11" Text="{Binding SpeedText}" HorizontalAlignment="Right"
                                            Margin="0,2,0,0" Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                             </Grid>
-                            <TextBlock Grid.Row="2" Grid.ColumnSpan="2" FontSize="12" TextTrimming="CharacterEllipsis"
+                            <TextBlock Grid.Row="2" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                        Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                                        Text="{Binding Detail}" />
+                            <Panel Grid.Row="2" Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                <TextBlock FontSize="12" Text="{Binding VmafText}" ToolTip.Tip="{Binding VmafTip}"
+                                           IsVisible="{Binding VmafText, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                                <Button Content="确认 VMAF" FontSize="11" Padding="8,1" MinHeight="0" Click="ConfirmVmaf"
+                                        IsVisible="{Binding CanConfirmVmaf}" />
+                            </Panel>
                             <SelectableTextBlock Grid.Row="3" Grid.ColumnSpan="2" FontSize="12" TextWrapping="Wrap"
                                                  Foreground="#E5484D" Text="{Binding Error}" MaxHeight="64"
                                                  IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}" />

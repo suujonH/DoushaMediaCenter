@@ -50,24 +50,23 @@ public sealed class QualityRecord
     }
 
     /// <summary>Min / mean / max VMAF; min and max are of 1-second window averages so one odd frame does not decide.</summary>
-    public (double Min, double Mean, double Max)? VmafRange
+    public (double Min, double Mean, double Max)? VmafRange => RangeOf(Frames);
+
+    public static (double Min, double Mean, double Max)? RangeOf(IReadOnlyList<ProbeFrame> frames)
     {
-        get
+        var windows = new Dictionary<int, (double Sum, int Count)>();
+        foreach (var f in frames)
         {
-            var windows = new Dictionary<int, (double Sum, int Count)>();
-            foreach (var f in Frames)
-            {
-                if (float.IsNaN(f.Vmaf))
-                    continue;
-                var second = (int)Math.Floor(f.Time);
-                windows.TryGetValue(second, out var w);
-                windows[second] = (w.Sum + f.Vmaf, w.Count + 1);
-            }
-            if (windows.Count == 0 || MeanVmaf is not { } mean)
-                return null;
-            var averages = windows.Values.Select(w => w.Sum / w.Count).ToList();
-            return (averages.Min(), mean, averages.Max());
+            if (float.IsNaN(f.Vmaf))
+                continue;
+            var second = (int)Math.Floor(f.Time);
+            windows.TryGetValue(second, out var w);
+            windows[second] = (w.Sum + f.Vmaf, w.Count + 1);
         }
+        if (windows.Count == 0)
+            return null;
+        var averages = windows.Values.Select(w => w.Sum / w.Count).ToList();
+        return (averages.Min(), windows.Values.Sum(w => w.Sum) / windows.Values.Sum(w => w.Count), averages.Max());
     }
 
     public double? MeanVmaf

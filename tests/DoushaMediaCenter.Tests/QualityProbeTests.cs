@@ -267,11 +267,12 @@ public sealed class QualityProbeTests : IDisposable
     [Fact]
     public void Gpu_vmaf_keeps_the_cpu_scaling_unless_the_source_stays_on_the_gpu()
     {
-        var scaled = string.Join(" ", QualityProbe.GpuVmafArgs("a.mkv", "s0.mp4", "scale=w=1280:h=720:flags=lanczos", "yuv420p10le", "v.json", false));
-        Assert.Contains("[0:V:0]scale=w=1280:h=720:flags=lanczos,format=yuv420p10le,settb=1/25,setpts=N,hwupload_cuda[r]", scaled);
+        var scaled = string.Join(" ", QualityProbe.GpuVmafArgs("a.mkv", "s0.mp4", "scale=w=1280:h=720:flags=lanczos", "yuv420p10le", null, "v.json", QualityProbe.VmafSource.Filtered));
+        Assert.Contains("[0:V:0]scale=w=1280:h=720:flags=lanczos,format=yuv420p10le,settb=1/25,setpts=N,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload_cuda[r]", scaled);
         Assert.Single(scaled.Split("-hwaccel_output_format").Skip(1));
-        var direct = string.Join(" ", QualityProbe.GpuVmafArgs("a.mkv", "s0.mp4", "scale=w=1280:h=720:flags=lanczos", "yuv420p10le", "v.json", true));
+        var direct = string.Join(" ", QualityProbe.GpuVmafArgs("a.mkv", "s0.mp4", "scale=w=1280:h=720:flags=lanczos", "yuv420p10le", (1.5, 5), "v.json", QualityProbe.VmafSource.Direct));
         Assert.DoesNotContain("lanczos", direct);
+        Assert.Contains("-ss 1.5 -t 5 -i a.mkv", direct);
         Assert.Equal(2, direct.Split("-hwaccel_output_format").Length - 1);
     }
 
@@ -290,6 +291,30 @@ public sealed class QualityProbeTests : IDisposable
             (width, height, source), (width == 0 ? 0 : 1920, height == 0 ? 0 : 1080, format)));
 
     // Integration (needs ffmpeg with libx264 and libvmaf; skipped without ffmpeg)
+
+    /// <summary>Blank without ffmpeg-vmaf.exe or an NVIDIA GPU: VMAF never runs on the CPU.</summary>
+    private static async Task AssertVmafAsync(QualityRecord r)
+    {
+        if (await HasGpuVmafAsync())
+            Assert.All(r.Frames, f => Assert.InRange(f.Vmaf, 0f, 100f));
+        else
+            Assert.Null(r.MeanVmaf);
+    }
+
+    /// <summary>Whether VMAF can be measured here; where it can, a failure is a failure and not a skip.</summary>
+    internal static async Task<bool> HasGpuVmafAsync()
+    {
+        try
+        {
+            Ffprobe.LocateTool("ffmpeg-vmaf.exe");
+            return (await QualityProbe.RunToolAsync("ffmpeg.exe", ["-v", "error", "-init_hw_device", "cuda", "-f", "lavfi", "-i", "nullsrc",
+                "-frames:v", "1", "-f", "null", "-"], null, _ => { }, CancellationToken.None)).Exit == 0;
+        }
+        catch (Exception e) when (e is FileNotFoundException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
 
     private async Task<string?> MakeClipAsync()
     {
@@ -312,12 +337,12 @@ public sealed class QualityProbeTests : IDisposable
         Assert.InRange(r.Frames.Length, 2 * 5 * 24 - 8, 2 * 5 * 24 + 8);
         Assert.All(r.Frames, f =>
         {
-            Assert.InRange(f.Vmaf, 0f, 100f);
             Assert.True(f.Size > 0);
             Assert.Contains(r.Spans, s => f.Time >= s.Start - 0.1 && f.Time <= s.End + 0.1);
         });
         Assert.Equal(r.Frames.OrderBy(f => f.Time).ToArray(), r.Frames);
-        Assert.True(r.MeanVmaf > 30);
+        await AssertVmafAsync(r);
+        Assert.True(r.MeanVmaf is null or > 30);
         Assert.True(r.Kbps > 0);
         Assert.Equal(1, progress[^1]);
     }
@@ -332,7 +357,7 @@ public sealed class QualityProbeTests : IDisposable
         Assert.Equal([(0.0, 20.0)], r.Spans);
         Assert.InRange(r.Frames.Length, 478, 482);
         Assert.Equal(r.Bytes, r.EstBytes);
-        Assert.All(r.Frames, f => Assert.InRange(f.Vmaf, 0f, 100f));
+        await AssertVmafAsync(r);
         Assert.InRange(r.Frames[^1].Time, 19.8, 20.1);
     }
 
@@ -348,14 +373,47 @@ public sealed class QualityProbeTests : IDisposable
         var chain = QualityProbe.FilterChain(plan, rung, ProbeEncoder.Cpu);
         var encoded = Path.Combine(_dir, "s0.mp4");
         await TryRunFfmpeg(["-v", "error", "-y", "-i", clip, "-vf", chain, .. QualityProbe.CpuArgs(plan, rung, 30, 24), encoded]);
-        var gpu = await QualityProbe.GpuVmafAsync(clip, encoded, plan, chain, "yuv420p10le", "gpu.json", _dir, 480, _ => { }, CancellationToken.None);
-        if (gpu == null)
-            return;  // no ffmpeg-vmaf.exe or no NVIDIA GPU
+        if (!await HasGpuVmafAsync())
+            return;
+        var gpu = await QualityProbe.GpuVmafAsync(clip, encoded, plan, chain, "yuv420p10le", null, "gpu.json", _dir, 480, _ => { }, CancellationToken.None);
         var (exit, error) = await QualityProbe.RunToolAsync("ffmpeg.exe",
-            ["-v", "error", "-y", .. QualityProbe.CpuVmafArgs(clip, encoded, chain, "yuv420p10le", "cpu.json")], _dir, _ => { }, CancellationToken.None);
+            ["-v", "error", "-y", .. CpuVmafArgs(clip, encoded, chain, "yuv420p10le", "cpu.json")], _dir, _ => { }, CancellationToken.None);
         Assert.True(exit == 0, error);
         var cpu = QualityProbe.ReadFrameVmaf(Path.Combine(_dir, "cpu.json"))!;
         Assert.Equal(cpu.Length, gpu.Length);
+        Assert.All(cpu.Zip(gpu), p => Assert.Equal(p.First, p.Second, 0.1f));
+    }
+
+    /// <summary>The CPU reference the GPU scores are compared with.</summary>
+    private static List<string> CpuVmafArgs(string source, string encoded, string chain, string format, string log)
+    {
+        var compare = $"format={format},settb=1/25,setpts=N";
+        return ["-i", source, "-i", encoded, "-filter_complex",
+            $"[0:V:0]{chain},{compare}[r];[1:v]{compare}[d];[d][r]libvmaf=log_fmt=json:log_path={log}:n_threads=4", "-f", "null", "-"];
+    }
+
+    [Fact]
+    public async Task A_tonemapped_source_is_piped_to_the_gpu()
+    {
+        var clip = Path.Combine(_dir, "hdr.mkv");
+        if (!await TryRunFfmpeg("-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4",
+                "-vf", "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+                "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc", clip))
+            return;
+        var plan = Plan("ultrafast", tonemap: true);
+        var rung = Rung("h265", 480, 270, 24, 0);
+        var chain = QualityProbe.FilterChain(plan, rung, ProbeEncoder.Cpu);
+        var encoded = Path.Combine(_dir, "s0.mp4");
+        Assert.True(await TryRunFfmpeg(["-v", "error", "-y", "-ss", "1", "-t", "2", "-i", clip, "-vf", chain,
+            .. QualityProbe.CpuArgs(plan, rung, 24, 24), encoded]));
+        if (!await HasGpuVmafAsync())
+            return;
+        var gpu = await QualityProbe.GpuVmafAsync(clip, encoded, plan, chain, "yuv420p10le", (1, 2), "gpu.json", _dir, 48, _ => { }, CancellationToken.None);
+        var (exit, error) = await QualityProbe.RunToolAsync("ffmpeg.exe", ["-v", "error", "-y", "-ss", "1", "-t", "2",
+            .. CpuVmafArgs(clip, encoded, chain, "yuv420p10le", "cpu.json")], _dir, _ => { }, CancellationToken.None);
+        Assert.True(exit == 0, error);
+        var cpu = QualityProbe.ReadFrameVmaf(Path.Combine(_dir, "cpu.json"))!;
+        Assert.Equal(48, cpu.Length);
         Assert.All(cpu.Zip(gpu), p => Assert.Equal(p.First, p.Second, 0.1f));
     }
 
