@@ -210,6 +210,7 @@ public sealed class JobStageTests : IDisposable
         Assert.Equal(DispatchResult.Ok, _dispatch.Progress(worker, id, new ProgressRequest("Transcoding", 40, 2.5)));
         var running = StageOf(id, JobStage.Transcode);
         Assert.Equal((40.0, 2.5, true), (running.Progress, running.Speed, running.SpeedIsMultiplier));
+        Assert.Equal(24000 / 1001.0, Store.Get(id)!.FrameRate!.Value, 6);
 
         Assert.Equal(DispatchResult.Ok, _dispatch.Fail(worker, id, new FailRequest("ffmpeg exited 1", "log")));
         var job = Store.Get(id)!;

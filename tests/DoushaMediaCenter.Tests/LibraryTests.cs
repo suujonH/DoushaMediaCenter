@@ -144,6 +144,77 @@ public sealed class LibraryTests : IDisposable
         Assert.NotEqual(movie.Root.Id, show.Root.Id);
     }
 
+    private static ScrapedMetadata Show(params (int Season, int Episode, DateOnly? Date)[] episodes) => new("77", "剧", "The Show",
+        ProviderIds: new Dictionary<string, string> { ["Tmdb"] = "77" },
+        Seasons: episodes.GroupBy(e => e.Season).Select(g => new ScrapedSeason(g.Key,
+            new ScrapedMetadata($"s{g.Key}", $"季{g.Key}", ProviderIds: new Dictionary<string, string> { ["Tmdb"] = $"s{g.Key}" }),
+            g.Select(e => new ScrapedEpisode(e.Season, e.Episode, new ScrapedMetadata("", $"集{e.Episode}", PremiereDate: e.Date,
+                ProviderIds: new Dictionary<string, string> { ["Tmdb"] = $"e{e.Season}-{e.Episode}" }))).ToList())).ToList());
+
+    [Fact]
+    public async Task Episodes_without_a_file_are_listed_and_get_it_later()
+    {
+        var (service, _) = Service();
+        var store = service.Store;
+        var library = store.CreateLibrary("剧集", LibraryCategory.Video);
+        DateOnly past = new(2020, 1, 1), future = DateOnly.FromDateTime(DateTime.Today.AddDays(30));
+        var show = Show((0, 1, past), (1, 1, past), (1, 2, past), (1, 3, past), (1, 4, future), (2, 1, past), (3, 1, null));
+        var e2 = new MediaFile(_db.AddVideo(), "e2.mkv", "video/x-matroska");
+
+        var root = (await service.AddSeriesAsync(library.Id, null, show, [new EpisodeFile(e2, 1, 2)])).Root;
+        // Neither specials nor what is not out yet.
+        var seasons = store.ListChildren(library.Id, root.Id);
+        Assert.Equal(["季1", "季2"], seasons.Select(s => s.Name));
+        IReadOnlyList<ItemRecord> First() => store.ListChildren(library.Id, seasons[0].Id);
+        Assert.Equal(["集1", "集2", "集3"], First().Select(e => e.Name));
+        Assert.Equal([null, e2.Sha256, null], First().Select(e => store.GetSource(e.Id)));
+        // The position names the archived file.
+        Assert.Equal(2, store.PositionOf(First()[1]));
+
+        // The file joins the episode that waits for it; a second file of an episode stays a second one.
+        var e3 = new MediaFile(_db.AddVideo(), "e3.mkv", "video/x-matroska");
+        var waiting = First()[2].Id;
+        await service.AddSeriesAsync(library.Id, null, show, [new EpisodeFile(e3, 1, 3)]);
+        Assert.Equal(e3.Sha256, store.GetSource(waiting));
+        Assert.Equal(3, First().Count);
+        await service.AddSeriesAsync(library.Id, null, show, [new EpisodeFile(new MediaFile(_db.AddVideo(), "x.mkv", "video/x-matroska"), 1, 3)]);
+        Assert.Equal(["集1", "集2", "集3", "集3"], First().Select(e => e.Name));
+    }
+
+    [Fact]
+    public async Task Update_episodes_fills_the_gaps_in_place()
+    {
+        var (service, _) = Service();
+        var store = service.Store;
+        var library = store.CreateLibrary("剧集", LibraryCategory.Video);
+        DateOnly past = new(2020, 1, 1);
+        var show = Show((1, 1, past), (1, 2, past), (1, 3, past), (1, 4, past));
+        var root = (await service.AddSeriesAsync(library.Id, null, show, [])).Root;
+        var season = store.ListChildren(library.Id, root.Id)[0];
+        IReadOnlyList<ItemRecord> Episodes() => store.ListChildren(library.Id, season.Id);
+        // As added before missing episodes were listed, and reordered since: 2 and 4 with files, numbered from 0.
+        var all = Episodes();
+        store.AttachSource(all[1].Id, _db.AddVideo());
+        store.AttachSource(all[3].Id, _db.AddVideo());
+        store.DeleteItem(all[0].Id);
+        store.DeleteItem(all[2].Id);
+        store.ReorderItems([all[1].Id, all[3].Id]);
+
+        string one = _db.AddVideo(), other = _db.AddVideo(), twice = _db.AddVideo();
+        store.EnsureUnsorted(one, "The.Show.S01E01.mkv");
+        store.EnsureUnsorted(other, "Another.Show.S01E03.mkv");
+        store.EnsureUnsorted(twice, "The.Show.S01E02.mkv");  // that episode has a file
+        await service.UpdateEpisodesAsync(root, show);
+
+        Assert.Equal(["集1", "集2", "集3", "集4"], Episodes().Select(e => e.Name));
+        Assert.Equal([all[1].Id, all[3].Id], new[] { Episodes()[1].Id, Episodes()[3].Id });
+        Assert.Equal(one, store.GetSource(Episodes()[0].Id));
+        Assert.Null(store.GetSource(Episodes()[2].Id));
+        Assert.Equal(new[] { other, twice }.Order(), store.ListChildren(LibraryStore.UnsortedId, null).Select(i => store.GetSource(i.Id)!).Order());
+
+        Assert.Empty((await service.UpdateEpisodesAsync(root, show)).Created);
+    }
+
     [Fact]
     public async Task Work_with_several_files_becomes_a_collection()
     {

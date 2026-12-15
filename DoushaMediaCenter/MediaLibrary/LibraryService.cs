@@ -152,25 +152,84 @@ public sealed class LibraryService
     /// <summary>
     /// Adds episodes of a series: Collection (series) › Session (season, sort order = season number) › Video
     /// (episode, sort order = episode number). A series or season added before (same TMDb or other provider id) is
-    /// reused, so later episodes join it. Pictures and music among the files go into the series itself.
+    /// reused, so later episodes join it. Released episodes without a file are added too and get theirs when it comes.
+    /// Pictures and music among the files go into the series itself.
     /// </summary>
     public async Task<AddResult> AddSeriesAsync(string libraryId, string? parentId, ScrapedMetadata series, IReadOnlyList<EpisodeFile> files,
         IProgress<string>? progress = null, CancellationToken cancellationToken = default)
     {
-        var warnings = new List<string>();
-        var created = new List<ItemRecord>();
         // Only a collection that already holds seasons (or nothing) is a series; TMDb movie and TV ids overlap.
         var collection = FindExisting(libraryId, series.ProviderIdMap, ItemKind.Collection, null,
             c => Store.ListChildren(libraryId, c.Id).All(child => child.Kind != ItemKind.Video));
-        if (collection == null)
-        {
-            collection = Store.CreateItem(Apply(ItemRecord.New(libraryId, parentId, ItemKind.Collection, series.Title), series) with { SortOrder = -1 });
-            created.Add(collection);
-            warnings.AddRange(await DownloadImagesAsync(collection.Id, series.ImageList, progress, cancellationToken));
-        }
+        if (collection != null)
+            return await AddEpisodesAsync(collection, series, files, [], [], progress, cancellationToken);
+        collection = Store.CreateItem(Apply(ItemRecord.New(libraryId, parentId, ItemKind.Collection, series.Title), series) with { SortOrder = -1 });
+        var warnings = await DownloadImagesAsync(collection.Id, series.ImageList, progress, cancellationToken);
+        return await AddEpisodesAsync(collection, series, files, [collection], [.. warnings], progress, cancellationToken);
+    }
 
+    /// <summary>
+    /// 更新分集: asks TMDb for the series' episodes again and adds the missing ones. Files in 未分类 named after the series
+    /// and an episode that has none go to that episode.
+    /// </summary>
+    public async Task<AddResult> UpdateEpisodesAsync(ItemRecord series, IProgress<string>? progress = null, CancellationToken cancellationToken = default)
+    {
+        if (!series.ProviderIds.TryGetValue("Tmdb", out var id) || FindProvider("TmdbSeries") is not { } provider)
+            throw new InvalidOperationException("这个媒体没有 TMDb 编号");
+        progress?.Report($"正在从 {provider.Name} 获取…");
+        return await UpdateEpisodesAsync(series, await provider.GetByIdAsync(id, cancellationToken), progress, cancellationToken);
+    }
+
+    internal async Task<AddResult> UpdateEpisodesAsync(ItemRecord series, ScrapedMetadata metadata, IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var titles = new[] { series.Name, metadata.Title, metadata.OriginalTitle }.OfType<string>()
+            .Where(t => t.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var sources = Store.ListFiles().Where(f => f.Role == LibraryStore.SourceRole).ToDictionary(f => f.ItemId, f => f.Sha256);
+        var filled = Store.ListItems(series.LibraryId).Where(i => sources.ContainsKey(i.Id)).ToList();
+        var files = new List<EpisodeFile>();
+        foreach (var item in Store.ListChildren(LibraryStore.UnsortedId, null))
+        {
+            // The name has lost its extension; the parser would take the part behind the last dot for one.
+            var name = item.Name + ".mkv";
+            var parsed = MediaNameParser.Parse(name);
+            if (!sources.TryGetValue(item.Id, out var sha) || !titles.Contains(parsed.Title) || parsed.Episode is not { } number)
+                continue;
+            var episode = metadata.Seasons?.FirstOrDefault(s => s.Number == (parsed.Season ?? 1))?.Episodes.FirstOrDefault(e => e.Number == number);
+            if (episode == null || filled.Any(i => SameIds(i, episode.Metadata)) || files.Any(f => (f.Season, f.Episode) == (episode.Season, number)))
+                continue;
+            files.Add(new EpisodeFile(new MediaFile(sha, name, "video/x-matroska"), parsed.Season ?? 1, number));
+        }
+        return await AddEpisodesAsync(series, metadata, files, [], [], progress, cancellationToken);
+    }
+
+    /// <summary>
+    /// Episodes shown although there is no file: those released so far. Specials (season 0) only come with their files.
+    /// </summary>
+    public static IReadOnlyList<ScrapedEpisode> Released(ScrapedMetadata series)
+    {
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var seasons = (series.Seasons ?? []).Where(s => s.Number > 0).ToList();
+        // An episode without a date is one merely announced, unless the source knows no dates at all.
+        var dated = seasons.Any(s => s.Episodes.Any(e => e.Metadata.PremiereDate != null));
+        return seasons.SelectMany(s => s.Episodes
+            .Where(e => e.Metadata.PremiereDate is { } date ? date <= today
+                : !dated || s.Episodes.Any(o => o.Metadata.PremiereDate <= today))
+            .Select(e => e with { Season = s.Number })).ToList();
+    }
+
+    private static bool SameIds(ItemRecord item, ScrapedMetadata metadata) =>
+        metadata.ProviderIdMap.Count > 0 && metadata.ProviderIdMap.All(p => item.ProviderIds.TryGetValue(p.Key, out var v) && v == p.Value);
+
+    private async Task<AddResult> AddEpisodesAsync(ItemRecord collection, ScrapedMetadata series, IReadOnlyList<EpisodeFile> files,
+        List<ItemRecord> created, List<string> warnings, IProgress<string>? progress, CancellationToken cancellationToken)
+    {
+        var libraryId = collection.LibraryId;
         var existing = Store.ListItems(libraryId);
-        foreach (var group in files.Where(f => f.File.Kind == ItemKind.Video).GroupBy(f => f.Season).OrderBy(g => g.Key))
+        var wanted = files.Where(f => f.File.Kind == ItemKind.Video).Select(f => (f.Season, f.Episode, File: (MediaFile?)f.File)).ToList();
+        wanted.AddRange(Released(series).Where(e => !wanted.Any(w => (w.Season, w.Episode) == (e.Season, e.Number)))
+            .Select(e => (e.Season, e.Number, (MediaFile?)null)).ToList());
+        foreach (var group in wanted.GroupBy(f => f.Season).OrderBy(g => g.Key))
         {
             var seasonData = series.Seasons?.FirstOrDefault(s => s.Number == group.Key);
             var seasonName = string.IsNullOrWhiteSpace(seasonData?.Metadata.Title) ? SeasonName(group.Key) : seasonData.Metadata.Title;
@@ -187,16 +246,38 @@ public sealed class LibraryService
                 created.Add(session);
                 warnings.AddRange(await DownloadImagesAsync(session.Id, meta.ImageList, progress, cancellationToken));
             }
+            var children = Store.ListChildren(libraryId, session.Id).ToList();
             foreach (var file in group.OrderBy(f => f.Episode))
             {
                 var episode = seasonData?.Episodes.FirstOrDefault(e => e.Number == file.Episode)?.Metadata
                               ?? new ScrapedMetadata("", $"第 {file.Episode} 集");
                 var name = string.IsNullOrWhiteSpace(episode.Title) ? $"第 {file.Episode} 集" : episode.Title;
-                var item = Store.CreateItems([(Apply(ItemRecord.New(libraryId, session.Id, ItemKind.Video, name), episode) with { SortOrder = file.Episode }, file.File.Sha256)])[0];
+                var known = children.Where(c => c.Kind == ItemKind.Video).ToList();
+                known = known.Where(c => SameIds(c, episode)).ToList() is { Count: > 0 } same ? same : known.Where(c => c.Name == name).ToList();
+                if (file.File == null && known.Count > 0)
+                    continue;
+                if (file.File != null && known.FirstOrDefault(c => Store.GetSource(c.Id) == null) is { } waiting)
+                {
+                    Store.AttachSource(waiting.Id, file.File.Sha256);
+                    await AddFrameImagesAsync([waiting], progress, cancellationToken);
+                    continue;
+                }
+                var item = Store.CreateItems([(Apply(ItemRecord.New(libraryId, session.Id, ItemKind.Video, name), episode) with { SortOrder = file.Episode }, file.File?.Sha256)])[0];
                 created.Add(item);
+                // Behind the last episode with a lower number; the others keep the order the user gave them.
+                var before = children.FindLastIndex(c => NumberOf(c) is { } n && n <= file.Episode);
+                children.Insert(before >= 0 ? before + 1
+                    : children.FindIndex(c => NumberOf(c) > file.Episode) is >= 0 and var after ? after : children.Count, item);
                 progress?.Report($"已添加 {name}");
                 warnings.AddRange(await DownloadImagesAsync(item.Id, episode.ImageList, progress, cancellationToken));
             }
+            var order = children.Select(c => c.Id).ToList();
+            if (!Store.ListChildren(libraryId, session.Id).Select(c => c.Id).SequenceEqual(order))
+                Store.ReorderItems(order);
+
+            int? NumberOf(ItemRecord item) =>
+                seasonData?.Episodes.FirstOrDefault(e => SameIds(item, e.Metadata))?.Number
+                ?? group.FirstOrDefault(g => item.Name == $"第 {g.Episode} 集", (0, 0, null)) switch { (_, > 0 and var n, _) => n, _ => null };
         }
         foreach (var other in files.Where(f => f.File.Kind != ItemKind.Video))
             created.AddRange(Store.CreateItems([(ItemRecord.New(libraryId, collection.Id, other.File.Kind,

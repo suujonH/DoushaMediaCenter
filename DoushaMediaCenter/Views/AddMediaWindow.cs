@@ -29,6 +29,10 @@ public sealed class AddMediaWindow : ChromeWindow
     private readonly MetadataEditor _editor = new();
     private readonly WrapPanel _images = new() { ItemSpacing = 8, LineSpacing = 8 };
     private readonly StackPanel _episodes = new() { Spacing = 4 };
+    // Scraped episodes none of the chosen files is for.
+    private readonly StackPanel _others = new() { Spacing = 4 };
+    private readonly IReadOnlyList<ScrapedEpisode> _released;
+    private readonly HashSet<string> _present = [];
     private readonly Control _episodeSection;
     private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Opacity = 0.8 };
     private readonly Button _save = new() { Content = "保存", IsDefault = true, Padding = new Thickness(18, 5), Classes = { "accent" } };
@@ -47,6 +51,13 @@ public sealed class AddMediaWindow : ChromeWindow
         _service = service;
         _scraped = scraped;
         _provider = scraped != null ? provider : null;
+        _released = scraped != null && IsSeries ? LibraryService.Released(scraped) : [];
+        if (_released.Count > 0)
+        {
+            var sources = service.Store.ListFiles().Where(f => f.Role == LibraryStore.SourceRole).Select(f => f.ItemId).ToHashSet();
+            _present = service.Store.ListAllItems().Where(i => i.Kind == ItemKind.Video && sources.Contains(i.Id))
+                .SelectMany(i => i.ProviderIds.Select(p => p.Key + ":" + p.Value)).ToHashSet();
+        }
         Title = "添加媒体";
         Width = 1180;
         Height = 760;
@@ -96,6 +107,7 @@ public sealed class AddMediaWindow : ChromeWindow
             {
                 new TextBlock { Text = "分集", FontWeight = FontWeight.SemiBold },
                 _episodes,
+                _others,
             },
         };
 
@@ -259,9 +271,12 @@ public sealed class AddMediaWindow : ChromeWindow
         _episodes.Children.Clear();
         _episodeRows.Clear();
         var videos = SelectedFiles().Where(f => f.File.Kind == ItemKind.Video).ToList();
-        _episodeSection.IsVisible = IsSeries && videos.Count > 0;
-        if (!_episodeSection.IsVisible)
+        _episodeSection.IsVisible = IsSeries && (videos.Count > 0 || _released.Count > 0);
+        if (videos.Count == 0 || !_episodeSection.IsVisible)
+        {
+            UpdateOthers();
             return;
+        }
         // Files without SxxEyy continue after the highest detected episode.
         var next = videos.Max(v => v.Parsed.Episode ?? 0);
         foreach (var row in videos.OrderBy(v => v.Parsed.Season ?? 1).ThenBy(v => v.Parsed.Episode ?? int.MaxValue).ThenBy(v => v.File.Name))
@@ -269,14 +284,35 @@ public sealed class AddMediaWindow : ChromeWindow
             var season = new NumericUpDown { Minimum = 0, Maximum = 999, Value = row.Parsed.Season ?? 1, Width = 100, FormatString = "0" };
             var episode = new NumericUpDown { Minimum = 0, Maximum = 9999, Value = row.Parsed.Episode ?? ++next, Width = 100, FormatString = "0" };
             var title = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 260 };
-            season.ValueChanged += (_, _) => UpdateEpisodeTitle(season, episode, title);
-            episode.ValueChanged += (_, _) => UpdateEpisodeTitle(season, episode, title);
+            void Changed()
+            {
+                UpdateEpisodeTitle(season, episode, title);
+                UpdateOthers();
+            }
+            season.ValueChanged += (_, _) => Changed();
+            episode.ValueChanged += (_, _) => Changed();
             UpdateEpisodeTitle(season, episode, title);
             _episodeRows.Add((row, season, episode, title));
             _episodes.Children.Add(Line(
                 new TextBlock { Text = row.File.Name, Width = 260, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center },
                 new TextBlock { Text = "季", VerticalAlignment = VerticalAlignment.Center }, season,
                 new TextBlock { Text = "集", VerticalAlignment = VerticalAlignment.Center }, episode, title));
+        }
+        UpdateOthers();
+    }
+
+    private void UpdateOthers()
+    {
+        _others.Children.Clear();
+        var chosen = _episodeRows.Select(r => ((int)(r.Season.Value ?? 1), (int)(r.Episode.Value ?? 1))).ToHashSet();
+        foreach (var e in _released.Where(e => !chosen.Contains((e.Season, e.Number))))
+        {
+            var present = e.Metadata.ProviderIdMap.Any(p => _present.Contains(p.Key + ":" + p.Value));
+            _others.Children.Add(new TextBlock
+            {
+                Text = $"S{e.Season:00}E{e.Number:00}  {e.Metadata.Title} · {(present ? "已在库中" : "无文件")}",
+                Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis,
+            });
         }
     }
 
@@ -326,7 +362,8 @@ public sealed class AddMediaWindow : ChromeWindow
     private async Task SaveAsync()
     {
         var files = SelectedFiles().Select(f => f.File).ToList();
-        if (files.Count == 0)
+        // A scraped series can be added before its files.
+        if (files.Count == 0 && _released.Count == 0)
         {
             _status.Text = "请先在左侧选择文件";
             return;

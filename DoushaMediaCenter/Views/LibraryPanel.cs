@@ -223,8 +223,9 @@ public sealed class LibraryPanel : UserControl
         }
         _empty.IsVisible = _roots.Count == 0;
         var videos = items.Count(i => i.Kind == ItemKind.Video);
-        var pending = items.Count(i => i.Kind == ItemKind.Video && !(sources.TryGetValue(i.Id, out var s) && transcoded.Contains(s)));
-        SetSummary($"{libraries.Count} 个库 · {items.Count} 个项目 · {videos} 个视频" + (pending > 0 ? $"（{pending} 个未转码，发布时跳过）" : ""));
+        var missing = items.Count(i => i.Kind == ItemKind.Video && !sources.ContainsKey(i.Id));
+        var pending = items.Count(i => i.Kind == ItemKind.Video && sources.TryGetValue(i.Id, out var s) && !transcoded.Contains(s));
+        SetSummary($"{libraries.Count} 个库 · {items.Count} 个项目 · {videos - missing} 个视频" + (missing > 0 ? $" · {missing} 个无文件" : "") + (pending > 0 ? $"（{pending} 个未转码，发布时跳过）" : ""));
         if (selectedKey != null && Flatten(_roots).FirstOrDefault(n => n.Key == selectedKey) is { } again)
             _tree.SelectedItem = again;
         _reloading = false;
@@ -283,6 +284,7 @@ public sealed class LibraryPanel : UserControl
         var newSession = Item("新建分组…", n => _ = NewContainerAsync(n, ItemKind.Session));
         var streaming = new MenuItem { Header = "流媒体存储" };
         menu.Items.Add(streaming);
+        var episodes = Item("更新分集", n => _ = UpdateEpisodesAsync(n));
         var archive = Item("归档目录…", n => _ = ArchiveFolderAsync(n));
         var itemLine1 = Line();
         var edit = Item("属性…", n =>
@@ -293,7 +295,7 @@ public sealed class LibraryPanel : UserControl
         var delete = Item("删除…", n => _ = DeleteAsync(n));
         Control[] blankItems = [newLibrary, blankLine, publish];
         Control[] libraryItems = [addToLibrary, properties];
-        Control[] itemItems = [add, newSession, streaming, archive, itemLine1, edit, delete];
+        Control[] itemItems = [add, newSession, episodes, streaming, archive, itemLine1, edit, delete];
         menu.Opening += (_, _) =>
         {
             var n = Selected;
@@ -317,6 +319,10 @@ public sealed class LibraryPanel : UserControl
             newSession.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null } && !unsorted;
             // Streaming storage applies to a media (Collection) or a top-level Video.
             streaming.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null };
+            // A movie's media has a TMDb id too, but holds its video directly.
+            episodes.IsVisible = n.Item.Kind == ItemKind.Collection && n.Item.ProviderIds.ContainsKey("Tmdb")
+                                 && n.Children.All(c => c.Item?.Kind != ItemKind.Video);
+            episodes.IsEnabled = !_updatingEpisodes && !string.IsNullOrWhiteSpace(_service.Settings.TmdbApiKey);
             archive.IsEnabled = n.Item.ParentId == null && !unsorted && App.Current.Storages.Archive != null;
             if (streaming.IsEnabled)
                 FillStreamingMenu(streaming, n.Item);
@@ -357,6 +363,37 @@ public sealed class LibraryPanel : UserControl
             case LibraryPropertiesDialog.Outcome.Delete:
                 await DeleteAsync(node);
                 break;
+        }
+    }
+
+    private bool _updatingEpisodes;
+
+    /// <summary>更新分集: lists every released episode of a series, also those without a file.</summary>
+    private async Task UpdateEpisodesAsync(LibraryNode? node)
+    {
+        if (node?.Item is not { } series || _updatingEpisodes)
+            return;
+        _updatingEpisodes = true;
+        try
+        {
+            var progress = new Progress<string>(text =>
+            {
+                if (_updatingEpisodes)
+                    SetSummary(text);
+            });
+            var result = await Task.Run(() => _service.UpdateEpisodesAsync(series, progress));
+            foreach (var warning in result.Warnings)
+                Log.Warning("Library", warning);
+            var added = result.Created.Count(i => i.Kind == ItemKind.Video);
+            Log.Info("Library", $"Updated the episodes of {series.Name}: {added} added");
+            _updatingEpisodes = false;
+            SetSummary(added > 0 ? $"已补上 {added} 集" : "分集已是最新");
+        }
+        catch (Exception e)
+        {
+            _updatingEpisodes = false;
+            SetSummary("更新分集失败：" + e.Message);
+            Log.Error("Library", e.Message);
         }
     }
 

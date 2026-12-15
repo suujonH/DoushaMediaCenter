@@ -295,14 +295,14 @@ public partial class TranscodePanel : UserControl
             }
             if (byId.Remove(job.Id, out var row))
             {
-                row.Update(job, workers, measured, tags, bars);
+                row.Update(job, workers, measured, tags, bars, EncodeRate(job));
                 var index = _rows.IndexOf(row);
                 if (index != i)
                     _rows.Move(index, i);
             }
             else
             {
-                _rows.Insert(i, new JobRow(job, workers, measured, tags, bars));
+                _rows.Insert(i, new JobRow(job, workers, measured, tags, bars, EncodeRate(job)));
             }
         }
         foreach (var gone in byId.Values)
@@ -318,6 +318,11 @@ public partial class TranscodePanel : UserControl
             Summary.Text = string.Join(" · ", jobs.GroupBy(j => j.State).OrderBy(g => g.Key)
                 .Select(g => $"{JobRow.StateName(g.Key)} {g.Count()}"));
     }
+
+    /// <summary>How fast the job is encoded on this computer right now; null if it is not, or a worker does it (Running).</summary>
+    private static double? EncodeRate(TranscodeJobRecord job) =>
+        job.State != JobState.Running && job.Stage(JobStage.Transcode).State == StageState.Running
+            ? QualityProbeTask.ActiveOf(job.Sha256).FirstOrDefault(t => t.Scope == ProbeScope.Full)?.Live.Rate : null;
 }
 
 /// <summary>One job as shown in the list; updated in place on reload.</summary>
@@ -331,10 +336,14 @@ public sealed class JobRow : INotifyPropertyChanged
     private TranscodeJobRecord _record;
     private string? _worker;
     private (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) _output;
+    private double? _rate;
 
+    /// <param name="rate">Realtime multiplier of the last second, when encoded on this computer.</param>
     public JobRow(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
-        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams, IReadOnlyList<StreamBar> bars)
+        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams, IReadOnlyList<StreamBar> bars,
+        double? rate = null)
     {
+        _rate = rate;
         _output = output;
         Streams = streams;
         Bars = bars;
@@ -437,13 +446,18 @@ public sealed class JobRow : INotifyPropertyChanged
         }
     }
 
+    /// <summary>The last second's when encoded here. The stage's own speed is an average, which the remaining time goes by.</summary>
     public string SpeedText => Active switch
     {
         null => "",
-        { SpeedIsMultiplier: true, Speed: { } x } => $"{x:0.00}x",
+        { SpeedIsMultiplier: true } a => RateText(a.State == StageState.Paused ? 0 : _rate ?? a.Speed ?? 0, _record.FrameRate),
         { Speed: > 0 and var bytes } => Library.Size.Format((long)bytes) + "/s",
         _ => "0B/s",
     };
+
+    /// <summary>"72fps(3.02x)", or "3.02x" when the source's frame rate is unknown.</summary>
+    internal static string RateText(double speed, double? frameRate) =>
+        frameRate is > 0 and var fps ? $"{speed * fps:0}fps({speed:0.00}x)" : $"{speed:0.00}x";
 
     private static string FormatTime(double seconds)
     {
@@ -460,8 +474,10 @@ public sealed class JobRow : INotifyPropertyChanged
     }
 
     public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
-        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams, IReadOnlyList<StreamBar> bars)
+        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams, IReadOnlyList<StreamBar> bars,
+        double? rate = null)
     {
+        _rate = rate;
         _output = output;
         Streams = streams;
         Bars = bars;

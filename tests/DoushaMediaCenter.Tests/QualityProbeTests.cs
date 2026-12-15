@@ -569,6 +569,27 @@ public sealed class QualityProbeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_running_full_encode_knows_the_rate_of_the_last_second()
+    {
+        if (await MakeClipAsync() is not { } clip)
+            return;
+        using var cts = new CancellationTokenSource();
+        var live = new LiveProbe();
+        Assert.Null(live.Rate);
+        double? rate = null;
+        var task = QualityProbe.RunAsync("sha", clip, Plan("veryslow"), Rung("h265", 640, 360, 20, 0), 20,
+            ProbeEncoder.Cpu, ProbeScope.Full, 20, (_, _) =>
+            {
+                if (live.Rate is not { } r || r <= 0)
+                    return;
+                rate = r;
+                cts.Cancel();
+            }, cts.Token, Path.Combine(_dir, "rate.mp4"), live: live);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(60)));
+        Assert.True(rate > 0);
+    }
+
+    [Fact]
     public async Task Cancelling_a_running_full_encode_leaves_nothing()
     {
         if (await MakeClipAsync() is not { } clip)

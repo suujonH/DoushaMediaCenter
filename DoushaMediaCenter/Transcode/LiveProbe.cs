@@ -8,12 +8,44 @@ namespace DoushaMediaCenter.Transcode;
 /// <param name="Record">The finished part as a record: its span, average bit rate, estimated size and VMAF; null before the first segment.</param>
 public sealed record ProbeSnapshot(double Encoded, double Duration, double Speed, TimeSpan? Remaining, QualityRecord? Record);
 
+/// <summary>How fast a value grew over the last second. Times in seconds. Not thread-safe.</summary>
+internal sealed class RateWindow
+{
+    // ffmpeg reports about every half second: two reports make the second, even when they come a little early.
+    private const double Span = 0.9;
+    // No report for this long: it stands still.
+    private const double Silence = 3;
+
+    private readonly List<(double At, double Value)> _samples = [];
+
+    public void Clear() => _samples.Clear();
+
+    public void Add(double at, double value)
+    {
+        _samples.Add((at, value));
+        while (_samples.Count > 2 && at - _samples[1].At >= Span)
+            _samples.RemoveAt(0);
+    }
+
+    /// <summary>Null before the second report.</summary>
+    public double? At(double now)
+    {
+        if (_samples.Count < 2)
+            return null;
+        var (first, last) = (_samples[0], _samples[^1]);
+        if (now - last.At > Silence)
+            return 0;
+        return last.At > first.At ? (last.Value - first.Value) / (last.At - first.At) : null;
+    }
+}
+
 /// <summary>What a running whole-file encode has produced so far, one segment after the other. Thread-safe.</summary>
 public sealed class LiveProbe
 {
     private readonly Lock _lock = new();
     private readonly List<ProbeFrame> _frames = [];
     private readonly Stopwatch _watch = new();
+    private readonly RateWindow _rate = new();
     private QualityKey? _key;
     private int _maxKbps;
     private double _duration;
@@ -34,6 +66,7 @@ public sealed class LiveProbe
             _frames.AddRange(done ?? []);
             _encoded = _encodedBefore = _frames.Count > 0 ? Math.Min(duration, _frames[^1].Time) : 0;
             _measured = _measuredBefore = scored > 0 ? Math.Min(duration, _frames[scored - 1].Time) : 0;
+            _rate.Clear();
             _watch.Restart();
         }
     }
@@ -41,7 +74,20 @@ public sealed class LiveProbe
     internal void Encoded(double seconds)
     {
         lock (_lock)
+        {
             _encoded = Math.Max(_encoded, Math.Min(seconds, _duration));
+            _rate.Add(_watch.Elapsed.TotalSeconds, _encoded);
+        }
+    }
+
+    /// <summary>Encoded seconds per second over the last second, comparing left out; null while unknown.</summary>
+    public double? Rate
+    {
+        get
+        {
+            lock (_lock)
+                return _rate.At(_watch.Elapsed.TotalSeconds);
+        }
     }
 
     internal void NotMeasured()

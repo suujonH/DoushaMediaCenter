@@ -36,6 +36,9 @@ public sealed record TranscodeJobRecord(
     /// <summary>Length of the source video in seconds, if known.</summary>
     public double? Duration { get; init; }
 
+    /// <summary>Frames per second of the source video (the average if it varies), if known.</summary>
+    public double? FrameRate { get; init; }
+
     /// <summary>Storage holding source/&lt;sha&gt; for the worker; null when the worker reads the archive object directly.</summary>
     public string? SourceStorageId { get; init; }
 
@@ -73,7 +76,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
     private const string JobColumns =
         "j.Id, j.Sha256, j.FileName, j.SourcePath, j.Preset, j.Plan, j.State, j.Phase, j.Progress, j.Speed, j.WorkerId, " +
         "j.Attempts, j.Error, j.ErrorLog, j.CreatedAt, j.UpdatedAt, j.ClaimedAt, j.LastReportAt, j.FinishedAt, f.Size, m.Duration, " +
-        "j.SourceStorageId, j.OutputStorageId";
+        "j.SourceStorageId, j.OutputStorageId, CAST(m.FrameRateNum AS REAL) / m.FrameRateDen";
 
     private const string JobFrom = "FROM TranscodeJob j JOIN File f ON f.Sha256 = j.Sha256 LEFT JOIN MediaInfo m ON m.Sha256 = j.Sha256";
 
@@ -560,6 +563,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
                     Duration = reader.IsDBNull(20) ? null : reader.GetInt64(20) / 1000.0,
                     SourceStorageId = Text(reader, 21),
                     OutputStorageId = Text(reader, 22),
+                    FrameRate = Real(reader, 23),
                 });
             }
         }

@@ -332,6 +332,20 @@ public sealed class LibraryStore(ResourceDatabase database)
         Changed?.Invoke();
     }
 
+    /// <summary>Gives an item that has no file its source; the file leaves 未分类 as in <see cref="CreateItems"/>.</summary>
+    public void AttachSource(string itemId, string sha256)
+    {
+        using (var connection = database.Open())
+        using (var transaction = connection.BeginTransaction())
+        {
+            Run(connection, "DELETE FROM Item WHERE LibraryId = $unsorted AND Id <> $id AND Id IN (SELECT ItemId FROM ItemFile WHERE Sha256 = $sha)",
+                ("$unsorted", UnsortedId), ("$id", itemId), ("$sha", sha256));
+            SetFile(connection, itemId, SourceRole, sha256);
+            transaction.Commit();
+        }
+        Changed?.Invoke();
+    }
+
     public void RemoveFile(string itemId, string role) =>
         Execute("DELETE FROM ItemFile WHERE ItemId = $id AND Role = $role", ("$id", itemId), ("$role", role));
 
