@@ -278,7 +278,7 @@ public sealed class AddStorageWindow : ChromeWindow
         record = record with { Name = string.IsNullOrWhiteSpace(_name?.Value) ? StorageStore.DefaultName(record) : _name.Value.Trim() };
         _add.IsEnabled = false;
         _back.IsEnabled = false;
-        _status.Foreground = null;
+        _status.ClearValue(TextBlock.ForegroundProperty);
         _status.Text = "测试中…";
         string? error;
         try

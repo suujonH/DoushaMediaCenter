@@ -60,7 +60,10 @@ public sealed class EditWorkerWindow : ChromeWindow
     private void SetStatus(string? text, bool error = false)
     {
         _status.Text = text;
-        _status.Foreground = error ? new SolidColorBrush(Color.Parse("#E5484D")) : null;
+        if (error)
+            _status.Foreground = new SolidColorBrush(Color.Parse("#E5484D"));
+        else
+            _status.ClearValue(TextBlock.ForegroundProperty); // a null brush would draw nothing
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)

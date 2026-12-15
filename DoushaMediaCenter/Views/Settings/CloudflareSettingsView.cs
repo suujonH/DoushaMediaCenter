@@ -30,7 +30,10 @@ public sealed class CloudflareSettingsView : UserControl
         void Show(string? text, bool error = false)
         {
             result.Text = text;
-            result.Foreground = error ? new SolidColorBrush(Color.Parse("#E5484D")) : null;
+            if (error)
+                result.Foreground = new SolidColorBrush(Color.Parse("#E5484D"));
+            else
+                result.ClearValue(TextBlock.ForegroundProperty); // a null brush would draw nothing
         }
 
         if (cf.Verified)

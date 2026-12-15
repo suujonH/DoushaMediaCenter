@@ -43,7 +43,10 @@ public sealed class CreateWorkerWindow : ChromeWindow
     private void SetStatus(string? text, bool error = false)
     {
         _status.Text = text;
-        _status.Foreground = error ? new SolidColorBrush(Color.Parse("#E5484D")) : null;
+        if (error)
+            _status.Foreground = new SolidColorBrush(Color.Parse("#E5484D"));
+        else
+            _status.ClearValue(TextBlock.ForegroundProperty); // a null brush would draw nothing
     }
 
     private async Task CreateAsync()
@@ -117,6 +120,7 @@ public sealed class CreateWorkerWindow : ChromeWindow
                 _busy = false;
                 return;
             }
+            _busy = false; // OnClosing refuses while busy
             Close(true);
         };
     }
