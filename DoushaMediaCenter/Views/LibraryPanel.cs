@@ -194,7 +194,7 @@ public sealed class LibraryPanel : UserControl
         // Encoding reports progress all the time: an unchanged tree is left alone, with its selection, drag and menu.
         var content = JsonSerializer.Serialize(libraries) + string.Join('\n', items.Select(i => JsonSerializer.Serialize(new object?[]
         {
-            i.Id, i.LibraryId, i.ParentId, i.Kind, i.Name, i.SortName, i.SortOrder, i.Year, i.Number, i.StreamingStorageId, i.DateModified,
+            i.Id, i.LibraryId, i.ParentId, i.Kind, i.Name, i.SortName, i.SortOrder, i.Year, i.Number, i.StreamingStorageId, i.ArchiveFolder, i.DateModified,
             sources.GetValueOrDefault(i.Id), sources.TryGetValue(i.Id, out var file) && transcoded.Contains(file),
         })));
         if (content == _shown)
@@ -283,6 +283,7 @@ public sealed class LibraryPanel : UserControl
         var newSession = Item("新建分组…", n => _ = NewContainerAsync(n, ItemKind.Session));
         var streaming = new MenuItem { Header = "流媒体存储" };
         menu.Items.Add(streaming);
+        var archive = Item("归档目录…", n => _ = ArchiveFolderAsync(n));
         var itemLine1 = Line();
         var edit = Item("属性…", n =>
         {
@@ -292,7 +293,7 @@ public sealed class LibraryPanel : UserControl
         var delete = Item("删除…", n => _ = DeleteAsync(n));
         Control[] blankItems = [newLibrary, blankLine, publish];
         Control[] libraryItems = [addToLibrary, properties];
-        Control[] itemItems = [add, newSession, streaming, itemLine1, edit, delete];
+        Control[] itemItems = [add, newSession, streaming, archive, itemLine1, edit, delete];
         menu.Opening += (_, _) =>
         {
             var n = Selected;
@@ -316,6 +317,7 @@ public sealed class LibraryPanel : UserControl
             newSession.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null } && !unsorted;
             // Streaming storage applies to a media (Collection) or a top-level Video.
             streaming.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null };
+            archive.IsEnabled = n.Item.ParentId == null && !unsorted && App.Current.Storages.Archive != null;
             if (streaming.IsEnabled)
                 FillStreamingMenu(streaming, n.Item);
         };
@@ -356,6 +358,16 @@ public sealed class LibraryPanel : UserControl
                 await DeleteAsync(node);
                 break;
         }
+    }
+
+    /// <summary>归档目录 of a media; the organizer then moves its archived files there.</summary>
+    private async Task ArchiveFolderAsync(LibraryNode? node)
+    {
+        if (node?.Item is not { } item || App.Current.Storages.Archive is not { } archive || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        var dialog = new ArchiveFolderDialog(item, archive.IsObject ? null : archive.Path);
+        if (await dialog.ShowDialog<bool>(owner))
+            Run(() => _service.Store.SetArchiveFolder(item.Id, dialog.Folder));
     }
 
     private void FillStreamingMenu(MenuItem parent, ItemRecord item)

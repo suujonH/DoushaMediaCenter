@@ -215,4 +215,48 @@ public sealed class ArchiveOrganizerTests : IDisposable
         var unknown = _db.AddVideo();
         Assert.Null(_organizer.TargetKey(unknown));
     }
+
+    [Fact]
+    public async Task A_chosen_folder_takes_the_files_and_the_default_brings_them_back()
+    {
+        var media = _library.CreateItem(ItemRecord.New(_lib.Id, null, ItemKind.Collection, "剧") with { SortOrder = -1, Year = 2023 });
+        var season = _library.CreateItem(ItemRecord.New(_lib.Id, media.Id, ItemKind.Session, "第一季") with { SortOrder = -1, Number = 1 });
+        var file = AddFile();
+        Video("一", season.Id, file);
+        Pass();
+        await Eventually(() => KeyOf(file) == "剧 (2023)/Season 01/剧 (2023) - S01E01.mkv", "the default folder");
+
+        Assert.Equal("剧 (2023)", ArchiveNaming.FolderOf(_library.GetItem(media.Id)!));
+        _library.SetArchiveFolder(media.Id, "美剧/波西");
+        // Saving the metadata keeps it.
+        _library.UpdateItem(_library.GetItem(media.Id)! with { Overview = "x" });
+        Pass();
+        await Eventually(() => KeyOf(file) == "美剧/波西/Season 01/剧 (2023) - S01E01.mkv", "the chosen folder");
+        Assert.Equal(file.Bytes, File.ReadAllBytes(PathOf(KeyOf(file)!)));
+        Assert.False(Directory.Exists(PathOf("剧 (2023)")));
+
+        _library.SetArchiveFolder(media.Id, null);
+        Pass();
+        await Eventually(() => KeyOf(file) == "剧 (2023)/Season 01/剧 (2023) - S01E01.mkv", "the way back");
+    }
+
+    [Theory]
+    [InlineData(@"\\nas\Media\美剧\波西", "美剧/波西")]
+    [InlineData(@"\\NAS\media\美剧\", "美剧")]
+    [InlineData("美剧/波西", "美剧/波西")]
+    [InlineData(@"美剧\..\电影", "电影")]
+    [InlineData(@"\\nas\Media", null)]
+    [InlineData("", null)]
+    [InlineData(@"..\别处", "别处")]  // Windows does not go above a share
+    [InlineData(@"\\nas\MediaOther\x", null)]
+    [InlineData(@"D:\x", null)]
+    [InlineData("a:b", null)]
+    [InlineData("a?b", null)]
+    [InlineData(".replaced/x", null)]
+    public void A_typed_folder_must_be_inside_the_archive(string text, string? expected)
+    {
+        Assert.Equal(expected, ArchiveFolder.Parse(@"\\nas\Media", text, out var error));
+        Assert.Equal(expected == null, error != null);
+        Assert.Null(ArchiveFolder.Parse(@"D:\Media", @"..\别处", out _));
+    }
 }

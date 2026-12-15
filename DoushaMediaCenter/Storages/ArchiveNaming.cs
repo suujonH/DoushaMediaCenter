@@ -20,6 +20,17 @@ public static class ArchiveNaming
     /// <param name="videoCount">Videos under the same parent; a media holding just one directly is a movie.</param>
     public static string RelativePath(string uid, string extension, IReadOnlyList<ItemRecord> chain, int position, int videoCount = 0)
     {
+        var path = DefaultPath(uid, extension, chain, position, videoCount);
+        // The folder chosen for the media takes the place of the one named after it.
+        return chain.Count > 0 && chain[0].LibraryId != LibraryStore.UnsortedId && chain[^1].ArchiveFolder is { } folder
+            ? folder + path[path.IndexOf('/')..] : path;
+    }
+
+    /// <summary>The folder of a media (an item directly in a library) inside the archive.</summary>
+    public static string FolderOf(ItemRecord media) => media.ArchiveFolder ?? Title(media);
+
+    private static string DefaultPath(string uid, string extension, IReadOnlyList<ItemRecord> chain, int position, int videoCount)
+    {
         var ext = NormalizeExtension(extension);
 
         if (chain.Count == 0 || chain[0].LibraryId == LibraryStore.UnsortedId)

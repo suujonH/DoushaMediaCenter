@@ -42,7 +42,7 @@ public sealed record ItemRecord(
     string? Overview, int? Year, DateTimeOffset? PremiereDate, string? OfficialRating, double? CommunityRating,
     IReadOnlyList<string> Genres, IReadOnlyList<string> Studios, IReadOnlyList<PersonInfo> People,
     IReadOnlyDictionary<string, string> ProviderIds, DateTimeOffset DateCreated, DateTimeOffset DateModified,
-    int? Number = null, string? StreamingStorageId = null)
+    int? Number = null, string? StreamingStorageId = null, string? ArchiveFolder = null)
 {
     public bool IsContainer => Kind is ItemKind.Collection or ItemKind.Session;
 
@@ -70,7 +70,7 @@ public sealed class LibraryStore(ResourceDatabase database)
 
     private const string ItemColumns =
         "Id, LibraryId, ParentId, Kind, Name, SortName, SortOrder, Overview, Year, PremiereDate, OfficialRating, " +
-        "CommunityRating, Genres, Studios, People, ProviderIds, DateCreated, DateModified, Number, StreamingStorageId";
+        "CommunityRating, Genres, Studios, People, ProviderIds, DateCreated, DateModified, Number, StreamingStorageId, ArchiveFolder";
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -409,6 +409,10 @@ public sealed class LibraryStore(ResourceDatabase database)
     public void SetStreamingStorage(string id, string? storageId) =>
         Execute("UPDATE Item SET StreamingStorageId = $storage WHERE Id = $id", ("$storage", Blank(storageId)), ("$id", id));
 
+    /// <summary>The folder of a media inside the archive (<see cref="Storages.ArchiveFolder"/>); null = named after the media. This computer only.</summary>
+    public void SetArchiveFolder(string id, string? folder) =>
+        Execute("UPDATE Item SET ArchiveFolder = $folder WHERE Id = $id", ("$folder", Blank(folder)), ("$id", id));
+
     // Images
 
     public IReadOnlyList<ItemImageRecord> ListImages(string? itemId = null)
@@ -471,13 +475,13 @@ public sealed class LibraryStore(ResourceDatabase database)
         var stored = item with { SortOrder = order, DateCreated = now, DateModified = now };
         Run(connection,
             $"INSERT INTO Item ({ItemColumns}) VALUES ($id, $library, $parent, $kind, $name, $sortName, $order, $overview, $year, " +
-            "$premiere, $rating, $community, $genres, $studios, $people, $providers, $now, $now, $number, $streaming)",
+            "$premiere, $rating, $community, $genres, $studios, $people, $providers, $now, $now, $number, $streaming, $folder)",
             ("$id", stored.Id), ("$library", stored.LibraryId), ("$parent", stored.ParentId), ("$kind", stored.Kind.ToString()),
             ("$name", stored.Name), ("$sortName", Blank(stored.SortName)), ("$order", order), ("$overview", Blank(stored.Overview)),
             ("$year", stored.Year), ("$premiere", stored.PremiereDate?.ToUnixTimeMilliseconds()), ("$rating", Blank(stored.OfficialRating)),
             ("$community", stored.CommunityRating), ("$genres", Json(stored.Genres)), ("$studios", Json(stored.Studios)),
             ("$people", Json(stored.People)), ("$providers", Json(stored.ProviderIds)), ("$now", now.ToUnixTimeMilliseconds()),
-            ("$number", stored.Number), ("$streaming", stored.StreamingStorageId));
+            ("$number", stored.Number), ("$streaming", stored.StreamingStorageId), ("$folder", stored.ArchiveFolder));
         return stored;
     }
 
@@ -525,7 +529,7 @@ public sealed class LibraryStore(ResourceDatabase database)
                 FromJson<List<string>>(Text(reader, 12)) ?? [], FromJson<List<string>>(Text(reader, 13)) ?? [],
                 FromJson<List<PersonInfo>>(Text(reader, 14)) ?? [], FromJson<Dictionary<string, string>>(Text(reader, 15)) ?? [],
                 DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(16)), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(17)),
-                reader.IsDBNull(18) ? null : reader.GetInt32(18), Text(reader, 19)));
+                reader.IsDBNull(18) ? null : reader.GetInt32(18), Text(reader, 19), Text(reader, 20)));
         }
         return list;
     }
