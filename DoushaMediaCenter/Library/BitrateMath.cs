@@ -11,6 +11,26 @@ public readonly record struct BitrateBucket(double StartSeconds, double EndSecon
 /// <summary>Pure calculations behind the bit-rate chart. kbps = bytes × 8 / ms.</summary>
 public static class BitrateMath
 {
+    /// <summary>
+    /// Median of the bit rates of the whole seconds from <paramref name="start"/> to <paramref name="end"/>; null when there is none.
+    /// Short peaks do not move it as they do the average.
+    /// </summary>
+    public static double? MedianKbps(IEnumerable<(double Time, long Size)> frames, double start, double end)
+    {
+        var count = (int)Math.Floor(end - start + 1e-6);
+        if (count <= 0)
+            return null;
+        var seconds = new long[count];
+        foreach (var (time, size) in frames)
+        {
+            var at = Math.Floor(time - start);
+            if (at >= 0 && at < count)
+                seconds[(int)at] += size;
+        }
+        Array.Sort(seconds);
+        return (seconds[(count - 1) / 2] + seconds[count / 2]) / 2.0 * 8 / 1000;
+    }
+
     /// <summary>The packets from <paramref name="start"/> to <paramref name="end"/> (seconds) as a piece of their own, starting at 0.</summary>
     public static PacketSizes Cut(PacketSizes data, double start, double end)
     {

@@ -40,6 +40,13 @@ public readonly record struct EdgeSkip(double Intro, double Outro)
         return record.Frames.Where(f => skip.Counts(f.Time, record.SourceDuration)).Sum(f => (long)f.Size) * 8 / seconds / 1000;
     }
 
+    /// <summary>Median bit rate per second of a whole-file record's part that counts; null when it is shorter than a second.</summary>
+    public double? MedianKbps(QualityRecord record)
+    {
+        var (start, end) = Window(record.SourceDuration);
+        return Library.BitrateMath.MedianKbps(record.Frames.Select(f => (f.Time, (long)f.Size)), start, end);
+    }
+
     /// <summary>A copy to show, without the VMAF of the skipped frames; its sizes stay (see <see cref="Kbps"/> for the bit rate).</summary>
     public QualityRecord Apply(QualityRecord record)
     {

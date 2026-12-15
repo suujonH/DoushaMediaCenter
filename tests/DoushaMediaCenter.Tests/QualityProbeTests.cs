@@ -383,11 +383,23 @@ public sealed class QualityProbeTests : IDisposable
         Assert.Equal(8, skip.Kbps(uneven), 3);
         Assert.Equal(16, default(EdgeSkip).Kbps(uneven), 3);
         Assert.Equal(16, skip.Kbps(Record(frames: [new ProbeFrame(1, 10_000, 20)], duration: 100, spans: [(0, 5)])), 3);  // all of it skipped
-        Assert.Contains(" 8 kbps · " + DoushaMediaCenter.Library.Size.Format(200_000), DoushaMediaCenter.Views.RowSetting.Describe(24, uneven, skip));
+        Assert.Contains(" 0 (8) kbps · " + DoushaMediaCenter.Library.Size.Format(200_000), DoushaMediaCenter.Views.RowSetting.Describe(24, uneven, skip));
         Assert.EndsWith("VMAF 46.7", QualityProbeTask.Describe(record, default));
         Assert.EndsWith("VMAF 90.0", QualityProbeTask.Describe(record, skip));
         Assert.EndsWith("VMAF 46.7", DoushaMediaCenter.Views.RowSetting.Describe(24, record, default));
         Assert.EndsWith("VMAF 90.0", DoushaMediaCenter.Views.RowSetting.Describe(24, record, skip));
+    }
+
+    [Fact]
+    public void Median_bit_rate_is_per_second()
+    {
+        // 1, 9 and 2 kB in the three whole seconds; the half second at the end does not count.
+        (double, long)[] frames = [(0.1, 500), (0.9, 500), (1.5, 9000), (2, 2000), (3.2, 50_000)];
+        Assert.Equal(16, BitrateMath.MedianKbps(frames, 0, 3.5)!.Value, 6);
+        Assert.Equal(44, BitrateMath.MedianKbps(frames, 1, 3)!.Value, 6);  // even count: the middle of the two
+        Assert.Null(BitrateMath.MedianKbps(frames, 0, 0.5));
+        Assert.Equal("4,800 (5,176) kbps", DoushaMediaCenter.Views.ImportWindow.RateText(4800, 5176));
+        Assert.Equal("5,176 kbps", DoushaMediaCenter.Views.ImportWindow.RateText(null, 5176));
     }
 
     [Fact]

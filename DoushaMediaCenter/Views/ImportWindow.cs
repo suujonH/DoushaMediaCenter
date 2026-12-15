@@ -98,7 +98,7 @@ public sealed class ImportWindow : ChromeWindow
     private ImportWindow()
     {
         Title = "导入";
-        Width = 1200;
+        Width = 1280;
         Height = 680;
         MinWidth = 800;
         MinHeight = 420;
@@ -203,7 +203,7 @@ public sealed class ImportWindow : ChromeWindow
 
         var root = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("400,*"), RowDefinitions = new RowDefinitions("*,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("450,*"), RowDefinitions = new RowDefinitions("*,Auto"),
             Margin = new Avalonia.Thickness(12, 4, 12, 12),
         };
         var left = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
@@ -333,6 +333,7 @@ public sealed class ImportWindow : ChromeWindow
                 FillQuality();
         };
         var line = new WrapPanel { ItemSpacing = 6, Children = { status, result } };
+        ToolTip.SetTip(line, "码率：每秒码率的中位数（平均码率）");
         var spinner = new BusyIcon { Margin = new Avalonia.Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
         spinner.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsWorking)));
         Grid.SetColumn(spinner, 1);
@@ -357,34 +358,42 @@ public sealed class ImportWindow : ChromeWindow
     private static bool Eligible(ImportRow r) => r is { Settled: true, Duration: > 0, Sha256: not null, Missing: false };
 
     private static string SourceText(ImportRow row) =>
-        row.FilteredKbps is { } kbps ? $"源 {kbps:N0} kbps" : row.SourceBitRate is > 0 and var b ? $"源 {b / 1000:N0} kbps" : "源码率未知";
+        (row.FilteredKbps ?? row.SourceBitRate / 1000.0) is > 0 and var average ? $"源 {RateText(row.MedianKbps, average)}" : "源码率未知";
 
-    /// <summary>The source's bit rate in the list without 片头 and 片尾, from its packet sizes; the recorded one when they are 0.</summary>
+    /// <summary>"4,800 (5,176) kbps": the median per second, then the average; only the average without a median.</summary>
+    internal static string RateText(double? median, double average) =>
+        median is { } m ? $"{m:N0} ({average:N0}) kbps" : $"{average:N0} kbps";
+
+    /// <summary>The source's median and average bit rate in the list without 片头 and 片尾, from its packet sizes; the recorded average when they are 0.</summary>
     private async Task RefreshSourceAsync(ImportRow row)
     {
         if (row is not { Settled: true, Sha256: { } sha, Duration: > 0 and var duration })
             return;
         var turn = ++row.SourceTurn;
-        double? kbps = null;
-        if (_skip.Skipped(duration).Count > 0)
+        double? median = null, kbps = null;
+        var filtered = _skip.Skipped(duration).Count > 0;
+        var (start, end) = _skip.Window(duration);
+        var known = _packets.GetValueOrDefault(row);
+        try
         {
-            var (start, end) = _skip.Window(duration);
-            var known = _packets.GetValueOrDefault(row);
-            try
+            (median, kbps) = await Task.Run(() =>
             {
-                kbps = await Task.Run(() => (known ?? PacketSizeStore.Default.Load(sha)) is { } data
-                    ? BitrateMath.Summarize(BitrateMath.Cut(data, start, end)).AverageKbps : (double?)null);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                Log.Warning("Import", $"Could not read the packet sizes of {row.Name}: {e.Message}");
-            }
+                if ((known ?? PacketSizeStore.Default.Load(sha)) is not { Samples.Length: > 0 } data)
+                    return ((double?)null, (double?)null);
+                return (BitrateMath.MedianKbps(data.Samples.Select(s => (s.PtsMs / 1000.0, (long)s.Size)), start, Math.Min(end, data.DurationSeconds)),
+                    filtered ? BitrateMath.Summarize(BitrateMath.Cut(data, start, end)).AverageKbps : null);
+            });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning("Import", $"Could not read the packet sizes of {row.Name}: {e.Message}");
         }
         if (_closed || turn != row.SourceTurn)
             return;
         // Only the source's part of the status: what follows it, or anything else shown now, stays.
         var old = SourceText(row);
         row.FilteredKbps = kbps is > 0 ? kbps : null;
+        row.MedianKbps = median;
         row.SetStatus(row.StatusText.Replace(old, SourceText(row), StringComparison.Ordinal));
     }
 
@@ -716,6 +725,7 @@ public sealed class ImportWindow : ChromeWindow
             return;
         }
         _packets[row] = data;
+        _ = RefreshSourceAsync(row);
         if (row == _shown)
             RefreshChart();
     }
@@ -1190,7 +1200,7 @@ internal sealed record RowSetting(string Id, string Quality, double Crf, string 
 {
     internal static string Describe(double crf, QualityRecord? record, EdgeSkip skip) =>
         $"CRF {QualityProbe.CrfText(crf)}"
-        + (record is { Scope: ProbeScope.Full } ? $" · {skip.Kbps(record):N0} kbps · {LibSize.Format(record.EstBytes)}"
+        + (record is { Scope: ProbeScope.Full } ? $" · {ImportWindow.RateText(skip.MedianKbps(record), skip.Kbps(record))} · {LibSize.Format(record.EstBytes)}"
             + (skip.Apply(record).MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "") : "");
 }
 
@@ -1271,7 +1281,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
     public MetadataGroup? Group { get => _group; internal set => _group = value; }
 
-    /// <summary>The set encode, e.g. "CRF 22 · 1,715 kbps · 494.7 MB · VMAF 95.8"; empty when the file has no setting.</summary>
+    /// <summary>The set encode, e.g. "CRF 22 · 1,600 (1,715) kbps · 494.7 MB · VMAF 95.8"; empty when the file has no setting.</summary>
     public string ResultText => _setting?.Text ?? "";
 
     public bool HasResult => _setting != null;
@@ -1291,6 +1301,8 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal long? SourceBitRate { get; set; }
     /// <summary>The source's bit rate without 片头 and 片尾; null when there is no such filter.</summary>
     internal double? FilteredKbps { get; set; }
+    /// <summary>The source's median bit rate per second, filtered too; null until its packet sizes are known.</summary>
+    internal double? MedianKbps { get; set; }
     internal int SourceTurn { get; set; }
     // The quality and CRF picked for this file; memory only.
     internal string? ChosenQuality { get; set; }
