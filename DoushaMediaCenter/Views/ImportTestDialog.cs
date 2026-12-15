@@ -60,7 +60,6 @@ public sealed class ImportTestDialog : ChromeWindow
             Children =
             {
                 row,
-                new TextBlock { Text = "对选中的文件用 GPU 各测 10 秒", Opacity = 0.7, FontSize = 12 },
                 buttons,
             },
         };
