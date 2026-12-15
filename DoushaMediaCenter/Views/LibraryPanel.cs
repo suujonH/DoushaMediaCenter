@@ -153,6 +153,9 @@ public sealed class LibraryPanel : UserControl
         ScopeChanged?.Invoke(scope);
     }
 
+    /// <summary>The choice when the program opens.</summary>
+    public void SelectUnsorted() => _tree.SelectedItem = _roots.FirstOrDefault(n => n.Item == null && n.Library?.Id == LibraryStore.UnsortedId);
+
     /// <summary>Selects nothing, which shows the files of all libraries.</summary>
     public void ClearSelection() => _tree.SelectedItem = null;
 

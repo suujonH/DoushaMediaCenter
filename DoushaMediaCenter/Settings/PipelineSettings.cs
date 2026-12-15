@@ -18,6 +18,9 @@ public sealed class PipelineSettings
     /// <summary>Only this computer's GPU encodes; jobs are done once that is uploaded and transcode workers get none.</summary>
     public bool GpuOnly { get; set; } = true;
 
+    /// <summary>The source file on this computer is deleted once its stream is uploaded and it is archived.</summary>
+    public bool DeleteSource { get; set; } = true;
+
     public const int MaxEncodesLimit = 4;
 
     /// <summary>Encodes (whole files and quality tests) running on this computer at once.</summary>

@@ -34,6 +34,7 @@ public sealed class PresetSettingsView : UserControl
             App.Current.SettingsChanged();
         });
         form.Tip("添加后用本机 GPU 转码最高画质并上传，传完即完成；关闭后交给转码节点");
+        form.Toggle("归档和 HLS 上传完成后删除源文件", () => value.DeleteSource, v => value.DeleteSource = v);
         form.Number("同时编码数量", () => value.MaxConcurrentEncodes, v =>
         {
             value.MaxConcurrentEncodes = (int)v;

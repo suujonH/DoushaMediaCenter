@@ -72,12 +72,13 @@ public partial class App : Application
         Libraries.Store.Changed += Organizer.RequestAll;
         Adoptions = new AdoptionService(Database, Transcode, Libraries.Store, Storages, Purge, Tasks);
         Transcode.FileRekeyed += Adoptions.OnFileReplaced;
-        Transcode.CompletedLocally += sha => _ = Task.Run(() => Libraries.AddUnsortedImagesAsync(sha));
+        Transcode.CompletedLocally += OnStreamUploaded;
         Transcode.ArchiveCompleted += _ => Organizer.RequestAll();
+        Transcode.ArchiveCompleted += Transcode.DeleteLocalSource;
         DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch,
             new StorageDispatchStorage(Storages, Transcode, Libraries.Store), purge: Purge,
             reportUrl: () => Pipeline.Value.Publish is { Mode: PublishMode.Sync, BackendUrl: { Length: > 0 } url } ? url.Trim().TrimEnd('/') : null);
-        DispatchService.Completed += sha => _ = Task.Run(() => Libraries.AddUnsortedImagesAsync(sha));
+        DispatchService.Completed += OnStreamUploaded;
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
         PipelineSettingsChanged += () => _ = Task.Run(Transcode.StartPendingWork);
@@ -110,6 +111,19 @@ public partial class App : Application
         Libraries.Store.Changed += Publishing.Kick;
         Mcp = new McpHost(this);
     }
+
+    /// <summary>The poster is taken from the source file, which may go afterwards.</summary>
+    private void OnStreamUploaded(string sha256) => _ = Task.Run(async () =>
+    {
+        try
+        {
+            await Libraries.AddUnsortedImagesAsync(sha256);
+        }
+        finally
+        {
+            Transcode.DeleteLocalSource(sha256);
+        }
+    });
 
     public static new App Current => (App)Application.Current!;
 

@@ -52,6 +52,7 @@ public partial class MainWindow : ChromeWindow
         // Choosing in 媒体库 limits the transcode list to the files under that choice.
         libraryPanel.ScopeChanged += transcodePanel.ShowOnly;
         transcodePanel.ShowAllRequested += libraryPanel.ClearSelection;
+        libraryPanel.SelectUnsorted();
         var panels = new[]
         {
             playerDockable,
