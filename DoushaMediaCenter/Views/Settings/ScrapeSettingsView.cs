@@ -18,9 +18,9 @@ public sealed class ScrapeSettingsView : UserControl
         form.Tip("例如 zh-CN、zh-TW、ja-JP、en-US");
 
         form.Section("TMDb");
-        form.Text("API Key", () => scrape.TmdbApiKey, v => scrape.TmdbApiKey = v, secret: true, width: 228);
+        var key = form.Text("API Key", () => scrape.TmdbApiKey, v => scrape.TmdbApiKey = v, secret: true, width: 228);
         form.Tip("themoviedb.org › 设置 › API");
-        AddTest(form, "测试 TMDb", async () =>
+        AddKeyTest(form, key, async () =>
         {
             var provider = libraries.FindProvider("TmdbMovie")!;
             var results = await provider.SearchAsync("The Matrix", 1999);
@@ -45,6 +45,43 @@ public sealed class ScrapeSettingsView : UserControl
         advanced.Text("TMDb API 地址", () => scrape.TmdbApiUrl, v => scrape.TmdbApiUrl = v, "https://api.themoviedb.org/3");
         advanced.Text("TMDb 图片地址", () => scrape.TmdbImageUrl, v => scrape.TmdbImageUrl = v, "https://image.tmdb.org/t/p/original");
         Content = form.Panel;
+    }
+
+    /// <summary>A 测试 button after the key's 显示: success (null) plays the green tick, anything else is shown under the row.</summary>
+    private void AddKeyTest(SettingsForm form, TextBox key, Func<Task<string?>> test)
+    {
+        var button = new Button { Content = "测试", Padding = new Thickness(8, 4) };
+        var error = new TextBlock
+        {
+            FontSize = 12, TextWrapping = Avalonia.Media.TextWrapping.Wrap, IsVisible = false,
+            Foreground = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#E5484D")),
+        };
+        void Show(string? text)
+        {
+            error.Text = text;
+            error.IsVisible = text != null;
+        }
+        key.TextChanged += (_, _) => Show(null);
+        button.Click += async (_, _) =>
+        {
+            button.IsEnabled = false;
+            Show(null);
+            try
+            {
+                var problem = await test();
+                Show(problem);
+                if (problem == null)
+                    (TopLevel.GetTopLevel(this) as SettingsWindow)?.ShowSuccess();
+            }
+            catch (Exception e)
+            {
+                Show(e.Message);
+            }
+            button.IsEnabled = true;
+        };
+        // The key box and its 显示 button share a panel.
+        ((Panel)key.Parent!).Children.Add(button);
+        form.Panel.Children.Add(error);
     }
 
     /// <summary>A button that runs a check; null = "连接正常", other text is shown as is.</summary>
