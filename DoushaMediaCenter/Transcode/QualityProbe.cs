@@ -50,16 +50,17 @@ public static class QualityProbe
     /// <summary>
     /// Encodes (CPU: Worker args; GPU: NVENC), reads per-frame sizes (ffprobe on the output), measures per-frame VMAF.
     /// </summary>
-    /// <param name="skip">Intro and credits: no sample is taken there, and a whole file is encoded but not compared there.</param>
+    /// <param name="skip">Intro and credits: no sample is taken there, and a whole file is encoded but not compared there. Read again as it goes on.</param>
     public static async Task<QualityRecord> RunAsync(string sha256, string source, TranscodePlan plan, VideoRung rung, double crf,
         ProbeEncoder encoder, ProbeScope scope, double duration, Action<double, string> onProgress, CancellationToken ct, string? keepEncodeAs = null,
-        QualityTestSettings? sampling = null, LiveProbe? live = null, EdgeSkip skip = default)
+        QualityTestSettings? sampling = null, LiveProbe? live = null, Func<EdgeSkip>? skip = null)
     {
         if (duration <= 0)
             throw new InvalidOperationException("时长未知，无法测量");
         var parts = (sampling ?? new QualityTestSettings()).Normalized();
         // The larger of the two skips counts: the percentage of the test settings or the given intro / credits.
-        var (from, to) = skip.Window(duration);
+        skip ??= () => default;
+        var (from, to) = skip().Window(duration);
         var spans = scope == ProbeScope.Full ? [(0.0, duration)]
             : EncodeSpans.Auto(duration, parts.Spans, parts.SpanSeconds, 
                 Math.Max(parts.SkipStart / 100, from / duration), Math.Max(parts.SkipEnd / 100, 1 - to / duration));
@@ -188,7 +189,7 @@ public static class QualityProbe
     /// file holds the same packets as the segments, so nothing has to be joined or encoded again.
     /// </summary>
     private static async Task<ProbeFrame[]> RunFullAsync(string source, TranscodePlan plan, string chain, List<string> encodeArgs,
-        string format, string temp, QualityKey key, int maxKbps, double duration, LiveProbe live, EdgeSkip skip, Action<double, string> onProgress,
+        string format, string temp, QualityKey key, int maxKbps, double duration, LiveProbe live, Func<EdgeSkip> skip, Action<double, string> onProgress,
         CancellationToken ct)
     {
         // An NVENC probe already holds the GPU slot.
@@ -235,8 +236,9 @@ public static class QualityProbe
                 {
                     if (await measure is { } scores)
                     {
+                        var now = skip();
                         for (var i = 0; i < scores.Length; i++)
-                            if (!skip.Counts(live.TimeOf(parts[compared].Start + i), duration))
+                            if (!now.Counts(live.TimeOf(parts[compared].Start + i), duration))
                                 scores[i] = float.NaN;
                         live.SetVmaf(parts[compared].Start, scores);
                     }
@@ -300,11 +302,16 @@ public static class QualityProbe
                 vmaf = [];
             }
         }
+        var final = skip();
         return file.Select((p, i) => new ProbeFrame(p.Time, p.Size,
-            vmaf.Length == file.Count && skip.Counts(p.Time, duration) ? vmaf[i] : float.NaN)).ToArray();
+            vmaf.Length == file.Count && final.Counts(p.Time, duration) ? vmaf[i] : float.NaN)).ToArray();
 
         // No frame of the segment counts.
-        bool Skipped(int part) => Enumerable.Range(parts[part].Start, parts[part].Count).All(i => !skip.Counts(live.TimeOf(i), duration));
+        bool Skipped(int part)
+        {
+            var now = skip();
+            return Enumerable.Range(parts[part].Start, parts[part].Count).All(i => !now.Counts(live.TimeOf(i), duration));
+        }
 
         // Null when it cannot be measured.
         async Task<float[]?> CompareAsync(int from, int to)

@@ -274,6 +274,10 @@ public sealed class ImportWindow : ChromeWindow
                 return;
             set(value);
             Show();
+            // Tests of these files follow: queued, running and finished ones (the task list shows their VMAF).
+            var files = _rows.Select(r => r.Sha256).ToHashSet();
+            foreach (var task in App.Current.Tasks.Tasks.OfType<QualityProbeTask>().Where(t => files.Contains(t.Key.Sha256)))
+                task.Skip = _skip;
             RefreshChart();
             ShowResults();
         };
@@ -1044,8 +1048,8 @@ public sealed class ImportWindow : ChromeWindow
         var overlays = new List<ChartOverlay>();
         for (var i = 0; i < records.Count; i++)
         {
-            // Whole-file results follow 片头 / 片尾 at once, also those measured before.
-            var record = records[i].Scope == ProbeScope.Full ? _skip.Apply(records[i]) : records[i];
+            // Results follow 片头 / 片尾 at once, also those measured before.
+            var record = _skip.Apply(records[i]);
             var color = Palette[i % Palette.Length];
             var box = new CheckBox { IsChecked = _drawn.Contains(record.Key), Content = Describe(record), FontSize = 12 };
             box.Foreground = new SolidColorBrush(color);
