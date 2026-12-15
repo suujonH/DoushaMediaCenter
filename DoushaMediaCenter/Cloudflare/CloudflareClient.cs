@@ -22,7 +22,7 @@ public sealed class CloudflareClient(HttpClient http, Func<string?> token)
     private const string ApiBase = "https://api.cloudflare.com/client/v4/";
 
     private const string TokenTemplate =
-        """[{"key":"workers_r2","type":"edit"},{"key":"workers_scripts","type":"edit"},{"key":"d1","type":"edit"},{"key":"workers_kv_storage","type":"edit"},{"key":"dns","type":"edit"},{"key":"zone","type":"read"},{"key":"account_settings","type":"read"},{"key":"workers_routes","type":"edit"}]""";
+        """[{"key":"workers_r2","type":"edit"},{"key":"workers_scripts","type":"edit"},{"key":"d1","type":"edit"},{"key":"workers_kv_storage","type":"edit"},{"key":"dns","type":"edit"},{"key":"zone","type":"read"},{"key":"account_settings","type":"read"},{"key":"workers_routes","type":"edit"},{"key":"account_analytics","type":"read"}]""";
 
     public static string CreateTokenUrl() =>
         "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=" + Uri.EscapeDataString(TokenTemplate)
@@ -282,6 +282,41 @@ public sealed class CloudflareClient(HttpClient http, Func<string?> token)
 
     public Task DetachDomainAsync(string accountId, string domainId, CancellationToken ct) =>
         SendAsync(HttpMethod.Delete, $"accounts/{accountId}/workers/domains/{Uri.EscapeDataString(domainId)}", null, ct, notFoundOk: true);
+
+    /// <summary>Runs datasets of the GraphQL Analytics API for one account and returns its account node (cloned).</summary>
+    public async Task<JsonElement> QueryAccountAsync(string accountId, string datasets, CancellationToken ct)
+    {
+        const string denied = "API Key 缺少权限：账户分析 · 读取（Account Analytics: Read）";
+        using var request = NewRequest(HttpMethod.Post, "graphql");
+        request.Content = Json(new
+        {
+            query = $"query($account: string!) {{ viewer {{ accounts(filter: {{accountTag: $account}}) {{ {datasets} }} }} }}",
+            variables = new { account = accountId },
+        });
+        using var response = await http.SendAsync(request, ct);
+        if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException(denied);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Cloudflare 请求失败（graphql，HTTP {(int)response.StatusCode}）");
+        using var doc = JsonDocument.Parse(body);
+        var root = doc.RootElement;
+        // GraphQL reports failures with HTTP 200.
+        if (root.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0)
+        {
+            var first = errors[0];
+            var message = first.TryGetProperty("message", out var m) ? m.GetString() ?? "" : "";
+            var code = first.TryGetProperty("extensions", out var x) && x.ValueKind == JsonValueKind.Object && x.TryGetProperty("code", out var c)
+                && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+            throw new InvalidOperationException(code == "authz" || message.Contains("not authorized", StringComparison.OrdinalIgnoreCase)
+                ? denied : $"Cloudflare 请求失败（graphql）：{message}");
+        }
+        if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("viewer", out var viewer) && viewer.ValueKind == JsonValueKind.Object
+            && viewer.TryGetProperty("accounts", out var accounts) && accounts.ValueKind == JsonValueKind.Array && accounts.GetArrayLength() > 0)
+            return accounts[0].Clone();
+        throw new InvalidOperationException("Cloudflare 没有返回账户用量");
+    }
 
     private static StringContent Json(object value) =>
         new(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json");

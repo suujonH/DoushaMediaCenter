@@ -78,6 +78,7 @@ public sealed class CloudflareSettingsView : UserControl
                 cf.Missing = check.Missing.ToList();
                 cf.Verified = check.Error == null && check.Missing.Count == 0;
                 settings.Save();
+                _ = App.Current.CloudflareUsage.RefreshAsync();
                 if (check.Error != null)
                     Show(check.Error, true);
                 else if (check.Missing.Count > 0)
@@ -106,6 +107,6 @@ public sealed class CloudflareSettingsView : UserControl
         Grid.SetColumn(create, 1);
         foot.Children.Add(create);
 
-        Content = new StackPanel { Spacing = 8, Children = { head, box, foot, result } };
+        Content = new StackPanel { Spacing = 8, Children = { head, box, foot, result, new CloudflareUsageView(App.Current.CloudflareUsage) } };
     }
 }

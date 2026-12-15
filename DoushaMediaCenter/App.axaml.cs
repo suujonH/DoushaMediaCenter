@@ -82,6 +82,8 @@ public partial class App : Application
         Sync = new SyncService(Database, Pipeline);
         var cfHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(100) };
         Cloudflare = new CloudflareClient(cfHttp, () => Pipeline.Value.Cloudflare.ApiToken);
+        CloudflareUsage = new CloudflareUsageService(Cloudflare, () => Pipeline.Value.Cloudflare,
+            new JsonSettings<CloudflareUsageData>(AppDatabase, "cloudflare-usage"));
         WorkerBundle = new WorkerBundle(new HttpClient { Timeout = TimeSpan.FromMinutes(10) }, () => Pipeline.Value.Cloudflare,
             Path.Combine(AppContext.BaseDirectory, "cache", "worker"));
         Deployer = new WorkerDeployer(Cloudflare, WorkerBundle, Pipeline, Storages, StorageClients.Effective, cfHttp);
@@ -154,6 +156,8 @@ public partial class App : Application
 
     public CloudflareClient Cloudflare { get; }
 
+    public CloudflareUsageService CloudflareUsage { get; }
+
     public WorkerBundle WorkerBundle { get; }
 
     public WorkerDeployer Deployer { get; }
@@ -214,6 +218,7 @@ public partial class App : Application
         PurgeService.Start();
         Organizer.RequestAll();
         Sync.Start();
+        CloudflareUsage.Start();
         Log.Info("App", $"Started, database {Database.FilePath}");
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -226,6 +231,7 @@ public partial class App : Application
             desktop.Exit += (_, _) => _adoptionTimer?.Dispose();
             desktop.Exit += (_, _) => Publishing.Dispose();
             desktop.Exit += (_, _) => Sync.Dispose();
+            desktop.Exit += (_, _) => CloudflareUsage.Dispose();
             // Registered last so the shutdown messages above are persisted too.
             desktop.Exit += (_, _) => Log.Flush();
         }
