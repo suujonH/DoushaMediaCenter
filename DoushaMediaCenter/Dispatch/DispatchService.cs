@@ -137,7 +137,7 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
     public DispatchResult Fail(WorkerRecord worker, string jobId, FailRequest request)
     {
         var job = store.Get(jobId);
-        var error = string.IsNullOrWhiteSpace(request.Error) ? "Worker 报告失败" : request.Error.Trim();
+        var error = string.IsNullOrWhiteSpace(request.Error) ? "转码节点报告失败" : request.Error.Trim();
         if (job == null)
             return DispatchResult.Conflict;
         if (!store.Fail(jobId, worker.Id, error, request.Log))
@@ -212,7 +212,7 @@ public sealed class DispatchService(TranscodeStore store, WorkerStore workers, F
         }
         else if (r.Kind == "fail")
         {
-            var error = string.IsNullOrWhiteSpace(r.Error) ? "Worker 报告失败" : r.Error.Trim();
+            var error = string.IsNullOrWhiteSpace(r.Error) ? "转码节点报告失败" : r.Error.Trim();
             if (job.State == JobState.Running && store.Fail(job.Id, r.WorkerId, error, r.Log))
             {
                 Log.Warning("Dispatch", $"Failed {job.FileName} from a report relayed by the backend: {r.Error}");

@@ -6,19 +6,19 @@
         <Border DockPanel.Dock="Top" Padding="8,6"
                 BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Spacing="6">
-                <Button x:Name="JoinButton" Content="加入 Worker…" Padding="10,3" FontSize="12"
-                        ToolTip.Tip="打开设置 › 分发 Worker，复制加入命令" />
+                <Button x:Name="JoinButton" Content="加入转码节点…" Padding="10,3" FontSize="12"
+                        ToolTip.Tip="打开设置 › 转码节点，复制加入命令" />
                 <TextBlock x:Name="Status" VerticalAlignment="Center" FontSize="11"
                            Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
             </StackPanel>
         </Border>
         <Panel>
-            <TextBlock x:Name="EmptyText" Text="还没有 Worker 加入" HorizontalAlignment="Center" VerticalAlignment="Center"
+            <TextBlock x:Name="EmptyText" Text="还没有转码节点加入" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
             <ListBox x:Name="Workers" Background="Transparent">
                 <ListBox.ContextMenu>
                     <ContextMenu>
-                        <MenuItem x:Name="RemoveItem" Header="移除 Worker（作废其令牌）" />
+                        <MenuItem x:Name="RemoveItem" Header="移除转码节点（作废其令牌）" />
                     </ContextMenu>
                 </ListBox.ContextMenu>
                 <ListBox.ItemTemplate>

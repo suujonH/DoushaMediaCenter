@@ -31,9 +31,9 @@ public sealed class DispatchSettingsView : UserControl
         };
         DetachedFromVisualTree += (_, _) => App.Current.DispatchStatusChanged -= onStatus;
 
-        form.Section("加入 Worker");
+        form.Section("加入转码节点");
         var secret = form.Copyable("加入密钥", dispatch.JoinSecret ?? "");
-        var command = form.Copyable("Worker 命令", Command(dispatch), 360);
+        var command = form.Copyable("加入命令", Command(dispatch), 360);
         form.Tip("在转码机上运行即可加入");
         var regenerate = new Button { Content = "重新生成密钥", Padding = new Thickness(10, 4) };
         regenerate.Click += (_, _) =>
@@ -44,9 +44,9 @@ public sealed class DispatchSettingsView : UserControl
             command.Text = Command(dispatch);
         };
         form.Row("密钥", regenerate);
-        form.Tip("已加入的 Worker 不受影响");
+        form.Tip("已加入的转码节点不受影响");
 
-        form.Section("每台 Worker");
+        form.Section("每个转码节点");
         form.Number("同时任务数", () => dispatch.MaxSlots, v => dispatch.MaxSlots = (int)v, 1, 16);
         form.Number("CPU 上限 (%)", () => dispatch.CpuLimit, v => dispatch.CpuLimit = (int)v, 10, 100, 10);
 

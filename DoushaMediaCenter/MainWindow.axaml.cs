@@ -58,7 +58,7 @@ public partial class MainWindow : ChromeWindow
             MainDockLayout.CreatePanel(MainDockLayout.TasksId, "任务中心", new TasksPanel(App.Current.Tasks)),
             MainDockLayout.CreatePanel(MainDockLayout.LogId, "日志", new LogPanel()),
             MainDockLayout.CreatePanel(MainDockLayout.TranscodeId, "转码", transcodePanel),
-            MainDockLayout.CreatePanel(MainDockLayout.WorkersId, "Worker", new WorkersPanel(App.Current.Transcode)),
+            MainDockLayout.CreatePanel(MainDockLayout.WorkersId, "转码节点", new WorkersPanel(App.Current.Transcode)),
             MainDockLayout.CreatePanel(MainDockLayout.LibraryId, "媒体库", libraryPanel),
             MainDockLayout.CreatePanel(MainDockLayout.BitrateId, "码率图", bitrateView),
         }.ToDictionary(d => d.Id);
@@ -78,7 +78,7 @@ public partial class MainWindow : ChromeWindow
         layoutController.Register(panels[MainDockLayout.TasksId], "工具", "任务中心");
         layoutController.Register(panels[MainDockLayout.LogId], "工具", "日志");
         layoutController.Register(panels[MainDockLayout.TranscodeId], "转码", "转码列表");
-        layoutController.Register(panels[MainDockLayout.WorkersId], "转码", "Worker");
+        layoutController.Register(panels[MainDockLayout.WorkersId], "转码", "转码节点");
         layoutController.Register(panels[MainDockLayout.LibraryId], "媒体库", "媒体库");
         layoutController.Attach();
         layoutController.Populate(LayoutMenu);
@@ -140,7 +140,7 @@ public partial class MainWindow : ChromeWindow
         }
     }
 
-    /// <param name="page">Title of the settings page to show, e.g. "分发 Worker".</param>
+    /// <param name="page">Title of the settings page to show, e.g. "转码节点".</param>
     public void ShowSettings(string? page = null)
     {
         if (_settingsWindow != null)

@@ -131,7 +131,7 @@ public sealed class ImportWindow : ChromeWindow
         _full.Click += (_, _) => StartProbe(ProbeScope.Full);
         ToolTip.SetTip(_test, "在片中均匀取 2 段、共 10 秒编码，测码率和 VMAF");
         ToolTip.SetTip(_full, "在本机把整个文件编码一遍，测准确的体积和 VMAF，并保留编码结果");
-        Label(_encoder, "GPU：NVENC，CRF 数值作为 CQ，快，仅供参考；CPU：与 Worker 相同的参数，慢");
+        Label(_encoder, "GPU：NVENC，CRF 数值作为 CQ，快，仅供参考；CPU：与转码节点相同的参数，慢");
         var controls = new WrapPanel
         {
             ItemSpacing = 8, LineSpacing = 6,
@@ -961,7 +961,7 @@ public sealed class ImportWindow : ChromeWindow
         AdoptionState.Ready => "入库后上传",
         AdoptionState.Uploading => "正在上传",
         AdoptionState.Uploaded => "已上传",
-        AdoptionState.Superseded => "已由 Worker 结果替换",
+        AdoptionState.Superseded => "已由转码节点的结果替换",
         _ => "",
     };
 }

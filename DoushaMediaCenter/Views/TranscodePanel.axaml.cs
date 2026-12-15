@@ -428,7 +428,7 @@ public sealed class JobRow : INotifyPropertyChanged
     {
         JobState.Pending => "待确认",
         JobState.Archiving => "归档上传中",
-        JobState.Queued => "等待 Worker",
+        JobState.Queued => "等待转码节点",
         JobState.Running => "转码中",
         JobState.Completed => "已完成",
         JobState.Failed => "失败",

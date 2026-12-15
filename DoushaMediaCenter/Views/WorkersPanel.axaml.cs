@@ -34,7 +34,7 @@ public partial class WorkersPanel : UserControl
         new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => Reload()).Start();
         App.Current.DispatchStatusChanged += () => Dispatcher.UIThread.Post(Reload);
 
-        JoinButton.Click += (_, _) => (TopLevel.GetTopLevel(this) as MainWindow)?.ShowSettings("分发 Worker");
+        JoinButton.Click += (_, _) => (TopLevel.GetTopLevel(this) as MainWindow)?.ShowSettings("转码节点");
         RemoveItem.Click += (_, _) =>
         {
             if (Workers.SelectedItem is WorkerRow row)

@@ -28,7 +28,7 @@ public sealed class PresetSettingsView : UserControl
                 _settings.Save();
             }
         };
-        form.Tip("加入转码列表后直接归档、上传并交给 Worker");
+        form.Tip("加入转码列表后直接归档、上传并交给转码节点");
 
         form.Section("编辑预设");
         var add = new Button { Content = "新建", Padding = new Thickness(8, 4) };
