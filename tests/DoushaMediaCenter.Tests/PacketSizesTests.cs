@@ -392,14 +392,6 @@ public sealed class PacketSizesTests : IDisposable
     }
 }
 
-/// <summary>Counts ffprobe processes machine-wide, so it runs alone: other tests start ffprobe too.</summary>
-[CollectionDefinition(Name, DisableParallelization = true)]
-public sealed class ProcessCountCollection
-{
-    public const string Name = "Process count";
-}
-
-[Collection(ProcessCountCollection.Name)]
 public sealed class PacketReadCancelTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "dousha-test-" + Guid.NewGuid().ToString("N"));
@@ -424,12 +416,12 @@ public sealed class PacketReadCancelTests : IDisposable
         if (!await PacketSizesTests.TryRunFfmpeg("-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=60",
                 "-c:v", "libx264", "-preset", "ultrafast", path))
             return;
-        var before = Process.GetProcessesByName("ffprobe").Length;
         using var cts = new CancellationTokenSource();
         var task = Ffprobe.ReadVideoPacketsAsync(path, 0, 60, p => cts.Cancel(), cts.Token);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
         await Task.Delay(300);
-        Assert.True(Process.GetProcessesByName("ffprobe").Length <= before);
+        // An ffprobe still reading would hold the file. Counting processes would count those of other programs too.
+        using var free = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
     }
 
     [Fact]
