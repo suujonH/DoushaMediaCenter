@@ -5,7 +5,8 @@ namespace DoushaMedia.Shared;
 
 /// <summary>
 /// Starts the tools the apps run (ffmpeg, ffprobe, Python). They end when the app does, also when it crashes or is killed:
-/// they are in a Windows job whose only handle the app holds. Not for programs that should outlive the app (browser, Explorer).
+/// they are in a Windows job whose only handle the app holds. They run below normal priority (what Python starts inherits it),
+/// so the computer stays responsive. Not for programs that should outlive the app (browser, Explorer).
 /// </summary>
 public static class ChildProcess
 {
@@ -19,8 +20,25 @@ public static class ChildProcess
     {
         var process = Process.Start(info);
         if (process != null)
+        {
             Tie(process);
+            LowerPriority(process);
+        }
         return process;
+    }
+
+    private static void LowerPriority(Process process)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        try
+        {
+            process.PriorityClass = ProcessPriorityClass.BelowNormal;
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // It has already ended.
+        }
     }
 
     /// <summary>Makes a started process end with the app.</summary>

@@ -1,5 +1,6 @@
 using DoushaMediaCenter.Storages;
 using System.Collections.ObjectModel;
+using System.Text.Json;
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
@@ -35,6 +36,8 @@ public sealed class LibraryPanel : UserControl
     private readonly HashSet<string> _knownLibraries = [];
     private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private string _summaryText = "";
+    /// <summary>What the tree was built from.</summary>
+    private string _shown = "";
     private PointerPressedEventArgs? _pressed;
     private Point _pressedAt;
     private LibraryNode? _pressedNode;
@@ -82,6 +85,9 @@ public sealed class LibraryPanel : UserControl
         // Files dropped from Explorer open 添加媒体 at the drop target.
         _refresh.Tick += (_, _) =>
         {
+            // Rebuilding the tree would close the menu: wait until it is closed.
+            if (_tree.ContextMenu is { IsOpen: true })
+                return;
             _refresh.Stop();
             Reload();
         };
@@ -168,14 +174,6 @@ public sealed class LibraryPanel : UserControl
     /// <summary>Rebuilds the tree from the database, keeping expanded nodes and the selection.</summary>
     public void Reload()
     {
-        var selectedKey = Selected?.Key;
-        foreach (var node in Flatten(_roots))
-        {
-            if (node.IsExpanded)
-                _expanded.Add(node.Key);
-            else
-                _expanded.Remove(node.Key);
-        }
         IReadOnlyList<LibraryRecord> libraries;
         IReadOnlyList<ItemRecord> items;
         Dictionary<string, string> sources;
@@ -193,6 +191,24 @@ public sealed class LibraryPanel : UserControl
             return;
         }
 
+        // Encoding reports progress all the time: an unchanged tree is left alone, with its selection, drag and menu.
+        var content = JsonSerializer.Serialize(libraries) + string.Join('\n', items.Select(i => JsonSerializer.Serialize(new object?[]
+        {
+            i.Id, i.LibraryId, i.ParentId, i.Kind, i.Name, i.SortName, i.SortOrder, i.Year, i.Number, i.StreamingStorageId, i.DateModified,
+            sources.GetValueOrDefault(i.Id), sources.TryGetValue(i.Id, out var file) && transcoded.Contains(file),
+        })));
+        if (content == _shown)
+            return;
+        _shown = content;
+
+        var selectedKey = Selected?.Key;
+        foreach (var node in Flatten(_roots))
+        {
+            if (node.IsExpanded)
+                _expanded.Add(node.Key);
+            else
+                _expanded.Remove(node.Key);
+        }
         var byParent = items.ToLookup(i => (i.LibraryId, i.ParentId));
         // Rebuilding drops and restores the selection; only a different result counts as a new choice.
         _reloading = true;
