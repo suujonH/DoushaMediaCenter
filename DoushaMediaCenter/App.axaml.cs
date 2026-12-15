@@ -61,6 +61,7 @@ public partial class App : Application
         LegacyMigration.MigrateLibraryStreaming(Storages, Database);
         Storages.EnsureImageStorage();
         Transcode = new TranscodeService(Database, Pipeline, Tasks, Files, Storages);
+        Transcode.GpuOnly = () => Pipeline.Value.GpuOnly;
         Purge = new PurgeStore(Database);
         PurgeService = new PurgeService(Purge, Storages, r => Transcode.StorageFactory(r));
         Organizer = new ArchiveOrganizer(Database, Storages, r => Transcode.StorageFactory(r), Tasks);
@@ -71,6 +72,7 @@ public partial class App : Application
         Libraries.Store.Changed += Organizer.RequestAll;
         Adoptions = new AdoptionService(Database, Transcode, Libraries.Store, Storages, Purge, Tasks);
         Transcode.FileRekeyed += Adoptions.OnFileReplaced;
+        Transcode.CompletedLocally += sha => _ = Task.Run(() => Libraries.AddUnsortedImagesAsync(sha));
         Transcode.ArchiveCompleted += _ => Organizer.RequestAll();
         DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch,
             new StorageDispatchStorage(Storages, Transcode, Libraries.Store), purge: Purge,
@@ -106,7 +108,6 @@ public partial class App : Application
         // Not Changed: progress reports would keep restarting the debounce while any job runs.
         Transcode.Store.ContentChanged += Publishing.Kick;
         Libraries.Store.Changed += Publishing.Kick;
-        Edit = new EditService(() => new EditSettings { Python = Pipeline.Value.Tools.Python }, () => Pipeline.Value.Storage.EffectiveWorkingDirectory);
         Mcp = new McpHost(this);
     }
 
@@ -168,8 +169,6 @@ public partial class App : Application
     public WorkerDeployer Deployer { get; }
 
     public PublishScheduler Publishing { get; }
-
-    public EditService Edit { get; }
 
     public McpHost Mcp { get; }
 

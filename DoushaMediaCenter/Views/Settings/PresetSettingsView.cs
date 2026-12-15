@@ -28,7 +28,12 @@ public sealed class PresetSettingsView : UserControl
                 _settings.Save();
             }
         };
-        form.Tip("加入转码列表后直接归档、上传并交给转码节点");
+        form.Toggle("只用 GPU 转码", () => value.GpuOnly, v =>
+        {
+            value.GpuOnly = v;
+            App.Current.SettingsChanged();
+        });
+        form.Tip("添加后用本机 GPU 转码最高画质并上传，传完即完成；关闭后交给转码节点");
 
         form.Section("编辑预设");
         var add = new Button { Content = "新建", Padding = new Thickness(8, 4) };
@@ -38,10 +43,6 @@ public sealed class PresetSettingsView : UserControl
         form.Row("预设", SettingsForm.Horizontal(_editPicker, add, copy, remove));
         form.Panel.Children.Add(_editor);
         form.Row("把所有预设恢复为内置默认", reset);
-        var advanced = form.Advanced();
-        advanced.Text("试编码 Python", () => value.Tools.Python,
-            v => value.Tools.Python = string.IsNullOrWhiteSpace(v) ? "python" : v.Trim());
-        advanced.Tip("「选择 CRF」的试编码用它运行，需要 opencv-python 和 numpy");
 
         _editPicker.SelectionChanged += (_, _) => ShowEditor(_editPicker.SelectedItem as TranscodePreset);
         add.Click += (_, _) => AddPreset(new TranscodePreset { Name = UniqueName("新预设") });

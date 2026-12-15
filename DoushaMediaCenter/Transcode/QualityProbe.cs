@@ -576,24 +576,6 @@ public static class QualityProbe
         throw new InvalidOperationException(problem);
     }
 
-    /// <summary>
-    /// VMAF of every frame of a finished encode of the whole source; sizes and times come from the file itself.
-    /// Throws when it cannot be measured.
-    /// </summary>
-    public static async Task<ProbeFrame[]> MeasureFileAsync(string source, string encoded, TranscodePlan plan, string codec,
-        string workDir, Action<double> onSeconds, CancellationToken ct)
-    {
-        var sizes = await ReadSizesAsync(encoded, ct);
-        if (sizes.Count == 0)
-            throw new InvalidOperationException("流文件中没有视频帧");
-        // The source is scaled to the size the encode really has.
-        var (width, height, _) = await ProbePictureAsync(encoded, ct);
-        var chain = FilterChain(plan, new VideoRung("", codec, width, height, 0, 0), ProbeEncoder.Cpu);
-        var scores = await GpuVmafAsync(source, encoded, plan, chain, codec == "h264" ? EightBit : TenBit, null, "vmaf.json",
-            workDir, sizes.Count, onSeconds, ct);
-        return sizes.Select((p, i) => new ProbeFrame(p.Time, p.Size, scores[i])).ToArray();
-    }
-
     private static async Task<(int Width, int Height, string Format)> ProbePictureAsync(string path, CancellationToken ct)
     {
         (int, int, string) picture = (0, 0, "");

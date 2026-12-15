@@ -138,7 +138,11 @@ public sealed class QualityStore(string directory)
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 using (var stream = File.Create(temp))
                     Write(stream, record);
-                File.Move(temp, path, overwrite: true);
+                WhenFree(() =>
+                {
+                    File.Move(temp, path, overwrite: true);
+                    return true;
+                });
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -174,7 +178,7 @@ public sealed class QualityStore(string directory)
     {
         try
         {
-            using var stream = File.OpenRead(PathOf(key));
+            using var stream = OpenRead(PathOf(key));
             using var r = new BinaryReader(stream, Encoding.UTF8);
             var magic = r.ReadInt32();
             var quality = r.ReadString();
@@ -248,6 +252,26 @@ public sealed class QualityStore(string directory)
         return deleted;
     }
 
+    private static FileStream OpenRead(string path) =>
+        WhenFree(() => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+
+    /// <summary>A virus scanner may hold a file that was just written: tries again for half a second.</summary>
+    private static T WhenFree<T>(Func<T> action)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return action();
+            }
+            catch (Exception e) when (attempt < 10 && e is (IOException or UnauthorizedAccessException)
+                                      && e is not (FileNotFoundException or DirectoryNotFoundException))
+            {
+                Thread.Sleep(50);
+            }
+        }
+    }
+
     private static string CrfText(double crf) => crf.ToString("0.##", Inv);
 
     private string FolderOf(string sha256)
@@ -295,7 +319,7 @@ public sealed class QualityStore(string directory)
             return null;
         try
         {
-            using var stream = File.OpenRead(path);
+            using var stream = OpenRead(path);
             using var r = new BinaryReader(stream, Encoding.UTF8);
             var magic = r.ReadInt32();
             if (magic != Magic && magic != MagicV2)

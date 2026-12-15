@@ -72,13 +72,8 @@ public partial class TranscodePanel : UserControl
                 _refresh.Start();
         });
 
-        ConfirmItem.Click += (_, _) => ForSelected(r => r.State == JobState.Pending, service.Confirm);
-        RetryItem.Click += (_, _) => ForSelected(r => r.State is JobState.Failed or JobState.Canceled, service.Retry);
-        CancelItem.Click += (_, _) => ForSelected(r => !r.Record.IsFinished, service.Cancel);
+        DeleteItem.Click += async (_, _) => await DeleteAsync();
         RemoveItem.Click += (_, _) => ForSelected(r => r.Record.IsFinished, service.Remove);
-        UploadItem.Click += (_, _) => ForSelected(r => CanUpload(r),
-            service.UploadToBucket);
-        VmafItem.Click += (_, _) => ForSelected(r => r.CanConfirmVmaf, StartVmaf);
         // Stage icons: running -> pause, paused -> resume, failed -> retry.
         Jobs.AddHandler(TappedEvent, (_, e) =>
         {
@@ -98,31 +93,10 @@ public partial class TranscodePanel : UserControl
                 }
             });
         });
-        CopyErrorItem.Click += async (_, _) =>
+        JobMenu.Opening += (_, _) =>
         {
-            var text = string.Join("\n\n", SelectedRows().Where(r => r.Error != null)
-                .Select(r => $"{r.FileName}: {r.Error}" + (r.Record.ErrorLog is { } log ? "\n" + log : "")));
-            if (text.Length > 0 && TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
-                await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, text);
-        };
-        JobMenu.Opening += (_, _) => FillPresetMenu();
-        // Output settings of the video under the pointer (the last one selected).
-        SettingsItem.Click += (_, _) =>
-        {
-            if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
-                new TranscodeSettingsWindow(row.Record).Show(owner);
-        };
-        // Test encodes and the CRF of each rung (written to the plan until 开始).
-        CrfItem.Click += (_, _) =>
-        {
-            if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
-                new CrfWindow(row.Record).Show(owner);
-        };
-        LibraryItem.Click += (_, _) =>
-        {
-            var shas = SelectedRows().Select(r => r.Record.Sha256).ToHashSet();
-            if (shas.Count > 0 && TopLevel.GetTopLevel(this) is Window owner)
-                _ = AddMediaChooser.StartAsync(owner, App.Current.Libraries, null, null, preselect: shas);
+            DeleteItem.IsEnabled = SelectedRows().Count > 0;
+            RemoveItem.IsEnabled = SelectedRows().Any(r => r.Record.IsFinished);
         };
 
         AddHandler(DragDrop.DragOverEvent, (_, e) =>
@@ -149,7 +123,7 @@ public partial class TranscodePanel : UserControl
         if (files.Count == 0)
             return;
         ImportWindow.Append(files, TopLevel.GetTopLevel(this) as Window,
-            chosen => AddAsync(chosen, _service.Settings.Value.FindPreset(null), confirm: false));
+            chosen => AddAsync(chosen, _service.Settings.Value.FindPreset(null), confirm: true));
     }
 
     /// <summary>The files given and the videos inside the folders given.</summary>
@@ -181,54 +155,37 @@ public partial class TranscodePanel : UserControl
         }
     }
 
-    private void FillPresetMenu()
+    /// <summary>删除 of the selected videos: jobs, archive and stream.</summary>
+    private async Task DeleteAsync()
     {
-        PresetItem.Items.Clear();
-        foreach (var preset in _service.Settings.Value.Presets)
+        var files = SelectedRows().Select(r => r.Record).DistinctBy(r => r.Sha256).ToList();
+        if (files.Count == 0 || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        var alone = await Task.Run(() => files.Count(f => !File.Exists(f.SourcePath) && !File.Exists(Library.LocalPaths.Find(f.Sha256))));
+        var what = files.Count == 1 ? $"“{files[0].FileName}”" : $"{files.Count} 个视频";
+        var message = $"删除{what}的归档和 HLS？删除后不能恢复。\n本地原文件、VMAF 和码率信息会保留。"
+                      + (alone == 0 ? "" : files.Count == 1 ? "\n\n本地没有原文件，归档是唯一的副本。" : $"\n\n其中 {alone} 个本地没有原文件，归档是唯一的副本。");
+        if (!await new ConfirmDialog("删除", message).ShowDialog<bool>(owner))
+            return;
+        await Task.Run(async () =>
         {
-            var item = new MenuItem { Header = preset.Name };
-            item.Click += (_, _) => ForSelected(r => r.State is JobState.Pending or JobState.Failed or JobState.Canceled,
-                id => _service.ChangePreset(id, preset));
-            PresetItem.Items.Add(item);
-        }
-        var editable = SelectedRows().Any(r => r.State is JobState.Pending or JobState.Failed or JobState.Canceled);
-        PresetItem.IsEnabled = editable;
-        SettingsItem.IsEnabled = SelectedRows().Any();
-        ConfirmItem.IsEnabled = SelectedRows().Any(r => r.State == JobState.Pending);
-        RetryItem.IsEnabled = SelectedRows().Any(r => r.State is JobState.Failed or JobState.Canceled);
-        CancelItem.IsEnabled = SelectedRows().Any(r => !r.Record.IsFinished);
-        RemoveItem.IsEnabled = SelectedRows().Any(r => r.Record.IsFinished);
-        CopyErrorItem.IsEnabled = SelectedRows().Any(r => r.Error != null);
-        LibraryItem.IsEnabled = SelectedRows().Count > 0;
-        // Any job state; the window locates the file itself and is read-only once the encode is confirmed.
-        CrfItem.IsEnabled = SelectedRows().LastOrDefault() != null;
-        UploadItem.IsEnabled = SelectedRows().Any(CanUpload);
-        VmafItem.IsEnabled = SelectedRows().Any(r => r.CanConfirmVmaf);
-    }
-
-    private void ConfirmVmaf(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-    {
-        if ((sender as Control)?.DataContext is JobRow row)
-            _ = Task.Run(() =>
+            foreach (var file in files)
             {
                 try
                 {
-                    StartVmaf(row.Id);
+                    await App.Current.Adoptions.DeleteFileAsync(file.Sha256);
+                    Log.Info("Transcode", $"已删除 {file.FileName} 的归档和 HLS");
                 }
-                catch (Exception ex)
+                catch (Exception e)
                 {
-                    Log.Error("Transcode", ex.Message);
+                    Log.Error("Transcode", $"删除 {file.FileName} 失败：{e.Message}");
                 }
-            });
+            }
+            await App.Current.PurgeService.RunOnceAsync(CancellationToken.None);
+        });
     }
 
-    private void StartVmaf(string jobId) => VmafConfirmTask.Start(App.Current.Tasks, _service, jobId);
-
     private JobRow? _shown;
-
-    /// <summary>Only confirmed jobs leave this computer.</summary>
-    private static bool CanUpload(JobRow r) => r.Record.Stage(JobStage.Confirm).State == StageState.Done
-                                               && r.Record.Stage(JobStage.Bucket).State is not (StageState.Done or StageState.Running);
 
     private void Show(JobRow? row)
     {
@@ -276,10 +233,12 @@ public partial class TranscodePanel : UserControl
         IReadOnlyList<TranscodeJobRecord> jobs;
         Dictionary<string, string> workers;
         IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<OutputVmaf> Vmaf)> vmaf;
+        IReadOnlyDictionary<string, IReadOnlyList<StreamTag>> streams;
         try
         {
             jobs = _service.Store.List();
             vmaf = _service.Store.ListVmaf();
+            streams = _service.Store.ListStreams();
             workers = App.Current.Workers.ListWorkers().ToDictionary(w => w.Id, w => w.Name);
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
@@ -294,16 +253,17 @@ public partial class TranscodePanel : UserControl
         {
             var job = jobs[i];
             var measured = vmaf.TryGetValue(job.Id, out var v) ? v : default;
+            var tags = streams.GetValueOrDefault(job.Sha256) ?? [];
             if (byId.Remove(job.Id, out var row))
             {
-                row.Update(job, workers, measured);
+                row.Update(job, workers, measured, tags);
                 var index = _rows.IndexOf(row);
                 if (index != i)
                     _rows.Move(index, i);
             }
             else
             {
-                _rows.Insert(i, new JobRow(job, workers, measured));
+                _rows.Insert(i, new JobRow(job, workers, measured, tags));
             }
         }
         foreach (var gone in byId.Values)
@@ -332,9 +292,10 @@ public sealed class JobRow : INotifyPropertyChanged
     private (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) _output;
 
     public JobRow(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
-        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output)
+        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams)
     {
         _output = output;
+        Streams = streams;
         _record = record;
         _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
         SyncStages();
@@ -372,22 +333,24 @@ public sealed class JobRow : INotifyPropertyChanged
                 parts.Add(_worker);
             if (_record.Attempts > 1)
                 parts.Add($"第 {_record.Attempts} 次");
-            parts.Add(_record.FinishedAt is { } end ? $"结束 {end.ToLocalTime():MM-dd HH:mm}"
-                : _record.ClaimedAt is { } claimed && _record.State == JobState.Running ? $"开始 {claimed.ToLocalTime():HH:mm}"
-                : $"加入 {_record.CreatedAt.ToLocalTime():MM-dd HH:mm}");
+            if (_record.FinishedAt is { } end)
+                parts.Add($"结束 {end.ToLocalTime():MM-dd HH:mm}");
+            else if (_record.ClaimedAt is { } claimed && _record.State == JobState.Running)
+                parts.Add($"开始 {claimed.ToLocalTime():HH:mm}");
             return string.Join(" · ", parts);
         }
     }
 
-    private bool VmafRunning => _output.OutputId is { } id && VmafConfirmTask.IsRunning(id);
-
-    /// <summary>The output's VMAF, or that it is being measured; null when blank.</summary>
-    public string? VmafText => _output.Vmaf is { Count: > 0 } list ? OutputVmaf.Describe(list) : VmafRunning ? "正在确认 VMAF" : null;
+    /// <summary>The output's VMAF; null when blank.</summary>
+    public string? VmafText => _output.Vmaf is { Count: > 0 } list ? OutputVmaf.Describe(list) : null;
 
     public string? VmafTip => _output.Vmaf is { Count: > 0 } list
         ? string.Join("\n", list.Select(v => $"{v.VideoId}：最低 {v.Min:0.0} · 平均 {v.Mean:0.0} · 最高 {v.Max:0.0}")) : null;
 
-    public bool CanConfirmVmaf => _output is { OutputId: not null, Vmaf: null or { Count: 0 } } && !VmafRunning;
+    /// <summary>What the file's current stream offers, shown as tags under the row.</summary>
+    public IReadOnlyList<StreamTag> Streams { get; private set; }
+
+    public bool HasStreams => Streams.Count > 0;
 
     public IReadOnlyList<StageVm> StageItems { get; private set; } = [];
 
@@ -447,9 +410,10 @@ public sealed class JobRow : INotifyPropertyChanged
     }
 
     public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
-        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output)
+        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams)
     {
         _output = output;
+        Streams = streams;
         _record = record;
         _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
         SyncStages();

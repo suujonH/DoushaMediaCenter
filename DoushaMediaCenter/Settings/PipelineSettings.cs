@@ -15,12 +15,10 @@ public sealed class PipelineSettings
 
     public string DefaultPreset { get; set; } = TranscodePreset.StandardName;
 
+    /// <summary>Only this computer's GPU encodes; jobs are done once that is uploaded and transcode workers get none.</summary>
+    public bool GpuOnly { get; set; } = true;
 
     public AudioSettings Audio { get; set; } = new();
-
-    /// <summary>Python of the 选择 CRF test encodes; kept under the old "Edit" key so a configured path survives.</summary>
-    [JsonPropertyName("Edit")]
-    public PythonToolSettings Tools { get; set; } = new();
 
     public DispatchSettings Dispatch { get; set; } = new();
 
@@ -141,12 +139,6 @@ public sealed class AudioSettings
     public double LoudnessTarget { get; set; } = -16;
 
     public double TruePeak { get; set; } = -1.5;
-}
-
-/// <summary>The Python that runs Tools/delogo for the 选择 CRF test encodes (needs opencv-python and numpy).</summary>
-public sealed class PythonToolSettings
-{
-    public string Python { get; set; } = "python";
 }
 
 public sealed class DispatchSettings

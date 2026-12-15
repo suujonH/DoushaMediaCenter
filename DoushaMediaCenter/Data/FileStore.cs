@@ -91,7 +91,9 @@ public sealed class FileStore(ResourceDatabase database)
     {
         using var connection = database.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE File SET ArchiveStorageId = $storage, ArchivePath = $key WHERE Sha256 = $sha256";
+        // Archived anew after 删除: an older deletion still waiting for the storage must not hit the new copy.
+        command.CommandText = "UPDATE File SET ArchiveStorageId = $storage, ArchivePath = $key WHERE Sha256 = $sha256; " +
+                              "DELETE FROM PendingPurge WHERE StorageId = $storage AND Target = $key AND IsPrefix = 0";
         command.Parameters.AddWithValue("$sha256", sha256);
         command.Parameters.AddWithValue("$storage", storageId);
         command.Parameters.AddWithValue("$key", key);

@@ -1,7 +1,6 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using DoushaMediaCenter.Edit;
 
 namespace DoushaMediaCenter.Transcode;
 
@@ -79,8 +78,4 @@ public static class PlanCrf
         }
         return best;
     }
-
-    /// <summary>The test-encode request of one rung with the plan's encode parameters.</summary>
-    public static EncodeTestRequest TestRequest(TranscodePlan plan, VideoRung rung, IReadOnlyList<double> crfs, IReadOnlyList<(double Start, double End)> spans)
-        => new(rung.Codec, rung.Width, rung.Height, rung.MaxKbps, plan.Preset, plan.SegmentSeconds, plan.Deinterlace, plan.TonemapHdr, crfs, spans);
 }

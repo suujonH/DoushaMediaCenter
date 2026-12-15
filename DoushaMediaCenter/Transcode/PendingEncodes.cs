@@ -58,6 +58,17 @@ public sealed class PendingEncodes(QualityStore store, string directory)
             return Read(PathOf(key));
     }
 
+    /// <summary>The remembered encode of the file that is to be set, if any.</summary>
+    public PendingEncode? WantedOf(string sha256)
+    {
+        var folder = Path.Combine(directory, sha256);
+        lock (_lock)
+        {
+            return !Directory.Exists(folder) ? null : Directory.EnumerateFiles(folder, "*" + Extension).ToList()
+                .Select(Read).OfType<PendingEncode>().OrderBy(p => p.Created).FirstOrDefault(p => p.Set);
+        }
+    }
+
     public void Remove(QualityKey key)
     {
         if (SystemStopping)
@@ -144,9 +155,9 @@ public sealed class PendingEncodes(QualityStore store, string directory)
         try
         {
             // Asked again: the import window may have wanted it set meanwhile, or set it itself.
-            if (Get(encode.Key) is { Set: true } && adoptions.Store.Get(encode.Key.Sha256)?.EncodePath != store.EncodePathOf(encode.Key))
+            if (Get(encode.Key) is { Set: true })
             {
-                await adoptions.AdoptAsync(new AdoptRequest(encode.Key.Sha256, encode.Source, encode.Name, encode.Plan, encode.Rung, encode.Key));
+                await adoptions.SetOnceAsync(new AdoptRequest(encode.Key.Sha256, encode.Source, encode.Name, encode.Plan, encode.Rung, encode.Key));
                 await Task.Run(() => adoptions.DropOtherEncodes([encode.Key.Sha256]));
             }
         }

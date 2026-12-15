@@ -233,6 +233,29 @@ public sealed class LibraryStore(ResourceDatabase database)
                 "AND EXISTS (SELECT 1 FROM File WHERE Sha256 = $sha AND OutputId IS NULL AND ArchivePath IS NULL)",
             ("$unsorted", UnsortedId), ("$role", SourceRole), ("$sha", sha256));
 
+    /// <summary>
+    /// The file has no stream and no archive any more; their objects are queued for deletion. The old output stays recorded
+    /// as retired, with its VMAF.
+    /// </summary>
+    public void DeleteContent(string sha256)
+    {
+        using (var connection = database.Open())
+        using (var transaction = connection.BeginTransaction())
+        {
+            var now = Now();
+            Run(connection, "INSERT INTO PendingPurge (StorageId, Target, IsPrefix, Reason, NotBefore) " +
+                            "SELECT o.StorageId, o.Prefix, 1, 'deleted', $now FROM File f JOIN TranscodeOutput o ON o.Id = f.OutputId " +
+                            "WHERE f.Sha256 = $sha AND o.StorageId IS NOT NULL AND o.Prefix <> ''", ("$sha", sha256), ("$now", now));
+            Run(connection, "INSERT INTO PendingPurge (StorageId, Target, IsPrefix, Reason, NotBefore) " +
+                            "SELECT ArchiveStorageId, ArchivePath, 0, 'deleted', $now FROM File " +
+                            "WHERE Sha256 = $sha AND ArchiveStorageId IS NOT NULL AND ArchivePath IS NOT NULL", ("$sha", sha256), ("$now", now));
+            Run(connection, "UPDATE TranscodeOutput SET Retired = 1 WHERE Id = (SELECT OutputId FROM File WHERE Sha256 = $sha)", ("$sha", sha256));
+            Run(connection, "UPDATE File SET OutputId = NULL, ArchiveStorageId = NULL, ArchivePath = NULL WHERE Sha256 = $sha", ("$sha", sha256));
+            transaction.Commit();
+        }
+        Changed?.Invoke();
+    }
+
     /// <summary>Saves the metadata of an existing item (not its library, parent or order).</summary>
     public void UpdateItem(ItemRecord item) =>
         Execute("UPDATE Item SET Kind = $kind, Name = $name, SortName = $sortName, Overview = $overview, Year = $year, " +

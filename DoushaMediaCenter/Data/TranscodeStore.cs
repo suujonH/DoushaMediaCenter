@@ -361,6 +361,35 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
         return result;
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<StreamTag>> _tags = [];
+
+    /// <summary>What every file's current output offers, by file hash. Outputs never change, so each is read once.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<StreamTag>> ListStreams()
+    {
+        var outputs = new List<(string Sha, string Output, bool Gpu)>();
+        using var connection = database.Open();
+        // Workers encode on the CPU; a local encode knows what made it.
+        using (var command = Command(connection,
+                   "SELECT f.Sha256, f.OutputId, f.OutputId LIKE 'adopt-%' AND coalesce(a.Encoder, 'Gpu') = 'Gpu' " +
+                   "FROM File f LEFT JOIN AdoptedEncode a ON a.OutputId = f.OutputId WHERE f.OutputId IS NOT NULL"))
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read())
+                outputs.Add((reader.GetString(0), reader.GetString(1), reader.GetInt64(2) != 0));
+        }
+        var result = new Dictionary<string, IReadOnlyList<StreamTag>>();
+        foreach (var (sha, output, gpu) in outputs)
+        {
+            if (!_tags.TryGetValue(output, out var tags))
+            {
+                using var command = Command(connection, "SELECT Manifest FROM TranscodeOutput WHERE Id = $id", ("$id", output));
+                _tags[output] = tags = command.ExecuteScalar() is string manifest ? StreamTag.Read(manifest, gpu) : [];
+            }
+            result[sha] = tags;
+        }
+        return result;
+    }
+
     /// <summary>Replaces the VMAF of an output; false when the output no longer exists.</summary>
     public bool SaveVmaf(string outputId, IReadOnlyList<OutputVmaf> values)
     {

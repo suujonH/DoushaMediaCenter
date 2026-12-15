@@ -133,7 +133,6 @@ public sealed class JobStageTests : IDisposable
     public async Task An_unconfirmed_job_is_not_archived_or_uploaded_by_hand_or_at_startup()
     {
         var id = Add();
-        _service.UploadToBucket(id);
         _service.ToggleStage(id, JobStage.Archive);
         _service.ToggleStage(id, JobStage.Bucket);
         // A stage left Running by an older version goes back to not started.
@@ -168,6 +167,30 @@ public sealed class JobStageTests : IDisposable
         _storages.Fake.Gate = null;
         _service.ToggleStage(id, JobStage.Bucket);
         await Eventually(() => StageOf(id, JobStage.Bucket).State == StageState.Done, "Bucket Done after resume");
+    }
+
+    [Fact]
+    public async Task Changing_the_archive_storage_starts_unfinished_copies_over_with_the_new_one()
+    {
+        // The old folder cannot be created: a file is in its place.
+        var wrong = Path.Combine(_db.Directory, "wrong");
+        File.WriteAllText(wrong, "");
+        var old = _storages.Store.Add(StorageRecord.New(StorageKind.Local) with { Path = wrong });
+        _storages.Store.SetArchive(old.Id);
+        _service.StartPendingWork();
+        var id = Add(confirm: true);
+        await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Failed, "the failed copy");
+        Assert.Null(new FileStore(_db.Database).GetArchive(_sha));
+
+        // Saving other settings does not try again.
+        _service.StartPendingWork();
+        Assert.Equal(StageState.Failed, StageOf(id, JobStage.Archive).State);
+
+        _storages.Store.SetArchive(_archive.Id);
+        _service.StartPendingWork();
+        await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Done, "the copy in the new folder");
+        Assert.Equal(_archive.Id, new FileStore(_db.Database).GetArchive(_sha)!.StorageId);
+        Assert.Single(Directory.GetFiles(_storages.ArchiveRoot, "*", SearchOption.AllDirectories));
     }
 
     private string QueueConfirmed()

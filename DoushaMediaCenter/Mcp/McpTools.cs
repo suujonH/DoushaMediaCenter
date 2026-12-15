@@ -197,7 +197,7 @@ public sealed class McpTools(McpBackend backend)
     }
 
     [McpServerTool(Name = "queue_transcode")]
-    [Description("把已登记的视频加入转码列表。Add recorded videos to the transcode list. confirm=开始 now (the job is queued for workers once the source is in the distribution bucket); not confirmed unless asked. Nothing is archived or uploaded before that.")]
+    [Description("把已登记的视频加入转码列表。Add recorded videos to the transcode list. confirm=开始 now (archived, encoded on the GPU and uploaded; or queued for workers when 只用 GPU 转码 is off); not confirmed unless asked. Nothing is archived or uploaded before that.")]
     public async Task<string> QueueTranscode(
         [Description("文件 sha256 列表 / file hashes")] string[] sha256,
         [Description("预设名，省略则用默认预设 / preset name; default preset if omitted")] string? preset = null,
@@ -235,7 +235,7 @@ public sealed class McpTools(McpBackend backend)
     [McpServerTool(Name = "list_jobs", ReadOnly = true)]
     [Description("转码任务列表（最新在前）。List transcode jobs, newest first.")]
     public string ListJobs(
-        [Description("按状态筛选 / filter by state: Pending (not confirmed or paused), Archiving (confirmed, waiting for the bucket), Queued, Running, Completed, Failed, Canceled")] string? state = null,
+        [Description("按状态筛选 / filter by state: Pending (not confirmed or paused), Archiving (confirmed, being encoded and uploaded or waiting for the bucket), Queued, Running, Completed, Failed, Canceled")] string? state = null,
         [Description("最多返回条数 / max rows")] int limit = 100)
     {
         JobState? wanted = null;

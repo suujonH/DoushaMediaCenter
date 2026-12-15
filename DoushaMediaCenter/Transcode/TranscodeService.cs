@@ -83,18 +83,46 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// <summary>Where files are archived, answered from the DB only.</summary>
     public ArchiveAccess Archives => _archives ??= new(database, storages, r => StorageFactory(r), () => Storage.EffectiveWorkingDirectory);
 
+    /// <summary>
+    /// Only the GPU of this computer encodes: a started job is archived, encoded and uploaded from here and is then completed
+    /// (<see cref="Adopt.AdoptionService"/>); its source is not uploaded and no worker gets it. Set by the app from the settings.
+    /// </summary>
+    public Func<bool> GpuOnly { get; set; } = () => false;
+
+    /// <summary>Raised with the file's hash when a job was completed on this computer.</summary>
+    public event Action<string>? CompletedLocally;
+
+    /// <summary>The output is uploaded: the job is done. Archiving may still be running.</summary>
+    internal void CompleteLocal(string id)
+    {
+        if (!Store.CompleteLocal(id) || Store.Get(id) is not { } job)
+            return;
+        Log.Info("Transcode", $"已完成 {job.FileName}");
+        Advance(id);
+        // Uploaded for a worker before the setting was on.
+        if (job.SourceStorageId != null)
+            _ = DeleteSourceAsync(job.Sha256, job.SourceStorageId);
+        CompletedLocally?.Invoke(job.Sha256);
+    }
+
+    internal void FailLocal(string id, JobStage stage, string error)
+    {
+        if (Store.FailLocal(id, stage, error))
+            Log.Warning("Transcode", $"{Store.Get(id)?.FileName}：{error}");
+    }
+
     /// <summary>Why nothing can be added right now (no archive storage), or null.</summary>
     public string? AddBlockedReason => storages.Archive == null ? "未设置归档存储，无法添加媒体。" : null;
 
     private StorageSettings Storage => settings.Value.Storage;
 
     /// <summary>
-    /// Clicking a stage icon: Running → pause, Paused → resume, Failed → retry that stage. Not started: Archive and Bucket
-    /// start (e.g. after the NAS or bucket was set up). Others: nothing.
+    /// Clicking a stage icon: Running → pause, Paused → resume, Failed → retry that stage. Not started: Confirm starts the
+    /// job, Archive starts (e.g. after the NAS was set up). Others: nothing. A completed job may still need its archive.
     /// </summary>
     public void ToggleStage(string jobId, JobStage stage)
     {
-        if (Store.Get(jobId) is not { } job || job.State == JobState.Completed)
+        if (Store.Get(jobId) is not { } job || (job.State == JobState.Completed && stage != JobStage.Archive))
             return;
         switch (job.Stage(stage).State)
         {
@@ -110,22 +138,10 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             case StageState.NotStarted when stage == JobStage.Archive:
                 StartArchive(jobId, report: true);
                 break;
-            case StageState.NotStarted when stage == JobStage.Bucket:
-                UploadToBucket(jobId);
+            case StageState.NotStarted when stage == JobStage.Confirm:
+                Confirm(jobId);
                 break;
         }
-    }
-
-    /// <summary>Uploads the job's source to the distribution bucket now, whatever the auto-upload setting says.</summary>
-    public void UploadToBucket(string jobId)
-    {
-        if (Store.Get(jobId) is not { } job || job.State == JobState.Completed || job.Stage(JobStage.Bucket).State is StageState.Running or StageState.Done)
-            return;
-        // A job that failed on the bucket becomes active again; the upload's result settles its state.
-        if (job.State == JobState.Failed && job.Stage(JobStage.Bucket).State == StageState.Failed)
-            Store.Reopen(jobId);
-        StartBucket(jobId, report: true);
-        Advance(jobId);
     }
 
     /// <summary>A readable copy of the job's source: the original file, another local copy, else the archive in a local folder (not probed).</summary>
@@ -257,7 +273,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     private async Task StopWorkAsync(string sha256)
     {
         var stopped = new List<Task>();
-        foreach (var job in Store.List().Where(j => j.Sha256 == sha256 && !j.IsFinished))
+        foreach (var job in Store.List().Where(j => j.Sha256 == sha256 && (!j.IsFinished || j.Stage(JobStage.Archive).State == StageState.Running)))
         {
             foreach (var stage in new[] { JobStage.Archive, JobStage.Bucket })
             {
@@ -636,6 +652,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         if (Store.FindActive(sha256) is { } existing)
         {
             Log.Info("Transcode", $"Already in the transcode list: {existing.FileName}");
+            if (confirm && existing.Stage(JobStage.Confirm).State != StageState.Done)
+                Confirm(existing.Id);
             return existing.Id;
         }
         string id, name;
@@ -660,14 +678,6 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     {
         var source = _media.LoadSource(sha256) ?? throw new InvalidOperationException("没有视频信息");
         return JsonSerializer.Serialize(TranscodePlanner.Plan(source, preset, settings.Value.Audio), ProtocolJson.Options);
-    }
-
-    /// <summary>Re-plans a job that no worker has taken yet with another preset.</summary>
-    public void ChangePreset(string id, TranscodePreset preset)
-    {
-        if (Store.Get(id) is not { State: JobState.Pending or JobState.Failed or JobState.Canceled } job)
-            return;
-        Store.SetPlan(id, preset.Name, CreatePlan(job.Sha256, preset));
     }
 
     // Stage tasks
@@ -716,7 +726,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// </summary>
     private void StartBucket(string id, bool report)
     {
-        if (!IsConfirmed(id))
+        if (!IsConfirmed(id) || GpuOnly())
             return;
         if (storages.Archive is { IsObject: true })
         {
@@ -747,7 +757,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     private void RunStage(string id, JobStage stage, Func<TranscodeJobRecord, Action, StageTask> create)
     {
         var key = (id, stage);
-        if (Store.Get(id) is not { } job || job.State == JobState.Completed)
+        if (Store.Get(id) is not { } job || (job.State == JobState.Completed && stage != JobStage.Archive))
             return;
         if (job.Stage(stage).State == StageState.Done)
             return;
@@ -767,7 +777,12 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             try
             {
                 if (previous != null)
+                {
                     await previous.Stopped.Task;
+                    // Its end may have reset the stage that now belongs to this run.
+                    if (run.Wanted)
+                        Store.EndStage(id, stage, StageState.NotStarted, StageState.Running);
+                }
                 // Paused or canceled while waiting?
                 if (!run.Wanted || Store.Get(id) is not { } fresh || fresh.Stage(stage).State != StageState.Running)
                 {
@@ -836,11 +851,17 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// <summary>
     /// Settles the state of a job no worker has (the dispatcher only claims Queued). Pending: not confirmed, or Transcode /
     /// Process paused. Archiving: confirmed, waiting for the bucket. Queued: confirmed and in the bucket. Failed: confirmed
-    /// but the bucket upload failed. Archive does not hold anything back. Also deletes the app's working copy once the
+    /// but the bucket upload failed. With <see cref="GpuOnly"/> a confirmed job stays Archiving until its output is uploaded. Archive does not hold anything back. Also deletes the app's working copy once the
     /// archive and the bucket both have the file.
     /// </summary>
     public void Advance(string id)
     {
+        if (Store.Get(id) is { State: JobState.Completed } completed)
+        {
+            if (completed.Stage(JobStage.Archive).State == StageState.Done)
+                DeleteWorkingCopy(completed);
+            return;
+        }
         // An object-storage archive doubles as the source: the bucket stage completes with the archive.
         if (storages.Archive is { IsObject: true } && Store.Get(id) is { State: JobState.Pending or JobState.Archiving or JobState.Queued } before &&
             before.Stage(JobStage.Archive).State == StageState.Done && before.Stage(JobStage.Bucket).State == StageState.NotStarted &&
@@ -858,6 +879,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             var held = job.Stage(JobStage.Transcode).State == StageState.Paused || job.Stage(JobStage.Process).State == StageState.Paused;
             if (job.Stage(JobStage.Confirm).State != StageState.Done || held)
                 Store.MoveTo(id, JobState.Pending);
+            else if (GpuOnly())
+                Store.MoveTo(id, JobState.Archiving);
             else if (bucket.State == StageState.Done)
                 Store.MoveTo(id, JobState.Queued);
             else if (bucket.State == StageState.Failed)
@@ -866,7 +889,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
                 Store.MoveTo(id, JobState.Archiving);
         }
 
-        if (job.Stage(JobStage.Archive).State == StageState.Done && job.Stage(JobStage.Bucket).State == StageState.Done)
+        // Encoding on this computer still needs it.
+        if (!GpuOnly() && job.Stage(JobStage.Archive).State == StageState.Done && job.Stage(JobStage.Bucket).State == StageState.Done)
             DeleteWorkingCopy(job);
     }
 
@@ -887,11 +911,14 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// Starts what confirmed unfinished jobs are waiting for: the archive copy (when an archive root is set) and the
     /// bucket upload, and restarts stages left Running by a previous session. Unconfirmed jobs are not archived or
     /// uploaded: a stage left Running from before goes back to not started. Called at startup and after storage settings
-    /// change. Never retries Failed or Paused stages.
+    /// change. Never retries Failed or Paused stages, but see <see cref="RestartArchives"/>.
     /// </summary>
     public void StartPendingWork()
     {
         ApplyTransferSettings();
+        RestartArchives();
+        if (GpuOnly())
+            LeaveBucket();
         foreach (var job in Store.List().Where(j => !j.IsFinished && j.State != JobState.Running))
         {
             if (job.Stage(JobStage.Confirm).State != StageState.Done)
@@ -907,6 +934,50 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             if (job.Stage(JobStage.Bucket).State is StageState.NotStarted or StageState.Running)
                 StartBucket(job.Id, report: false);
             Advance(job.Id);
+        }
+    }
+
+    /// <summary>The archive storage the copies were started for; "" = none started yet in this session.</summary>
+    private string? _archiveId = "";
+
+    /// <summary>
+    /// Only finished copies are tied to a storage. At startup and when another storage became the archive, every copy that
+    /// is waiting, running or failed starts over with the current one. Jobs that are completed meanwhile are included.
+    /// </summary>
+    private void RestartArchives()
+    {
+        var current = storages.Archive?.Id;
+        if (Interlocked.Exchange(ref _archiveId, current) == current)
+            return;
+        foreach (var job in Store.List())
+        {
+            if (job.State == JobState.Canceled || job.Stage(JobStage.Confirm).State != StageState.Done)
+                continue;
+            var state = job.Stage(JobStage.Archive).State;
+            if (state is not (StageState.Running or StageState.Failed))
+                continue;
+            if (Store.EndStage(job.Id, JobStage.Archive, state, StageState.NotStarted))
+                StopRun(job.Id, JobStage.Archive);
+            StartArchive(job.Id, report: false);
+        }
+    }
+
+    /// <summary>GPU only: uploads of sources for a worker stop and jobs that failed only on that go on.</summary>
+    private void LeaveBucket()
+    {
+        foreach (var job in Store.List())
+        {
+            if (job.Stage(JobStage.Confirm).State != StageState.Done)
+                continue;
+            var bucket = job.Stage(JobStage.Bucket).State;
+            if (job.State == JobState.Failed && bucket == StageState.Failed)
+            {
+                Store.ResetStages(job.Id, JobStage.Bucket);
+                Store.Reopen(job.Id);
+            }
+            else if (!job.IsFinished && bucket == StageState.Running
+                     && Store.EndStage(job.Id, JobStage.Bucket, StageState.Running, StageState.NotStarted))
+                StopRun(job.Id, JobStage.Bucket);
         }
     }
 
@@ -983,6 +1054,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             job.Stage(JobStage.Bucket).State is StageState.NotStarted or StageState.Paused or StageState.Failed)
             StartBucket(id, report: true);
         Advance(id);
+        if (GpuOnly())
+            Confirmed?.Invoke();  // encodes it again
     }
 
     /// <summary>
@@ -1056,6 +1129,20 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             return;
         Store.Delete(id);
         Removed?.Invoke();
+    }
+
+    /// <summary>Stops whatever runs for the file and takes all its jobs off the list, with the source uploaded for a worker.</summary>
+    internal async Task DeleteJobsAsync(string sha256)
+    {
+        await StopWorkAsync(sha256);
+        var jobs = Store.List().Where(j => j.Sha256 == sha256).ToList();
+        foreach (var job in jobs)
+        {
+            Cancel(job.Id);
+            Store.Delete(job.Id);
+        }
+        foreach (var storage in jobs.Select(j => j.SourceStorageId).OfType<string>().Distinct())
+            await DeleteSourceAsync(sha256, storage);
     }
 
     /// <summary>Deletes source/&lt;sha256&gt; from the storage that holds it, unless another job still needs it. Never throws.</summary>

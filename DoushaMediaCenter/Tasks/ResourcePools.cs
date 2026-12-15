@@ -15,9 +15,6 @@ public static class ResourcePools
     /// <summary>Uploads and downloads.</summary>
     public const string Transfer = "Transfer";
 
-    /// <summary>确认 VMAF: each holds its downloads on disk, so one at a time.</summary>
-    public const string Vmaf = "Vmaf";
-
     private const string DiskPrefix = "Disk:";
     private const string NetworkPrefix = "Network:";
 
@@ -35,7 +32,6 @@ public static class ResourcePools
         Ffprobe => 4,
         Encoder => 1,
         Transfer => DefaultTransfers,
-        Vmaf => 1,
         _ when pool.StartsWith(DiskPrefix, StringComparison.Ordinal) => 1,
         _ when pool.StartsWith(NetworkPrefix, StringComparison.Ordinal) => 2,
         _ => 1,
@@ -47,7 +43,6 @@ public static class ResourcePools
         Ffprobe => "ffprobe",
         Encoder => "编码",
         Transfer => "传输",
-        Vmaf => "VMAF",
         _ when pool.StartsWith(DiskPrefix, StringComparison.Ordinal) => "磁盘 " + pool[DiskPrefix.Length..],
         _ when pool.StartsWith(NetworkPrefix, StringComparison.Ordinal) => "网络 " + pool[NetworkPrefix.Length..],
         _ => pool,

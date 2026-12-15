@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace DoushaMediaCenter.Edit;
 
-/// <summary>编辑: Tools/delogo engine paths and defaults. The editor stores all of it; MediaCenter's 选择 CRF only sets Python.</summary>
+/// <summary>编辑: Tools/delogo engine paths and defaults. Stored by the editor.</summary>
 public sealed class EditSettings
 {
     /// <summary>Scan intervals offered, in seconds; 0 = every frame.</summary>

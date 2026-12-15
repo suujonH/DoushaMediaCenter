@@ -23,12 +23,14 @@ internal sealed class AdoptPackageTask(AdoptionService owner, AdoptionRecord rec
         catch (OperationCanceledException)
         {
             owner.Store.SetState(record.Sha256, record.Id, AdoptionState.Packaging, AdoptionState.Failed, "已取消");
+            owner.Failed(record, "打包已取消");
             AdoptionService.DeleteDirectory(record.PackagePath);
             throw;
         }
         catch (Exception e)
         {
             owner.Store.SetState(record.Sha256, record.Id, AdoptionState.Packaging, AdoptionState.Failed, "打包失败：" + e.Message);
+            owner.Failed(record, "打包失败：" + e.Message);
             AdoptionService.DeleteDirectory(record.PackagePath);
             throw;
         }
@@ -73,6 +75,12 @@ internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord reco
             var total = paths.Sum(p => new FileInfo(p).Length);
             var files = new List<PackageFile>();
             long before = 0;
+            StageReporter? stage = null;
+            if (owner.Transcode.GpuOnly())
+            {
+                owner.Transcode.Store.SetStage(jobId, new StageRecord(JobStage.Process, StageState.Running, 0, Total: total));
+                stage = new StageReporter(owner.Transcode.Store, jobId, JobStage.Process, total);
+            }
             owner.Store.HoldPartial(storage.Id, prefix);
             held = true;
             using var client = owner.Transcode.StorageFactory(storage);
@@ -86,8 +94,11 @@ internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord reco
                                  FileOptions.Asynchronous | FileOptions.SequentialScan))
                     hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, cancellationToken));
                 var offset = before;
-                void Report(long done, long of, string text) =>
+                void Report(long done, long of, string text)
+                {
                     progress.Report(total > 0 ? (offset + done) / (double)total : null, text);
+                    stage?.Report(offset + done, total);
+                }
                 if (client is S3Storage s3)
                     await s3.PutFileWithTypeAsync(path, key, AdoptUpload.ContentTypeOf(key), Report, cancellationToken);
                 else
@@ -104,7 +115,7 @@ internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord reco
 
             var json = JsonSerializer.Serialize(final, ProtocolJson.Options);
             committed = owner.Store.CommitUpload(sha, record.Id, outputId, jobId, storage.Id, prefix, json, fileName,
-                owner.Transcode.Store);
+                owner.Transcode.Store, replaceWorker: owner.Transcode.GpuOnly());
             if (committed)
             {
                 Log.Info("Adopt", $"已上传本机转码 {fileName} 到 {storage.Name}");
@@ -112,6 +123,7 @@ internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord reco
                 if (owner.MeasuredVmaf(record) is { } v)
                     owner.Transcode.Store.SaveVmaf(outputId, [v]);
                 AdoptionService.DeleteDirectory(record.PackagePath);
+                owner.RequestCheck();  // completes the job
             }
             else
             {
@@ -130,6 +142,7 @@ internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord reco
         {
             Release(held, prefix);
             owner.Store.SetState(sha, record.Id, AdoptionState.Uploading, AdoptionState.Failed, e.Message);
+            owner.Failed(record, e.Message);
             throw;
         }
         catch (OperationCanceledException)
@@ -149,6 +162,9 @@ internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord reco
         // Release first: once the state is Ready another upload may start.
         Release(held, prefix);
         owner.Store.SetState(record.Sha256, record.Id, AdoptionState.Uploading, AdoptionState.Ready, message);
+        // It is tried again by the next check.
+        if (owner.Transcode.GpuOnly() && record.JobId is { } job)
+            owner.Transcode.Store.EndStage(job, JobStage.Process, StageState.Running, StageState.NotStarted);
     }
 
     private void Release(bool held, string prefix)

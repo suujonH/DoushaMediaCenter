@@ -14,7 +14,7 @@ public sealed record AdoptRequest(string Sha256, string SourcePath, string FileN
 /// transcode job at the same CRF for a Worker's CPU, and once the user starts it uploads the package to the
 /// media's streaming storage so the file plays before the Worker's result arrives.
 /// </summary>
-public sealed class AdoptionService
+public sealed partial class AdoptionService
 {
     private static readonly TimeSpan Debounce = TimeSpan.FromSeconds(2);
 
@@ -49,6 +49,7 @@ public sealed class AdoptionService
         _root = root ?? Path.Combine(AppContext.BaseDirectory, "cache", "adopted");
         Store = new AdoptionStore(database);
         Store.Changed += () => Changed?.Invoke();
+        Encode = EncodeInTaskAsync;
     }
 
     public AdoptionStore Store { get; }
@@ -142,6 +143,13 @@ public sealed class AdoptionService
     {
         try
         {
+            // Nothing runs yet: stages the last session left Running have not begun.
+            if (Transcode.GpuOnly())
+            {
+                foreach (var job in Transcode.Store.List().Where(j => !j.IsFinished && j.State != JobState.Running))
+                foreach (var stage in new[] { JobStage.Transcode, JobStage.Process })
+                    Transcode.Store.EndStage(job.Id, stage, StageState.Running, StageState.NotStarted);
+            }
             foreach (var record in Store.ResetInterrupted())
                 StartPackaging(record);
             RequestCheck();
@@ -214,6 +222,7 @@ public sealed class AdoptionService
                 Log.Warning("Adopt", $"Checking {r.Sha256} failed: {e.Message}");
             }
         }
+        CheckEncodes();
     }
 
     private void Check(AdoptionRecord r)
@@ -230,7 +239,8 @@ public sealed class AdoptionService
         {
             var superseded = (r.JobId != null && Transcode.Store.Get(r.JobId) is { State: JobState.Completed })
                              // Any Worker output (whenever it completed) beats the interim package.
-                             || (Transcode.Store.CurrentOutput(sha) is { } o && !o.Id.StartsWith("adopt-", StringComparison.Ordinal));
+                             // (when only the GPU encodes, the new job replaces it)
+                             || (!Transcode.GpuOnly() && Transcode.Store.CurrentOutput(sha) is { } o && !o.Id.StartsWith("adopt-", StringComparison.Ordinal));
             if (superseded)
             {
                 if (Store.SetState(sha, r.Id, AdoptionState.Ready, AdoptionState.Superseded))
@@ -241,7 +251,10 @@ public sealed class AdoptionService
             if (r.JobId == null || Transcode.Store.Get(r.JobId)?.Stage(JobStage.Confirm).State != StageState.Done)
                 return;
             if (TargetOf(sha) is not { } storage)
+            {
+                Failed(r, StreamingTarget.Missing);
                 return;
+            }
             // The task moves Ready -> Uploading itself when it starts, so a canceled queued task leaves nothing to revert.
             var name = r.JobId != null ? Transcode.Store.Get(r.JobId)?.FileName ?? sha : sha;
             lock (_workGate)
@@ -307,12 +320,14 @@ public sealed class AdoptionService
         if (plan == null)
         {
             Store.SetState(sha, record.Id, AdoptionState.Packaging, AdoptionState.Failed, "无法读取编码计划");
+            Failed(record, "无法读取编码计划");
             return;
         }
         var source = Transcode.LocateSource(sha);
         if (source == null)
         {
             Store.SetState(sha, record.Id, AdoptionState.Packaging, AdoptionState.Failed, "找不到源文件");
+            Failed(record, "找不到源文件");
             return;
         }
         var input = new PackageInput(sha, record.JobId ?? "", source, record.EncodePath, record.Rung, record.SegmentSeconds,

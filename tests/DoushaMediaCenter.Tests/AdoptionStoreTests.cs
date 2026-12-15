@@ -133,6 +133,7 @@ public sealed class AdoptionStoreTests
         var sha = db.AddVideo();
         var store = new AdoptionStore(db.Database);
         var transcode = new TranscodeStore(db.Database);
+        transcode.Add("job1", sha, "a.mkv", null, "p", "{}", JobState.Queued);
         store.Put(Record(sha, state: AdoptionState.Uploading));
         var content = 0;
         var changed = 0;
@@ -225,6 +226,7 @@ public sealed class AdoptionStoreTests
         var store = new AdoptionStore(db.Database);
         var transcode = new TranscodeStore(db.Database);
         var purge = new PurgeStore(db.Database);
+        transcode.Add("job1", sha, "movie.mkv", null, "p", "{}", JobState.Queued);
         purge.Add("st", "archive/x", false, "trash", DateTimeOffset.UtcNow.AddDays(30), afterOutputOf: sha);
         store.Put(Record(sha, state: AdoptionState.Uploading));
         store.HoldPartial("st", "media/adopt-1/");

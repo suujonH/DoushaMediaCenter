@@ -146,19 +146,6 @@ public sealed class PlanCrfStoreTests : IDisposable
     }
 
     [Fact]
-    public void Changing_the_preset_resets_the_manual_crfs()
-    {
-        var id = Add();
-        var original = Rungs(id);
-        var first = original[0];
-        Assert.True(_service.SetVideoCrfs(id, new Dictionary<string, double> { [first.Id] = first.Crf == 19.5 ? 20.5 : 19.5 }));
-        Assert.NotEqual(first.Crf, Rungs(id)[0].Crf);
-
-        _service.ChangePreset(id, _settings.Value.FindPreset(null));
-        Assert.Equal(original, Rungs(id));
-    }
-
-    [Fact]
     public async Task A_manual_crf_survives_replacing_the_file()
     {
         var drop = Path.Combine(_db.Directory, "clips");

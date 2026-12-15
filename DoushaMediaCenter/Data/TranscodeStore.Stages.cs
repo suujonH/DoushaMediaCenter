@@ -261,6 +261,35 @@ public sealed partial class TranscodeStore
             return n;
         }) == 1;
 
+    /// <summary>This computer encoded and uploaded the started job: it is completed, its worker stages are done.</summary>
+    public bool CompleteLocal(string id) =>
+        Transact(c =>
+        {
+            EnsureStages(c, id);
+            var n = Run(c, "UPDATE TranscodeJob SET State = 'Completed', Progress = 100, Phase = NULL, Speed = NULL, Error = NULL, ErrorLog = NULL, " +
+                           "WorkerId = NULL, FinishedAt = $now, UpdatedAt = $now WHERE Id = $id AND State IN ('Pending', 'Archiving', 'Queued')",
+                ("$now", Now()), ("$id", id));
+            if (n > 0)
+            {
+                Upsert(c, id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
+                Upsert(c, id, new StageRecord(JobStage.Process, StageState.Done, 100));
+            }
+            return n;
+        }) > 0;
+
+    /// <summary>Encoding or uploading on this computer failed: the job and that stage are Failed. Not for jobs a worker has.</summary>
+    public bool FailLocal(string id, JobStage stage, string error) =>
+        Transact(c =>
+        {
+            EnsureStages(c, id);
+            var n = Run(c, "UPDATE TranscodeJob SET State = 'Failed', Error = $error, ErrorLog = NULL, Phase = NULL, Speed = NULL, " +
+                           "FinishedAt = $now, UpdatedAt = $now WHERE Id = $id AND State IN ('Pending', 'Archiving', 'Queued')",
+                ("$error", error), ("$now", Now()), ("$id", id));
+            if (n > 0)
+                Upsert(c, id, new StageRecord(stage, StageState.Failed, Error: error));
+            return n;
+        }) > 0;
+
     /// <summary>A failed or canceled job becomes active again (Archiving; the service then settles the real state).</summary>
     public bool Reopen(string id) =>
         Execute("UPDATE TranscodeJob SET State = 'Archiving', Error = NULL, ErrorLog = NULL, FinishedAt = NULL, WorkerId = NULL, " +

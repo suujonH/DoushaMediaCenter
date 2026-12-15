@@ -1,0 +1,231 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Library;
+using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
+using DoushaMediaCenter.Tasks;
+using DoushaMediaCenter.Transcode;
+using DoushaMediaCenter.Transcode.Adopt;
+
+namespace DoushaMediaCenter.Tests;
+
+/// <summary>只用 GPU 转码: a started job is encoded here, uploaded and completed; 删除 takes archive and stream away.</summary>
+public sealed class GpuOnlyTests : IDisposable
+{
+    private readonly TestDatabase _db = new();
+    private readonly TestStorages _storages;
+    private readonly StorageRecord _streaming;
+    private readonly JsonSettings<PipelineSettings> _settings = new($"gpu-test-{Guid.NewGuid():N}.json");
+    private readonly TranscodeService _service;
+    private readonly AdoptionService _adoptions;
+    private readonly QualityStore _quality;
+    private readonly LibraryStore _library;
+    private readonly string _sha;
+    private readonly string _source;
+
+    public GpuOnlyTests()
+    {
+        var bytes = RandomNumberGenerator.GetBytes(4096);
+        _sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        _source = Path.Combine(_db.Directory, "drop", "clip.mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(_source)!);
+        File.WriteAllBytes(_source, bytes);
+        _db.AddVideo(_sha);
+        _db.Execute("UPDATE File SET Size = $size WHERE Sha256 = $sha", ("$size", bytes.Length), ("$sha", _sha));
+        _settings.Value.Storage.WorkingDirectory = Path.Combine(_db.Directory, "work");
+        _storages = new TestStorages(_db);
+        _storages.AddLocalArchive();
+        _streaming = _storages.AddStreaming();
+        var tasks = new TaskCenter();
+        _service = new TranscodeService(_db.Database, _settings, tasks, new FileRegistry(_db.Database, tasks), _storages.Store)
+        {
+            StorageFactory = _storages.Create,
+            GpuOnly = () => true,
+        };
+        _library = new LibraryStore(_db.Database);
+        _quality = new QualityStore(Path.Combine(_db.Directory, "quality"));
+        _adoptions = new AdoptionService(_db.Database, _service, _library, _storages.Store, new PurgeStore(_db.Database), tasks, _quality,
+            Path.Combine(_db.Directory, "adopted"));
+    }
+
+    public void Dispose() => _db.Dispose();
+
+    private TranscodeStore Store => _service.Store;
+
+    private string Add(bool confirm = true) => _service.AddRecorded(_sha, _source, _settings.Value.FindPreset(null), confirm);
+
+    private static async Task Eventually(Func<bool> condition, string what)
+    {
+        for (var i = 0; i < 400; i++)
+        {
+            if (condition())
+                return;
+            await Task.Delay(25);
+        }
+        Assert.Fail("Timed out waiting for " + what);
+    }
+
+    private string Scalar(string sql)
+    {
+        using var connection = _db.Database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return Convert.ToString(command.ExecuteScalar()) ?? "";
+    }
+
+    /// <summary>A packaged setting of the job, ready to upload.</summary>
+    private AdoptionRecord PutPackage(string jobId)
+    {
+        var dir = Path.Combine(_db.Directory, "adopted", _sha, "id1");
+        var outDir = AdoptPackager.OutDir(dir);
+        Directory.CreateDirectory(Path.Combine(outDir, "video"));
+        File.WriteAllBytes(Path.Combine(outDir, "video", "1080-h265.mp4"), [1, 2, 3, 4]);
+        File.WriteAllText(Path.Combine(outDir, "video", "1080-h265.m3u8"), "#EXTM3U");
+        File.WriteAllText(Path.Combine(outDir, "bitrate.json"), "{}");
+        File.WriteAllText(Path.Combine(dir, AdoptPackager.PackageFile), JsonSerializer.Serialize(new PackageManifest
+        {
+            JobId = jobId, SourceSha256 = _sha, DurationMs = 60000, BitrateKey = "bitrate.json",
+            Video = [new PackageVideo { Id = "1080-h265", Codec = "h265", Key = "video/1080-h265.mp4", PlaylistKey = "video/1080-h265.m3u8", Codecs = "" }],
+        }, ProtocolJson.Options));
+        var key = new QualityKey(_sha, "q", 22, ProbeEncoder.Gpu);
+        var now = DateTimeOffset.UtcNow;
+        var record = new AdoptionRecord(_sha, "id1", jobId, key.Quality, new VideoRung("1080-h265", "h265", 1920, 1080, 22, 0), 6, 22,
+            ProbeEncoder.Gpu, _quality.EncodePathOf(key), dir, AdoptionState.Ready, null, null, now, now);
+        _adoptions.Store.Put(record);
+        return record;
+    }
+
+    [Fact]
+    public async Task A_started_job_is_encoded_with_its_best_quality_and_not_handed_to_workers()
+    {
+        var encodes = new List<PendingEncode>();
+        var gate = new TaskCompletionSource<string?>();
+        _adoptions.Encode = (e, report, _) =>
+        {
+            encodes.Add(e);
+            report(0.25);
+            return gate.Task;
+        };
+        var id = Add(confirm: false);
+        _adoptions.CheckNow();
+        Assert.Empty(encodes);
+
+        Assert.Equal(id, Add(confirm: true));  // 确定 starts the one that is there
+        _adoptions.CheckNow();
+        _adoptions.CheckNow();
+        var encode = Assert.Single(encodes);
+        var plan = PlanCrf.Read(Store.Get(id)!.Plan)!;
+        Assert.Equal((plan.Video[0].Id, plan.Video[0].Crf, _source), (encode.Rung.Id, encode.Key.Crf, encode.Source));
+        var job = Store.Get(id)!;
+        Assert.Equal(JobState.Archiving, job.State);
+        Assert.Equal((StageState.Running, 25.0), (job.Stage(JobStage.Transcode).State, job.Stage(JobStage.Transcode).Progress!.Value));
+        Assert.Equal(StageState.NotStarted, job.Stage(JobStage.Bucket).State);
+        Assert.Null(Store.TryClaim("w"));
+
+        gate.SetResult("GPU 转码失败：x");
+        await Eventually(() => Store.Get(id)!.State == JobState.Failed, "the failure");
+        Assert.Equal((StageState.Failed, "GPU 转码失败：x"), (Store.Get(id)!.Stage(JobStage.Transcode).State, Store.Get(id)!.Error));
+        Assert.DoesNotContain(_storages.Fake.Keys, k => k.StartsWith("source/", StringComparison.Ordinal));
+
+        // A click on the failed stage encodes it again; canceling the job stops that.
+        var stopped = false;
+        _adoptions.Encode = async (_, _, ct) =>
+        {
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            catch (OperationCanceledException) { stopped = true; }
+            return "GPU 转码已取消";
+        };
+        _service.ToggleStage(id, JobStage.Transcode);
+        _adoptions.CheckNow();
+        Assert.Equal(JobState.Archiving, Store.Get(id)!.State);
+        _service.Cancel(id);
+        _adoptions.CheckNow();
+        await Eventually(() => stopped, "the stop");
+        Assert.Equal(JobState.Canceled, Store.Get(id)!.State);
+    }
+
+    [Fact]
+    public async Task The_job_is_completed_once_the_package_is_uploaded()
+    {
+        var done = new List<string>();
+        _service.CompletedLocally += done.Add;
+        _adoptions.Encode = (_, _, _) => throw new InvalidOperationException("nothing to encode");
+        var id = Add();
+        // Uploaded for a worker by an earlier version.
+        await _storages.Fake.PutBytesAsync("source/" + _sha, [1], "", null, CancellationToken.None);
+        Store.SetSourceStorage(id, _streaming.Id);
+        PutPackage(id);
+        _adoptions.CheckNow();
+        await Eventually(() => Store.Get(id)!.State == JobState.Completed, "completion");
+        await Eventually(() => !_storages.Fake.Keys.Any(k => k.StartsWith("source/", StringComparison.Ordinal)), "the source to go");
+        var job = Store.Get(id)!;
+        Assert.Equal((StageState.Done, StageState.Done), (job.Stage(JobStage.Transcode).State, job.Stage(JobStage.Process).State));
+        await Eventually(() => done.Count > 0, "the event");
+        Assert.Equal([_sha], done);
+        Assert.StartsWith("adopt-", Store.CurrentOutput(_sha)!.Value.Id);
+        Assert.Equal([new StreamTag("1080p: H.265", true)], Store.ListStreams()[_sha]);
+        Assert.DoesNotContain(_storages.Fake.Keys, k => k.StartsWith("source/", StringComparison.Ordinal));
+        // The archive does not depend on the job being done.
+        await Eventually(() => Store.Get(id)!.Stage(JobStage.Archive).State == StageState.Done, "the archive");
+    }
+
+    [Fact]
+    public async Task Jobs_started_for_a_worker_change_over()
+    {
+        var id = Add(confirm: false);
+        Store.SetStage(id, new StageRecord(JobStage.Confirm, StageState.Done, 100));
+        Store.SetStage(id, new StageRecord(JobStage.Bucket, StageState.Failed, Error: "x"));
+        Store.MoveTo(id, JobState.Failed, "x");
+        _service.StartPendingWork();
+        Assert.Equal((JobState.Archiving, StageState.NotStarted), (Store.Get(id)!.State, Store.Get(id)!.Stage(JobStage.Bucket).State));
+
+        Store.SetStage(id, new StageRecord(JobStage.Bucket, StageState.Done, 100));
+        Store.MoveTo(id, JobState.Queued);
+        _service.StartPendingWork();
+        Assert.Equal(JobState.Archiving, Store.Get(id)!.State);
+        Assert.Null(Store.TryClaim("w"));
+        await Eventually(() => Store.Get(id)!.Stage(JobStage.Archive).State == StageState.Done, "the archive");
+    }
+
+    [Fact]
+    public async Task Deleting_takes_the_archive_and_the_stream_but_keeps_the_records()
+    {
+        var id = Add();
+        PutPackage(id);
+        _adoptions.CheckNow();
+        await Eventually(() => Store.Get(id) is { State: JobState.Completed } j && j.Stage(JobStage.Archive).State == StageState.Done, "completion");
+        var output = Store.CurrentOutput(_sha)!.Value.Id;
+        Assert.True(Store.SaveVmaf(output, [new OutputVmaf("1080-h265", 80, 95, 99)]));
+        var archive = Assert.Single(Directory.GetFiles(_storages.ArchiveRoot, "*", SearchOption.AllDirectories));
+        Assert.Contains(_storages.Fake.Keys, k => k.StartsWith($"media/{output}/", StringComparison.Ordinal));
+
+        await _adoptions.DeleteFileAsync(_sha);
+        Assert.Empty(Store.List());
+        Assert.Null(Store.CurrentOutput(_sha));
+        Assert.Null(new FileStore(_db.Database).GetArchive(_sha));
+        Assert.Null(_adoptions.Store.Get(_sha));
+        Assert.Null(_library.PrimaryItemOf(_sha));
+        using (var purge = new PurgeService(new PurgeStore(_db.Database), _storages.Store, _storages.Create))
+            await purge.RunOnceAsync(CancellationToken.None);
+        Assert.False(File.Exists(archive));
+        Assert.DoesNotContain(_storages.Fake.Keys, k => k.StartsWith("media/", StringComparison.Ordinal));
+        Assert.True(File.Exists(_source));
+        Assert.Equal("95", Scalar($"SELECT Mean FROM OutputVmaf WHERE OutputId = '{output}'"));
+        Assert.Equal("1", Scalar($"SELECT count(*) FROM MediaInfo WHERE Sha256 = '{_sha}'"));
+
+        // Archived again before an unreachable storage got to the deletion: the new copy is safe.
+        new PurgeStore(_db.Database).Add(_streaming.Id, "archive/a.mkv", false, "deleted", DateTimeOffset.UtcNow);
+        new FileStore(_db.Database).SetArchive(_sha, _streaming.Id, "archive/a.mkv");
+        Assert.Equal("0", Scalar("SELECT count(*) FROM PendingPurge"));
+    }
+
+    [Fact]
+    public void Stream_tags_join_codecs_of_one_quality_made_the_same_way()
+    {
+        Assert.Equal(
+            [new StreamTag("1080p: H.264|H.265", true), new StreamTag("720p: H.265", true), new StreamTag("720p: H.264", false)],
+            StreamTag.Of([("1080-h265", "h265", 800, true), ("720-h264", "h264", 534, false), ("1080-h264", "h264", 800, true), ("720-h265", "h265", 534, true)]));
+        Assert.Empty(StreamTag.Read("no json", true));
+    }
+}

@@ -177,10 +177,10 @@ public sealed class AdoptionStore(ResourceDatabase database)
     /// Records the uploaded package as the file's current output and marks the setting Uploaded, in one transaction.
     /// False (no output written) when the setting was replaced or is no longer Uploading, or when the file already has a
     /// Worker output or the job completed: the interim package is then Superseded. The caller deletes the package and
-    /// releases the held prefix.
+    /// releases the held prefix. <paramref name="replaceWorker"/>: a Worker output is replaced like any other.
     /// </summary>
     public bool CommitUpload(string sha256, string id, string outputId, string jobId, string storageId, string prefix,
-        string manifest, string fileName, TranscodeStore transcode)
+        string manifest, string fileName, TranscodeStore transcode, bool replaceWorker = false)
     {
         bool superseded;
         using (var connection = database.Open())
@@ -200,7 +200,9 @@ public sealed class AdoptionStore(ResourceDatabase database)
             using (var command = Command(connection, "SELECT State FROM TranscodeJob WHERE Id = $job", ("$job", jobId)))
                 jobState = command.ExecuteScalar() as string;
             // A Worker output (whenever it completed) or a completed job beats the interim package.
-            superseded = (current != null && !current.StartsWith("adopt-", StringComparison.Ordinal)) || jobState == "Completed";
+            // Without its job (deleted meanwhile) nobody wants it.
+            superseded = (!replaceWorker && current != null && !current.StartsWith("adopt-", StringComparison.Ordinal))
+                         || jobState is null or "Completed";
             if (superseded)
             {
                 Run(connection,
