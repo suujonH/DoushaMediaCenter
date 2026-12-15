@@ -10,7 +10,7 @@ namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
 /// The transcode list: adds files with a preset (plan inferred from their recorded media info), and drives the
-/// local steps of a job. Until 确认编码 everything stays on this computer; confirming archives and uploads it. Workers take it from there through the dispatch server.
+/// local steps of a job. Until 开始 everything stays on this computer; confirming archives and uploads it. Workers take it from there through the dispatch server.
 /// </summary>
 public sealed partial class TranscodeService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, TaskCenter tasks, FileRegistry files,
     StorageStore storages)
@@ -46,6 +46,9 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
 
     /// <summary>Raised with the file's hash when a job's Archive stage has finished (the archive layout may need tidying).</summary>
     public event Action<string>? ArchiveCompleted;
+
+    /// <summary>Raised when the user started (confirmed) a job.</summary>
+    public event Action? Confirmed;
 
     // Hashes being replaced right now (SaveMetadataAsync / ReplaceWithFileAsync).
     private readonly Lock _replacingGate = new();
@@ -644,7 +647,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             Store.Add(id, sha256, name, path, preset.Name, plan, JobState.Pending);
         }
         Log.Info("Transcode", $"Added {name} with preset {preset.Name}");
-        // Nothing is archived or uploaded until 确认编码: edits (repair, cut, settings, covers) stay on this computer.
+        // Nothing is archived or uploaded until 开始: edits (repair, cut, settings, covers) stay on this computer.
         if (confirm)
             Confirm(id);
         return id;
@@ -683,7 +686,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         new[] { job.SourcePath, Library.LocalPaths.Find(job.Sha256) }
             .FirstOrDefault(path => path != null && File.Exists(path) && new FileInfo(path).Length == job.SourceSize);
 
-    /// <summary>Confirmed (确认编码): only then may the file leave this computer (archive, bucket).</summary>
+    /// <summary>Confirmed (开始): only then may the file leave this computer (archive, bucket).</summary>
     private bool IsConfirmed(string id) => Store.Get(id)?.Stage(JobStage.Confirm).State == StageState.Done;
 
     /// <summary>Starts the archive copy if the job is confirmed, an archive storage is set and the stage is not already running or done.</summary>
@@ -980,7 +983,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     }
 
     /// <summary>
-    /// 确认编码: the settings and edits are final. Instant: Confirm is Done and the job is queued for workers as soon as the
+    /// 开始: the settings and edits are final. Instant: Confirm is Done and the job is queued for workers as soon as the
     /// source is in the bucket. Archiving and the upload start now (never before); archiving is not waited for. On a paused job (Transcode /
     /// Process paused) it resumes; on a failed or canceled one it starts over.
     /// </summary>
@@ -1003,6 +1006,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         if (job.Stage(JobStage.Bucket).State is StageState.NotStarted or StageState.Paused or StageState.Failed)
             StartBucket(id, report: true);
         Advance(id);
+        Confirmed?.Invoke();
     }
 
     /// <summary>Retries a failed or canceled job (the stage that failed), or confirms a pending one.</summary>

@@ -89,11 +89,11 @@ public sealed class AdoptTests : IDisposable
             return id;
         }
 
-        public AdoptionRecord Put(string? jobId, AdoptionState state = AdoptionState.Ready, bool auto = true, string id = "id1",
+        public AdoptionRecord Put(string? jobId, AdoptionState state = AdoptionState.Ready, string id = "id1",
             DateTimeOffset? created = null)
         {
             var at = created ?? DateTimeOffset.UtcNow.AddMinutes(-1);
-            var record = new AdoptionRecord(Sha, id, jobId, auto, Key.Quality, Rung, 4, Key.Crf, Key.Encoder, Quality.EncodePathOf(Key),
+            var record = new AdoptionRecord(Sha, id, jobId, Key.Quality, Rung, 4, Key.Crf, Key.Encoder, Quality.EncodePathOf(Key),
                 PackageDir, state, null, null, at, at);
             Service.Store.Put(record);
             return record;
@@ -206,11 +206,9 @@ public sealed class AdoptTests : IDisposable
         var job = f.Transcode.Store.Get(record.JobId!)!;
         Assert.Equal(JobState.Pending, job.State);
         Assert.Equal(initial, PlanCrf.Read(job.Plan)!.Video[0].Crf);
-        Assert.True(record.AutoConfirm);
         // The setting keeps the CRF and encoder of the whole-file run, not the job's plan.
         Assert.Equal((17.5, ProbeEncoder.Gpu, f.Key.Quality, 4), (record.Crf, record.Encoder, record.Quality, record.SegmentSeconds));
         Assert.Equal(f.Quality.EncodePathOf(f.Key), record.EncodePath);
-        Assert.Contains(record.JobId!, f.Service.Store.WaitingJobIds());
         Assert.Equal(LibraryStore.UnsortedId, f.Library.PrimaryItemOf(f.Sha)!.LibraryId);
     }
 
@@ -227,21 +225,7 @@ public sealed class AdoptTests : IDisposable
 
         Assert.Equal(jobId, f.Record.JobId);
         Assert.Equal(edited, f.Transcode.Store.Get(jobId)!.Plan);
-        Assert.True(f.Record.AutoConfirm);
         Assert.Equal("1", f.Text($"SELECT count(*) FROM TranscodeJob WHERE Sha256 = '{f.Sha}'"));
-    }
-
-    [Fact]
-    public async Task AdoptAsync_on_an_already_confirmed_job_does_not_wait_for_confirmation()
-    {
-        var f = Fixture();
-        f.WriteEncode();
-        var jobId = f.Transcode.AddRecorded(f.Sha, f.Source, f.Settings.Value.FindPreset(null), confirm: true);
-
-        await f.Service.AdoptAsync(Request(f));
-
-        Assert.Equal(jobId, f.Record.JobId);
-        Assert.False(f.Record.AutoConfirm);
     }
 
     // ---- DropOtherEncodes ----
@@ -283,14 +267,12 @@ public sealed class AdoptTests : IDisposable
         f.Service.CheckNow();
 
         Assert.Equal(StageState.NotStarted, f.Transcode.Store.Get(jobId)!.Stage(JobStage.Confirm).State);
-        Assert.True(f.Record.AutoConfirm);
         Assert.Equal(AdoptionState.Ready, f.Record.State);
-        Assert.Contains(jobId, f.Service.Store.WaitingJobIds());
         Assert.Empty(f.Storages.Fake.Keys);
     }
 
     [Fact]
-    public async Task CheckNow_confirms_and_uploads_once_the_file_is_placed()
+    public async Task Placing_the_file_sends_nothing_until_the_job_is_started()
     {
         var f = Fixture();
         var jobId = f.AddJob();
@@ -300,29 +282,25 @@ public sealed class AdoptTests : IDisposable
 
         f.Service.CheckNow();
 
+        var waiting = f.Transcode.Store.Get(jobId)!;
+        Assert.Equal((StageState.NotStarted, StageState.NotStarted, StageState.NotStarted),
+            (waiting.Stage(JobStage.Confirm).State, waiting.Stage(JobStage.Archive).State, waiting.Stage(JobStage.Bucket).State));
+        Assert.Equal(AdoptionState.Ready, f.Record.State);
+        Assert.Empty(f.Storages.Fake.Keys);
+
+        var confirmed = 0;
+        f.Transcode.Confirmed += () => confirmed++;
+        f.Transcode.Confirm(jobId);
+        Assert.Equal(1, confirmed);
+        Assert.NotEqual(StageState.NotStarted, f.Transcode.Store.Get(jobId)!.Stage(JobStage.Archive).State);
+        f.Service.CheckNow();
+
         Assert.Equal(StageState.Done, f.Transcode.Store.Get(jobId)!.Stage(JobStage.Confirm).State);
-        Assert.False(f.Record.AutoConfirm);
-        Assert.Empty(f.Service.Store.WaitingJobIds());
         Assert.Contains(f.Record.State, new[] { AdoptionState.Ready, AdoptionState.Uploading, AdoptionState.Uploaded });
 
         await Eventually(() => f.Record.State == AdoptionState.Uploaded && !Directory.Exists(f.PackageDir), "the upload");
         Assert.StartsWith("adopt-", f.Text($"SELECT OutputId FROM File WHERE Sha256 = '{f.Sha}'"));
         Assert.Equal(f.Streaming!.Id, f.Text("SELECT StorageId FROM TranscodeOutput"));
-    }
-
-    [Fact]
-    public void CheckNow_without_an_archive_storage_does_not_confirm()
-    {
-        var f = Fixture(archive: false, streaming: false);
-        var jobId = f.AddJob();
-        f.Place();
-        f.Put(jobId);
-
-        f.Service.CheckNow();
-
-        Assert.Equal(JobState.Pending, f.Transcode.Store.Get(jobId)!.State);
-        Assert.Equal(StageState.NotStarted, f.Transcode.Store.Get(jobId)!.Stage(JobStage.Confirm).State);
-        Assert.True(f.Record.AutoConfirm);
     }
 
     [Fact]
@@ -334,6 +312,7 @@ public sealed class AdoptTests : IDisposable
         f.WritePackage(jobId);
         f.Put(jobId);
 
+        f.Transcode.Confirm(jobId);
         f.Service.CheckNow();
 
         Assert.Equal(StageState.Done, f.Transcode.Store.Get(jobId)!.Stage(JobStage.Confirm).State);
@@ -375,28 +354,6 @@ public sealed class AdoptTests : IDisposable
 
         Assert.Equal(done + "-1", f.Transcode.Store.CurrentOutput(f.Sha)!.Value.Id);
         Assert.Equal(AdoptionState.Superseded, f.Record.State);
-    }
-
-    [Fact]
-    public void CheckNow_stops_waiting_for_a_job_the_user_confirmed_or_canceled()
-    {
-        var f = Fixture();
-        var confirmed = f.AddJob();
-        f.Transcode.Store.SetStage(confirmed, new StageRecord(JobStage.Confirm, StageState.Done, 100));
-        f.Place();
-        f.Put(confirmed, AdoptionState.Packaging);
-
-        f.Service.CheckNow();
-
-        Assert.False(f.Record.AutoConfirm);
-        Assert.Equal(StageState.Done, f.Transcode.Store.Get(confirmed)!.Stage(JobStage.Confirm).State);
-
-        var canceled = f.AddJob(JobState.Canceled);
-        f.Put(canceled, AdoptionState.Packaging);
-        f.Service.CheckNow();
-
-        Assert.False(f.Record.AutoConfirm);
-        Assert.Equal(JobState.Canceled, f.Transcode.Store.Get(canceled)!.State);
     }
 
     // ---- AdoptUploadTask ----
@@ -508,9 +465,10 @@ public sealed class AdoptTests : IDisposable
     {
         var f = Fixture();
         var jobId = f.AddJob();
+        f.Transcode.Store.SetStage(jobId, new StageRecord(JobStage.Confirm, StageState.Done, 100));
         f.Place();
         f.WritePackage(jobId);
-        f.Put(jobId, AdoptionState.Ready, auto: false);
+        f.Put(jobId, AdoptionState.Ready);
         // Occupy the transfer pool so the upload stays queued.
         var capacity = f.Tasks.Scheduler.GetCapacity(ResourcePools.Transfer);
         var gate = new TaskCompletionSource();
@@ -590,14 +548,14 @@ public sealed class AdoptTests : IDisposable
         var jobId = f.AddJob();
         f.Place();
         f.WritePackage(jobId);
-        f.Put(jobId, AdoptionState.Ready, auto: true);
+        f.Put(jobId, AdoptionState.Ready);
         var newSha = new string('b', 64);
         FileRekey.Run(f.Db.Database, f.Sha, new FileRecord(newSha, 2000, DateTimeOffset.UnixEpoch, "video/x-matroska"), null, "a.mkv", []);
 
         f.Service.OnFileReplaced(f.Sha, newSha);
 
         var record = f.Service.Store.Get(newSha)!;
-        Assert.Equal((AdoptionState.Failed, "文件已替换，请重新设置", false), (record.State, record.Error, record.AutoConfirm));
+        Assert.Equal((AdoptionState.Failed, "文件已替换，请重新设置"), (record.State, record.Error));
         Assert.False(Directory.Exists(f.PackageDir));
     }
 

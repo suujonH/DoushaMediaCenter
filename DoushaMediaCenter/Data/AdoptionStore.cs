@@ -16,7 +16,7 @@ public enum AdoptionState
 }
 
 /// <summary>A whole-file local encode a user set as the output of a file (CRF and encoder are kept with it).</summary>
-public sealed record AdoptionRecord(string Sha256, string Id, string? JobId, bool AutoConfirm, string Quality, VideoRung Rung,
+public sealed record AdoptionRecord(string Sha256, string Id, string? JobId, string Quality, VideoRung Rung,
     int SegmentSeconds, double Crf, ProbeEncoder Encoder, string EncodePath, string PackagePath, AdoptionState State,
     string? Error, string? OutputId, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 
@@ -24,7 +24,7 @@ public sealed record AdoptionRecord(string Sha256, string Id, string? JobId, boo
 public sealed class AdoptionStore(ResourceDatabase database)
 {
     private const string Columns =
-        "Sha256, Id, JobId, AutoConfirm, Quality, Rung, SegmentSeconds, Crf, Encoder, EncodePath, PackagePath, State, Error, " +
+        "Sha256, Id, JobId, Quality, Rung, SegmentSeconds, Crf, Encoder, EncodePath, PackagePath, State, Error, " +
         "OutputId, CreatedAt, UpdatedAt";
 
     public event Action? Changed;
@@ -62,14 +62,14 @@ public sealed class AdoptionStore(ResourceDatabase database)
         using (var connection = database.Open())
         {
             Run(connection,
-                $"INSERT INTO AdoptedEncode ({Columns}) VALUES ($sha, $id, $job, $auto, $quality, $rung, $seg, $crf, $encoder, " +
+                $"INSERT INTO AdoptedEncode ({Columns}) VALUES ($sha, $id, $job, $quality, $rung, $seg, $crf, $encoder, " +
                 "$encode, $package, $state, $error, $output, $created, $updated) " +
-                "ON CONFLICT (Sha256) DO UPDATE SET Id = excluded.Id, JobId = excluded.JobId, AutoConfirm = excluded.AutoConfirm, " +
+                "ON CONFLICT (Sha256) DO UPDATE SET Id = excluded.Id, JobId = excluded.JobId, " +
                 "Quality = excluded.Quality, Rung = excluded.Rung, SegmentSeconds = excluded.SegmentSeconds, Crf = excluded.Crf, " +
                 "Encoder = excluded.Encoder, EncodePath = excluded.EncodePath, PackagePath = excluded.PackagePath, " +
                 "State = excluded.State, Error = excluded.Error, OutputId = excluded.OutputId, CreatedAt = excluded.CreatedAt, " +
                 "UpdatedAt = excluded.UpdatedAt",
-                ("$sha", record.Sha256), ("$id", record.Id), ("$job", record.JobId), ("$auto", record.AutoConfirm ? 1 : 0),
+                ("$sha", record.Sha256), ("$id", record.Id), ("$job", record.JobId),
                 ("$quality", record.Quality), ("$rung", JsonSerializer.Serialize(record.Rung, ProtocolJson.Options)),
                 ("$seg", record.SegmentSeconds), ("$crf", record.Crf), ("$encoder", record.Encoder.ToString()),
                 ("$encode", record.EncodePath), ("$package", record.PackagePath), ("$state", record.State.ToString()),
@@ -100,30 +100,6 @@ public sealed class AdoptionStore(ResourceDatabase database)
         if (updated > 0)
             Changed?.Invoke();
         return updated > 0;
-    }
-
-    public bool ClearAutoConfirm(string sha256, string id)
-    {
-        int updated;
-        using (var connection = database.Open())
-            updated = Run(connection,
-                "UPDATE AdoptedEncode SET AutoConfirm = 0, UpdatedAt = $now WHERE Sha256 = $sha AND Id = $id AND AutoConfirm = 1",
-                ("$now", Now()), ("$sha", sha256), ("$id", id));
-        if (updated > 0)
-            Changed?.Invoke();
-        return updated > 0;
-    }
-
-    /// <summary>Jobs that wait for their file to be placed in a library (shown as 入库后开始).</summary>
-    public IReadOnlySet<string> WaitingJobIds()
-    {
-        using var connection = database.Open();
-        using var command = Command(connection, "SELECT JobId FROM AdoptedEncode WHERE AutoConfirm = 1 AND JobId IS NOT NULL");
-        using var reader = command.ExecuteReader();
-        var set = new HashSet<string>();
-        while (reader.Read())
-            set.Add(reader.GetString(0));
-        return set;
     }
 
     /// <summary>After a restart: uploads go back to Ready; the interrupted packagings are returned to be redone.</summary>
@@ -249,11 +225,11 @@ public sealed class AdoptionStore(ResourceDatabase database)
     }
 
     private static AdoptionRecord Read(SqliteDataReader r) => new(
-        r.GetString(0), r.GetString(1), Text(r, 2), r.GetInt32(3) != 0, r.GetString(4),
-        JsonSerializer.Deserialize<VideoRung>(r.GetString(5), ProtocolJson.Options) ?? throw new JsonException("empty rung"),
-        r.GetInt32(6), r.GetDouble(7), Enum.Parse<ProbeEncoder>(r.GetString(8)), r.GetString(9), r.GetString(10),
-        Enum.Parse<AdoptionState>(r.GetString(11)), Text(r, 12), Text(r, 13),
-        DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(14)), DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(15)));
+        r.GetString(0), r.GetString(1), Text(r, 2), r.GetString(3),
+        JsonSerializer.Deserialize<VideoRung>(r.GetString(4), ProtocolJson.Options) ?? throw new JsonException("empty rung"),
+        r.GetInt32(5), r.GetDouble(6), Enum.Parse<ProbeEncoder>(r.GetString(7)), r.GetString(8), r.GetString(9),
+        Enum.Parse<AdoptionState>(r.GetString(10)), Text(r, 11), Text(r, 12),
+        DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(13)), DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(14)));
 
     private static string? Text(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
 

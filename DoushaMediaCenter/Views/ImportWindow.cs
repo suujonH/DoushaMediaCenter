@@ -907,7 +907,7 @@ public sealed class ImportWindow : ChromeWindow
         ToolTip.SetTip(button, adopted ? AdoptionText(adoption!.State)
             : !hasEncode ? "没有保留整片编码结果"
             : same ? adoption!.Error
-            : "设为这个文件的转码结果：入库后上传，并按初始 CRF 排入 CPU 转码");
+            : "设为这个文件的转码结果：开始并入库后上传，同时按初始 CRF 排入 CPU 转码");
         if (row.Sha256 is { } rowSha && _adoptingShas.Contains(rowSha))
             button.IsEnabled = false;
         button.Click += (_, _) =>
@@ -933,7 +933,7 @@ public sealed class ImportWindow : ChromeWindow
         {
             await task;
             if (!_closed)
-                _probeStatus.Text = "已设置，入库后上传";
+                _probeStatus.Text = "已设置";
         }
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         {
@@ -952,7 +952,7 @@ public sealed class ImportWindow : ChromeWindow
     private static string AdoptionText(AdoptionState state) => state switch
     {
         AdoptionState.Packaging => "正在打包",
-        AdoptionState.Ready => "入库后上传",
+        AdoptionState.Ready => "开始并入库后上传",
         AdoptionState.Uploading => "正在上传",
         AdoptionState.Uploaded => "已上传",
         AdoptionState.Superseded => "已由转码节点的结果替换",

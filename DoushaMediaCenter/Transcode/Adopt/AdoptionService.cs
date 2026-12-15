@@ -97,13 +97,12 @@ public sealed class AdoptionService
         // An unfinished job is reused with its plan as it is (a CRF the user chose there wins); a new one gets the preset's initial CRF.
         var jobId = Transcode.AddRecorded(sha, request.SourcePath, Transcode.Settings.Value.FindPreset(null), confirm: false);
         var job = Transcode.Store.Get(jobId)!;
-        var autoConfirm = job.State == JobState.Pending && job.Stage(JobStage.Confirm).State != StageState.Done;
 
         if (existing != null)
             DeleteDirectory(existing.PackagePath);
         var id = Guid.NewGuid().ToString("N");
         var now = DateTimeOffset.UtcNow;
-        var record = new AdoptionRecord(sha, id, jobId, autoConfirm, request.Key.Quality, request.Rung,
+        var record = new AdoptionRecord(sha, id, jobId, request.Key.Quality, request.Rung,
             request.ProbePlan.SegmentSeconds, request.Key.Crf, request.Key.Encoder, _quality.EncodePathOf(request.Key),
             Path.Combine(_root, sha, id), AdoptionState.Packaging, null, null, now, now);
         Store.Put(record);
@@ -198,7 +197,7 @@ public sealed class AdoptionService
             RequestCheck();
     }
 
-    /// <summary>One pass: confirm jobs whose file reached a library, upload ready packages, tidy finished ones.</summary>
+    /// <summary>One pass: upload the ready packages of started jobs whose file is in a library, tidy finished ones.</summary>
     internal void CheckNow()
     {
         foreach (var r in Store.List())
@@ -219,19 +218,6 @@ public sealed class AdoptionService
         var sha = r.Sha256;
         var placed = _library.PrimaryItemOf(sha) is { } item && item.LibraryId != LibraryStore.UnsortedId;
 
-        if (r.AutoConfirm && r.JobId != null)
-        {
-            var job = Transcode.Store.Get(r.JobId);
-            if (job == null || job.State != JobState.Pending || job.Stage(JobStage.Confirm).State == StageState.Done)
-                Store.ClearAutoConfirm(sha, r.Id);
-            else if (placed && Transcode.AddBlockedReason == null)
-            {
-                Transcode.Confirm(job.Id);
-                Store.ClearAutoConfirm(sha, r.Id);
-                Log.Info("Adopt", $"已入库，确认编码 {job.FileName}");
-            }
-        }
-
         if (r.State == AdoptionState.Ready && placed)
         {
             var superseded = (r.JobId != null && Transcode.Store.Get(r.JobId) is { State: JobState.Completed })
@@ -243,6 +229,9 @@ public sealed class AdoptionService
                     DeleteDirectory(r.PackagePath);
                 return;
             }
+            // Adding or placing a file sends nothing: the upload waits for the user's 开始, like the archive.
+            if (r.JobId != null && Transcode.Store.Get(r.JobId) is { } job && job.Stage(JobStage.Confirm).State != StageState.Done)
+                return;
             if (TargetOf(sha) is not { } storage)
                 return;
             // The task moves Ready -> Uploading itself when it starts, so a canceled queued task leaves nothing to revert.
@@ -337,7 +326,6 @@ public sealed class AdoptionService
             if (Store.Get(newSha) is { State: not (AdoptionState.Uploaded or AdoptionState.Superseded) } record)
             {
                 Store.SetState(newSha, record.Id, null, AdoptionState.Failed, "文件已替换，请重新设置");
-                Store.ClearAutoConfirm(newSha, record.Id);
                 DeleteDirectory(record.PackagePath);
             }
         }

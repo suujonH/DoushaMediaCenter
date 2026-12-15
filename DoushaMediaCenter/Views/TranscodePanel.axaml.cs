@@ -111,7 +111,7 @@ public partial class TranscodePanel : UserControl
             if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
                 new TranscodeSettingsWindow(row.Record).Show(owner);
         };
-        // Test encodes and the CRF of each rung (written to the plan until 确认编码).
+        // Test encodes and the CRF of each rung (written to the plan until 开始).
         CrfItem.Click += (_, _) =>
         {
             if (SelectedRows().LastOrDefault() is { } row && TopLevel.GetTopLevel(this) is Window owner)
@@ -138,7 +138,7 @@ public partial class TranscodePanel : UserControl
 
     /// <summary>
     /// Dropped files or folders open the import window; its 确定 adds them with the default preset and selects the
-    /// first one. Nothing is archived or uploaded until the user's 确认编码.
+    /// first one. Nothing is archived or uploaded until the user's 开始.
     /// </summary>
     public async Task AddDroppedAsync(IReadOnlyList<string> paths)
     {
@@ -255,12 +255,10 @@ public partial class TranscodePanel : UserControl
     {
         IReadOnlyList<TranscodeJobRecord> jobs;
         Dictionary<string, string> workers;
-        IReadOnlySet<string> waiting;
         try
         {
             jobs = _service.Store.List();
             workers = App.Current.Workers.ListWorkers().ToDictionary(w => w.Id, w => w.Name);
-            waiting = App.Current.Adoptions.Store.WaitingJobIds();
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {
@@ -275,7 +273,6 @@ public partial class TranscodePanel : UserControl
             var job = jobs[i];
             if (byId.Remove(job.Id, out var row))
             {
-                row.AwaitingLibrary = waiting.Contains(job.Id);
                 row.Update(job, workers);
                 var index = _rows.IndexOf(row);
                 if (index != i)
@@ -283,7 +280,7 @@ public partial class TranscodePanel : UserControl
             }
             else
             {
-                _rows.Insert(i, new JobRow(job, workers) { AwaitingLibrary = waiting.Contains(job.Id) });
+                _rows.Insert(i, new JobRow(job, workers));
             }
         }
         foreach (var gone in byId.Values)
@@ -324,9 +321,7 @@ public sealed class JobRow : INotifyPropertyChanged
     public JobState State => _record.State;
     public string FileName => _record.FileName;
     public string Preset => _record.Preset;
-    /// <summary>A local encode waits for the file to leave Unsorted; the job starts once it is placed.</summary>
-    public bool AwaitingLibrary { get; set; }
-    public string StateText => AwaitingLibrary && _record.State == JobState.Pending ? "入库后开始" : StateName(_record.State);
+    public string StateText => StateName(_record.State);
     public string? Error => _record.Error;
     public bool IsBusy => _record.State is JobState.Archiving or JobState.Running;
     public bool IsIndeterminate => IsBusy && _record.Progress == null;
@@ -426,7 +421,7 @@ public sealed class JobRow : INotifyPropertyChanged
 
     public static string StateName(JobState state) => state switch
     {
-        JobState.Pending => "待确认",
+        JobState.Pending => "待开始",
         JobState.Archiving => "归档上传中",
         JobState.Queued => "等待转码节点",
         JobState.Running => "转码中",
@@ -468,7 +463,7 @@ public sealed class StageVm : INotifyPropertyChanged
     public static string StageName(JobStage stage) => stage switch
     {
         JobStage.Archive => "归档",
-        JobStage.Confirm => "已确认",
+        JobStage.Confirm => "开始",
         JobStage.Bucket => "分发桶",
         JobStage.Transcode => "转码",
         _ => "资源处理",

@@ -8,9 +8,9 @@ public sealed class AdoptionStoreTests
 {
     private static readonly VideoRung Rung = new("720p", "h264", 1280, 720, 22, 4000);
 
-    private static AdoptionRecord Record(string sha, string id = "id1", string? job = "job1", bool auto = true,
+    private static AdoptionRecord Record(string sha, string id = "id1", string? job = "job1",
         AdoptionState state = AdoptionState.Packaging) =>
-        new(sha, id, job, auto, "q1", Rung, 4, 22.5, ProbeEncoder.Gpu, "enc.mp4", "pkg", state, null, null,
+        new(sha, id, job, "q1", Rung, 4, 22.5, ProbeEncoder.Gpu, "enc.mp4", "pkg", state, null, null,
             DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000), DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_500));
 
     private static string Text(TestDatabase db, string sql)
@@ -43,10 +43,10 @@ public sealed class AdoptionStoreTests
         var changed = 0;
         store.Changed += () => changed++;
         store.Put(Record(sha));
-        store.Put(Record(sha, id: "id2", job: null, auto: false) with { Crf = 30, Encoder = ProbeEncoder.Cpu });
+        store.Put(Record(sha, id: "id2", job: null) with { Crf = 30, Encoder = ProbeEncoder.Cpu });
 
         var got = Assert.Single(store.List());
-        Assert.Equal(("id2", null, false, 30.0, ProbeEncoder.Cpu), (got.Id, got.JobId, got.AutoConfirm, got.Crf, got.Encoder));
+        Assert.Equal(("id2", null, 30.0, ProbeEncoder.Cpu), (got.Id, got.JobId, got.Crf, got.Encoder));
         Assert.Equal(2, changed);
     }
 
@@ -72,31 +72,6 @@ public sealed class AdoptionStoreTests
 
         Assert.True(store.SetState(sha, "id1", null, AdoptionState.Ready));
         Assert.Null(store.Get(sha)!.Error);
-    }
-
-    [Fact]
-    public void ClearAutoConfirm_and_WaitingJobIds()
-    {
-        using var db = new TestDatabase();
-        var a = db.AddVideo();
-        var b = db.AddVideo();
-        var c = db.AddVideo();
-        var store = new AdoptionStore(db.Database);
-        store.Put(Record(a, "ia", "ja", auto: true));
-        store.Put(Record(b, "ib", "jb", auto: false));
-        store.Put(Record(c, "ic", null, auto: true));
-
-        Assert.Equal(["ja"], store.WaitingJobIds());
-
-        var changed = 0;
-        store.Changed += () => changed++;
-        Assert.False(store.ClearAutoConfirm(a, "wrong"));
-        Assert.False(store.ClearAutoConfirm(b, "ib"));
-        Assert.Equal(0, changed);
-        Assert.True(store.ClearAutoConfirm(a, "ia"));
-        Assert.False(store.ClearAutoConfirm(a, "ia"));
-        Assert.Equal(1, changed);
-        Assert.Empty(store.WaitingJobIds());
     }
 
     [Fact]

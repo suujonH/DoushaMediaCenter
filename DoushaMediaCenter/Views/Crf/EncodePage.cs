@@ -40,7 +40,7 @@ public sealed class EncodePage : UserControl
     private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 1, Height = 4, IsVisible = false };
     private readonly StackPanel _results = new() { Spacing = 4, Margin = new Thickness(0, 0, 0, 8) };
 
-    private const string LockedText = "已确认编码，CRF 不能再修改";
+    private const string LockedText = "已开始，CRF 不能再修改";
 
     private readonly List<(VideoRung Rung, RadioButton Pick, NumericUpDown Crf)> _rungRows = [];
     private List<(double Start, double End)> _spans = [];
@@ -289,7 +289,7 @@ public sealed class EncodePage : UserControl
     private void Write(Dictionary<string, double> crfs)
     {
         var ok = App.Current.Transcode.SetVideoCrfs(_job.Id, crfs);
-        _status.Text = ok ? "已写入任务" : "已确认编码，未修改";
+        _status.Text = ok ? "已写入任务" : "已开始，未修改";
         // Read back so the boxes show what the database holds.
         LoadJob(initial: false);
     }

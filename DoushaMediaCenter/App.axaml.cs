@@ -210,6 +210,7 @@ public partial class App : Application
         _ = Task.Run(Transcode.StartPendingWork);
         // Only the GUI process confirms and uploads adopted encodes (a stdio MCP process would race it).
         Libraries.Store.Changed += Adoptions.RequestCheck;
+        Transcode.Confirmed += Adoptions.RequestCheck;
         Storages.Changed += Adoptions.RequestCheck;
         PipelineSettingsChanged += Adoptions.RequestCheck;
         Adoptions.Start();
