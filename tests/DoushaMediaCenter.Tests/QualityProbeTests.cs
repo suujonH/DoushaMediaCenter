@@ -90,10 +90,12 @@ public sealed class QualityProbeTests : IDisposable
     {
         var hevc = QualityProbe.GpuArgs(Plan(), Rung("h265", maxKbps: 6000), 24);
         Assert.Equal(["-force_key_frames", "expr:gte(t,n_forced*6)", "-g", "99999", "-forced-idr", "1",
-            "-c:v", "hevc_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "24", "-b:v", "0", "-profile:v", "main10",
+            "-c:v", "hevc_nvenc", "-preset", "p7", "-tune", "uhq", "-multipass", "fullres", "-rc-lookahead", "32",
+            "-spatial_aq", "1", "-temporal_aq", "1", "-rc", "vbr", "-cq", "24", "-b:v", "0", "-profile:v", "main10",
             "-maxrate", "6000k", "-bufsize", "12000k"], hevc);
         var avc = QualityProbe.GpuArgs(Plan(), Rung("h264", maxKbps: 0), 24.5);
         Assert.Contains("h264_nvenc", avc);
+        Assert.DoesNotContain("uhq", avc);  // ffmpeg has it for HEVC only
         Assert.Contains("high", avc);
         Assert.DoesNotContain("-maxrate", avc);
     }
@@ -533,6 +535,7 @@ public sealed class QualityProbeTests : IDisposable
     [InlineData("h265", 0, ProbeEncoder.Cpu)]
     [InlineData("h265", 0.5, ProbeEncoder.Cpu)]
     [InlineData("h265", 0, ProbeEncoder.Gpu)]
+    [InlineData("h264", 0, ProbeEncoder.Gpu)]
     public async Task Full_is_measured_while_it_is_encoded(string codec, double videoStart, ProbeEncoder encoder)
     {
         // 23.976 fps: segments differ in length. A sound track from 0 and video from later shifts the clock.

@@ -574,12 +574,16 @@ public static class QualityProbe
         return args;
     }
 
-    /// <summary>NVENC: the CRF number is used as -cq.</summary>
+    /// <summary>
+    /// NVENC at its best quality; the CRF number is used as -cq. uhq (HEVC only) brings its own B-frames, references and
+    /// temporal filter, so those are not set.
+    /// </summary>
     internal static List<string> GpuArgs(TranscodePlan plan, VideoRung rung, double crf)
     {
         var hevc = rung.Codec != "h264";
         var args = KeyframeArgs(plan);
-        args.AddRange(["-c:v", hevc ? "hevc_nvenc" : "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr",
+        args.AddRange(["-c:v", hevc ? "hevc_nvenc" : "h264_nvenc", "-preset", "p7", "-tune", hevc ? "uhq" : "hq",
+            "-multipass", "fullres", "-rc-lookahead", "32", "-spatial_aq", "1", "-temporal_aq", "1", "-rc", "vbr",
             "-cq", CrfText(crf), "-b:v", "0", "-profile:v", hevc ? "main10" : "high"]);
         if (rung.MaxKbps > 0)
             args.AddRange(["-maxrate", $"{rung.MaxKbps.ToString(Inv)}k", "-bufsize", $"{(rung.MaxKbps * 2).ToString(Inv)}k"]);
@@ -710,6 +714,9 @@ public static class QualityProbe
             RedirectStandardInput = feeder != null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            // The tools write UTF-8; read as the system's code page, a Chinese title can swallow the quote after it.
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8,
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = workDir ?? "",

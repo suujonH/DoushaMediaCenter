@@ -148,6 +148,19 @@ public sealed class AdoptPackagerTests : IDisposable
     }
 
     [Fact]
+    public async Task Probe_reads_titles_of_any_language()
+    {
+        var clip = Path.Combine(_dir, "title.mka");
+        string[] titles = ["简体中文字", "中文（简体）", "日本語", "Français"];
+        var args = new List<string> { "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1" };
+        for (var i = 0; i < titles.Length; i++)
+            args.AddRange(["-map", "0:a", $"-metadata:s:a:{i}", "title=" + titles[i]]);
+        if (!await TryRunFfmpeg([.. args, "-c:a", "flac", clip]))
+            return;
+        Assert.Equal(titles, (await PackageProbe.RunAsync(clip, CancellationToken.None)).Audio.Select(a => a.Title));
+    }
+
+    [Fact]
     public void Probe_parse_matches_the_worker()
     {
         var json = """
