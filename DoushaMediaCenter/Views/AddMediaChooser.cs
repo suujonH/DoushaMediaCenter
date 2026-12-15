@@ -47,6 +47,8 @@ public sealed class AddMediaChooser : ChromeWindow
         };
         _scrape.IsCheckedChanged += (_, _) => UpdateMode();
         _server.Text = _service.Settings.MetaTubeUrl;
+        if (App.Current.MetaTube.IsAvailable)
+            _server.PlaceholderText = "本机（自动启动）";
         _server.LostFocus += async (_, _) => await ApplyServerAsync();
         _server.KeyDown += async (_, e) =>
         {
@@ -74,10 +76,12 @@ public sealed class AddMediaChooser : ChromeWindow
         UpdateMode();
         Opened += async (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(_server.Text) && _site.ItemCount == 0)
+            if (string.IsNullOrWhiteSpace(_server.Text) && _site.ItemCount == 0 && !_service.UsesLocalMetaTube)
                 _server.Focus();
             else
                 _id.Focus();
+            if (_service.NeedsMetaTubeProviders)
+                _status.Text = "正在读取 MetaTube 提供者…";
             await _service.LoadProvidersAsync();
             LoadSites();
         };
@@ -123,7 +127,7 @@ public sealed class AddMediaChooser : ChromeWindow
         _service.Settings.MetaTubeUrl = url;
         App.Current.Pipeline.Save();
         _service.ResetProviders();
-        _status.Text = url == null ? "" : "正在读取 MetaTube 提供者…";
+        _status.Text = !_service.NeedsMetaTubeProviders ? "" : "正在读取 MetaTube 提供者…";
         await _service.LoadProvidersAsync();
         LoadSites();
         if (url != null && !_service.Providers.Any(p => p.Key.StartsWith("MetaTube:", StringComparison.Ordinal)))

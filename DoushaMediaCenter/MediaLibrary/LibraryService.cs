@@ -46,7 +46,8 @@ public sealed class LibraryService
     private readonly IReadOnlyList<IMetadataProvider> _builtIn;
     private IReadOnlyList<IMetadataProvider>? _metaTubeProviders;
 
-    public LibraryService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, HttpClient? http = null)
+    public LibraryService(ResourceDatabase database, JsonSettings<PipelineSettings> settings, HttpClient? http = null,
+        MetaTubeServer? metaTube = null)
     {
         _database = database;
         _settings = settings;
@@ -55,7 +56,7 @@ public sealed class LibraryService
         Files = new FileStore(database);
         Images = new ImageImporter(database, http);
         var tmdb = new TmdbClient(http, () => settings.Value.Scraping);
-        _metaTube = new MetaTubeClient(http, () => settings.Value.Scraping);
+        _metaTube = new MetaTubeClient(http, () => settings.Value.Scraping, metaTube);
         _builtIn = [new TmdbMovieProvider(tmdb), new TmdbSeriesProvider(tmdb)];
     }
 
@@ -76,7 +77,7 @@ public sealed class LibraryService
     /// </summary>
     public async Task<IReadOnlyList<IMetadataProvider>> LoadProvidersAsync(CancellationToken cancellationToken = default)
     {
-        if (_metaTubeProviders == null && !string.IsNullOrWhiteSpace(Settings.MetaTubeUrl))
+        if (_metaTubeProviders == null && _metaTube.HasServer)
         {
             try
             {
@@ -92,6 +93,12 @@ public sealed class LibraryService
         }
         return Providers;
     }
+
+    /// <summary>No MetaTube server is set and the app starts its own.</summary>
+    public bool UsesLocalMetaTube => _metaTube.UsesLocal;
+
+    /// <summary>Whether the MetaTube provider list still has to be asked for.</summary>
+    public bool NeedsMetaTubeProviders => _metaTubeProviders == null && _metaTube.HasServer;
 
     /// <summary>Forgets the MetaTube provider list, e.g. after the server setting changed.</summary>
     public void ResetProviders() => _metaTubeProviders = null;

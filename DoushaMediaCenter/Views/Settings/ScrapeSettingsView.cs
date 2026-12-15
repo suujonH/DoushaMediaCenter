@@ -30,7 +30,7 @@ public sealed class ScrapeSettingsView : UserControl
         });
 
         form.Section("MetaTube");
-        form.Tip("服务器地址在添加媒体的刮削窗口里填写");
+        form.Tip(App.Current.MetaTube.IsAvailable ? "默认自动启动本机服务；要用其他服务器，在添加媒体的刮削窗口里填写地址" : "服务器地址在添加媒体的刮削窗口里填写");
         form.Text("令牌", () => scrape.MetaTubeToken, v => scrape.MetaTubeToken = v, secret: true, width: 228);
         form.Text("使用的提供者", () => string.Join(", ", scrape.MetaTubeProviders), v =>
         {

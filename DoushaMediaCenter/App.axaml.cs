@@ -65,7 +65,9 @@ public partial class App : Application
         PurgeService = new PurgeService(Purge, Storages, r => Transcode.StorageFactory(r));
         Organizer = new ArchiveOrganizer(Database, Storages, r => Transcode.StorageFactory(r), Tasks);
         // Libraries must exist before DispatchService: the dispatch storage reads library data.
-        Libraries = new LibraryService(Database, Pipeline);
+        MetaTube = new Scraping.MetaTubeServer(Path.Combine(AppContext.BaseDirectory, Scraping.MetaTubeServer.FileName),
+            Path.Combine(AppContext.BaseDirectory, "cache", "metatube"));
+        Libraries = new LibraryService(Database, Pipeline, metaTube: MetaTube);
         Libraries.Store.Changed += Organizer.RequestAll;
         Adoptions = new AdoptionService(Database, Transcode, Libraries.Store, Storages, Purge, Tasks);
         Transcode.FileRekeyed += Adoptions.OnFileReplaced;
@@ -134,6 +136,9 @@ public partial class App : Application
 
     public StorageStore Storages { get; }
 
+    /// <summary>The app's own MetaTube server, used when none is set.</summary>
+    public Scraping.MetaTubeServer MetaTube { get; }
+
     public TranscodeService Transcode { get; }
 
     public DispatchService DispatchService { get; }
@@ -197,6 +202,7 @@ public partial class App : Application
         {
             // Agent-spawned: serve MCP over stdin/stdout with no window (and no servers), exit when the client leaves.
             Log.Info("App", $"MCP stdio mode, database {Database.FilePath}");
+            headless.Exit += (_, _) => MetaTube.Dispose();
             headless.Exit += (_, _) => Log.Flush();
             _ = Mcp.RunStdioAsync().ContinueWith(_ => Avalonia.Threading.Dispatcher.UIThread.Post(() => headless.Shutdown()), TaskScheduler.Default);
             base.OnFrameworkInitializationCompleted();
@@ -234,6 +240,7 @@ public partial class App : Application
             desktop.Exit += (_, _) => Publishing.Dispose();
             desktop.Exit += (_, _) => Sync.Dispose();
             desktop.Exit += (_, _) => CloudflareUsage.Dispose();
+            desktop.Exit += (_, _) => MetaTube.Dispose();
             // Registered last so the shutdown messages above are persisted too.
             desktop.Exit += (_, _) => Log.Flush();
         }

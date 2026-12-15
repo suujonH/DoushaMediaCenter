@@ -484,3 +484,4 @@ $RECYCLE.BIN/
 # Native libraries fetched by lib/fetch-libmpv.ps1
 /lib/*
 !/lib/fetch-libmpv.ps1
+!/lib/fetch-metatube.ps1

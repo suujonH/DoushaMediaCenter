@@ -226,7 +226,7 @@ public sealed class ScrapeSettings
     /// <summary>Optional TMDb image base; empty = https://image.tmdb.org/t/p/original.</summary>
     public string? TmdbImageUrl { get; set; }
 
-    /// <summary>The user's MetaTube server, e.g. http://nas:8080.</summary>
+    /// <summary>The user's MetaTube server, e.g. http://nas:8080; empty = the app starts its own.</summary>
     public string? MetaTubeUrl { get; set; }
 
     [JsonConverter(typeof(ProtectedStringConverter))]

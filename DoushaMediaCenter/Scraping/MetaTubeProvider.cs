@@ -6,22 +6,27 @@ using DoushaMediaCenter.Settings;
 
 namespace DoushaMediaCenter.Scraping;
 
-/// <summary>HTTP access to a MetaTube server. Settings are read on every call.</summary>
-public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings> settings)
+/// <summary>
+/// HTTP access to a MetaTube server: the one in the settings, else the app's own (<paramref name="local"/>), started on
+/// the first request. Settings are read on every call.
+/// </summary>
+public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings> settings, MetaTubeServer? local = null)
 {
     [GeneratedRegex(@"^[A-Za-z0-9_\-]+$")]
     private static partial Regex ProviderName();
 
-    public string ServerUrl
-    {
-        get
-        {
-            var url = settings().MetaTubeUrl?.Trim();
-            if (string.IsNullOrEmpty(url))
-                throw new InvalidOperationException("未设置 MetaTube 服务器地址（在刮削窗口中填写）");
-            return url.TrimEnd('/');
-        }
-    }
+    /// <summary>No server is set and the app's own can be used.</summary>
+    public bool UsesLocal => Configured == null && local is { IsAvailable: true };
+
+    /// <summary>Whether there is a server to ask at all.</summary>
+    public bool HasServer => Configured != null || UsesLocal;
+
+    private string? Configured => settings().MetaTubeUrl?.Trim().TrimEnd('/') is { Length: > 0 } url ? url : null;
+
+    /// <summary>The set server, else the app's own once it was started by a request.</summary>
+    private string ServerUrl => Configured ?? local?.Url ?? throw NoServer();
+
+    private static InvalidOperationException NoServer() => new("未设置 MetaTube 服务器地址（在刮削窗口中填写）");
 
     public async Task<IReadOnlyList<string>> ListMovieProvidersAsync(CancellationToken cancellationToken = default)
     {
@@ -53,9 +58,10 @@ public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings>
 
     private async Task<JsonElement> GetAsync(string pathAndQuery, CancellationToken ct)
     {
-        var server = ServerUrl;
+        var own = UsesLocal;
+        var server = own ? await local!.EnsureStartedAsync(ct).ConfigureAwait(false) : Configured ?? throw NoServer();
         using var req = new HttpRequestMessage(HttpMethod.Get, server + pathAndQuery);
-        var token = settings().MetaTubeToken?.Trim();
+        var token = own ? local!.Token : settings().MetaTubeToken?.Trim();
         if (!string.IsNullOrEmpty(token))
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         req.Headers.Accept.ParseAdd("application/json");
