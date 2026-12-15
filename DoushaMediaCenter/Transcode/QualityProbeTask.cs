@@ -20,6 +20,7 @@ public sealed class QualityProbeTask : TrackedTask
     private readonly VideoRung _rung;
     private readonly double _duration;
     private readonly QualityTestSettings? _sampling;
+    // Written on the UI thread, read by the task when it ends.
     private readonly Lock _skipLock = new();
     private EdgeSkip _skip;
 
@@ -52,8 +53,8 @@ public sealed class QualityProbeTask : TrackedTask
     public QualityRecord? Result { get; private set; }
 
     /// <summary>
-    /// Intro and credits. A change counts at once: for what is still to be measured, and in the shown result of a finished task
-    /// (UI thread).
+    /// Intro and credits, left out of the VMAF shown for this task. Only a filter: everything is measured and stored.
+    /// Set on the UI thread.
     /// </summary>
     public EdgeSkip Skip
     {
@@ -104,7 +105,7 @@ public sealed class QualityProbeTask : TrackedTask
     {
         Task<QualityRecord> Work() => QualityProbe.RunAsync(Key.Sha256, _source, _plan, _rung, Key.Crf, Key.Encoder, Scope, _duration,
             (p, text) => progress.Report(p, text), cancellationToken,
-            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null, _sampling, Live, () => Skip);
+            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null, _sampling, Live);
 
         QualityRecord record;
         if (Key.Encoder == ProbeEncoder.Gpu)

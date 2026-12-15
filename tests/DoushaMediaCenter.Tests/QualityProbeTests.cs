@@ -376,41 +376,9 @@ public sealed class QualityProbeTests : IDisposable
         var applied = skip.Apply(record);
         Assert.Equal(90, applied.MeanVmaf!.Value, 3);
         Assert.Equal(record.Bytes, applied.Bytes);
+        Assert.DoesNotContain(record.Frames, f => float.IsNaN(f.Vmaf));  // the record itself stays complete
         Assert.EndsWith("VMAF 46.7", QualityProbeTask.Describe(record, default));
         Assert.EndsWith("VMAF 90.0", QualityProbeTask.Describe(record, skip));
-    }
-
-    [Fact]
-    public async Task Samples_stay_out_of_the_intro_and_the_credits()
-    {
-        if (await MakeClipAsync() is not { } clip)
-            return;
-        var r = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung("h264", 640, 360, 26, 0), 26,
-            ProbeEncoder.Cpu, ProbeScope.Sample, 20, (_, _) => { }, CancellationToken.None,
-            sampling: new DoushaMediaCenter.Settings.QualityTestSettings { SpanSeconds = 2, Spans = 3 }, skip: () => new EdgeSkip(8, 4));
-        Assert.Equal(3, r.Spans.Count);
-        Assert.True(r.Spans[0].Start >= 8 && r.Spans[^1].End <= 16);
-    }
-
-    [Fact]
-    public async Task A_whole_file_is_not_compared_in_the_intro_and_the_credits()
-    {
-        if (await MakeClipAsync() is not { } clip)
-            return;
-        Task<QualityRecord> Run(EdgeSkip skip) => QualityProbe.RunAsync("sha", clip, Plan("ultrafast", seg: 2), Rung("h264", 640, 360, 26, 0), 26,
-            ProbeEncoder.Cpu, ProbeScope.Full, 20, (_, _) => { }, CancellationToken.None, skip: () => skip);
-        var all = await Run(default);
-        var part = await Run(new EdgeSkip(5, 7));
-        Assert.Equal(all.Frames.Select(f => (f.Time, f.Size)), part.Frames.Select(f => (f.Time, f.Size)));
-        if (!await HasGpuVmafAsync())
-            return;
-        Assert.All(all.Frames.Zip(part.Frames), p =>
-        {
-            if (p.Second.Time is >= 5 and < 13)
-                Assert.Equal(p.First.Vmaf, p.Second.Vmaf, 1.5f);
-            else
-                Assert.True(float.IsNaN(p.Second.Vmaf));
-        });
     }
 
     [Fact]

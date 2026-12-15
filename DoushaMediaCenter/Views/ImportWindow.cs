@@ -258,7 +258,7 @@ public sealed class ImportWindow : ChromeWindow
             Content = new StackPanel { Spacing = 4, Children = { new TextBlock { Text = $"{name}时长（分:秒）", FontSize = 12 }, box } },
         };
         var button = new Button { Flyout = flyout, Padding = new Avalonia.Thickness(10, 4) };
-        ToolTip.SetTip(button, $"计算 VMAF 时跳过{name}，对列表中的全部文件生效");
+        ToolTip.SetTip(button, $"显示的 VMAF 不含{name}，对列表中的全部文件生效；测试数据不变");
         Show();
         flyout.Opened += (_, _) =>
         {
@@ -274,7 +274,7 @@ public sealed class ImportWindow : ChromeWindow
                 return;
             set(value);
             Show();
-            // Tests of these files follow: queued, running and finished ones (the task list shows their VMAF).
+            // The task list shows the VMAF of these files' tests too.
             var files = _rows.Select(r => r.Sha256).ToHashSet();
             foreach (var task in App.Current.Tasks.Tasks.OfType<QualityProbeTask>().Where(t => files.Contains(t.Key.Sha256)))
                 task.Skip = _skip;
