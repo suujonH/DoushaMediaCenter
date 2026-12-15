@@ -268,7 +268,7 @@ public sealed class ImportWindow : ChromeWindow
         var spinner = new BusyIcon { Margin = new Avalonia.Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
         spinner.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsWorking)));
         Grid.SetColumn(spinner, 1);
-        // Takes the spinner's place once the set encode is ready.
+        // Takes the spinner's place once an encode is set.
         var done = new Avalonia.Controls.Shapes.Path
         {
             Data = Geometry.Parse("M2,8.5 L6.5,13 L14,4"), Stroke = new SolidColorBrush(Color.Parse("#22A55B")), StrokeThickness = 2,
@@ -398,7 +398,8 @@ public sealed class ImportWindow : ChromeWindow
         foreach (var row in _rows)
         {
             Advance(row);
-            row.IsWorking = row.IsBusy || row.Setting is { Working: true }
+            // Packaging and uploading a set encode go on in the background and do not count.
+            row.IsWorking = row.IsBusy
                             || (row.Sha256 is { } sha && (_adoptingShas.Contains(sha) || QualityProbeTask.IsRunning(sha)));
         }
         UpdateOverall();
@@ -528,11 +529,10 @@ public sealed class ImportWindow : ChromeWindow
             {
                 if (App.Current.Adoptions.Store.Get(sha) is not { State: not AdoptionState.Failed } a)
                     return null;
-                var working = a.State is AdoptionState.Packaging or AdoptionState.Uploading;
                 if (current?.Id == a.Id)
-                    return current with { Working = working };
+                    return current;
                 var record = QualityStore.Default.Load(new QualityKey(sha, a.Quality, a.Crf, a.Encoder));
-                return new RowSetting(a.Id, a.Quality, a.Crf, RowSetting.Describe(a.Crf, record), working);
+                return new RowSetting(a.Id, a.Quality, a.Crf, RowSetting.Describe(a.Crf, record));
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
@@ -1081,8 +1081,7 @@ public sealed class ImportWindow : ChromeWindow
 }
 
 /// <summary>The encode set as a file's transcode, as the list shows it.</summary>
-/// <param name="Working">It is being packaged or uploaded.</param>
-internal sealed record RowSetting(string Id, string Quality, double Crf, string Text, bool Working)
+internal sealed record RowSetting(string Id, string Quality, double Crf, string Text)
 {
     internal static string Describe(double crf, QualityRecord? record) =>
         $"CRF {QualityProbe.CrfText(crf)}"
@@ -1149,7 +1148,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     public string StatusText { get => _statusText; private set => Set(ref _statusText, value); }
     public double Progress { get => _progress; private set => Set(ref _progress, value); }
     public bool IsBusy { get => _isBusy; private set => Set(ref _isBusy, value); }
-    /// <summary>Being read, tested, encoded, packaged or uploaded; shows the spinner.</summary>
+    /// <summary>Being read, tested, encoded or set; shows the spinner.</summary>
     public bool IsWorking
     {
         get => _isWorking;
@@ -1161,7 +1160,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     }
 
     /// <summary>An encode is set as the file's transcode and nothing is being worked on; shows the green tick.</summary>
-    public bool IsDone => !_isWorking && _setting is { Working: false };
+    public bool IsDone => !_isWorking && _setting != null;
 
     public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
     public MetadataGroup? Group { get => _group; internal set => _group = value; }
