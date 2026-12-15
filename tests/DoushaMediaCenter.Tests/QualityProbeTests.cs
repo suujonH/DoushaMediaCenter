@@ -262,6 +262,33 @@ public sealed class QualityProbeTests : IDisposable
         Assert.NotNull(store.Load(record.Key));
     }
 
+    // GPU VMAF
+
+    [Fact]
+    public void Gpu_vmaf_keeps_the_cpu_scaling_unless_the_source_stays_on_the_gpu()
+    {
+        var scaled = string.Join(" ", QualityProbe.GpuVmafArgs("a.mkv", "s0.mp4", "scale=w=1280:h=720:flags=lanczos", "yuv420p10le", "v.json", false));
+        Assert.Contains("[0:V:0]scale=w=1280:h=720:flags=lanczos,format=yuv420p10le,settb=1/25,setpts=N,hwupload_cuda[r]", scaled);
+        Assert.Single(scaled.Split("-hwaccel_output_format").Skip(1));
+        var direct = string.Join(" ", QualityProbe.GpuVmafArgs("a.mkv", "s0.mp4", "scale=w=1280:h=720:flags=lanczos", "yuv420p10le", "v.json", true));
+        Assert.DoesNotContain("lanczos", direct);
+        Assert.Equal(2, direct.Split("-hwaccel_output_format").Length - 1);
+    }
+
+    [Theory]
+    [InlineData("yuv420p10le", 1920, 1080, "yuv420p10le", false, false, true)]
+    [InlineData("yuv420p10le", 1920, 1080, "yuv420p", false, false, true)]
+    [InlineData("yuv420p", 1920, 1080, "yuv420p10le", false, false, false)]
+    [InlineData("yuv420p10le", 1920, 1080, "yuv422p10le", false, false, false)]
+    [InlineData("yuv420p10le", 3840, 2160, "yuv420p10le", false, false, false)]
+    [InlineData("yuv420p10le", 1920, 1080, "yuv420p10le", true, false, false)]
+    [InlineData("yuv420p10le", 1920, 1080, "yuv420p10le", false, true, false)]
+    [InlineData("yuv420p10le", 0, 0, "", false, false, false)]
+    public void The_source_stays_on_the_gpu_only_when_nothing_changes_it(string format, int width, int height, string source,
+        bool deinterlace, bool tonemap, bool expected) =>
+        Assert.Equal(expected, QualityProbe.SourceNeedsNoFilter(Plan(deinterlace: deinterlace, tonemap: tonemap), format,
+            (width, height, source), (width == 0 ? 0 : 1920, height == 0 ? 0 : 1080, format)));
+
     // Integration (needs ffmpeg with libx264 and libvmaf; skipped without ffmpeg)
 
     private async Task<string?> MakeClipAsync()
@@ -307,6 +334,29 @@ public sealed class QualityProbeTests : IDisposable
         Assert.Equal(r.Bytes, r.EstBytes);
         Assert.All(r.Frames, f => Assert.InRange(f.Vmaf, 0f, 100f));
         Assert.InRange(r.Frames[^1].Time, 19.8, 20.1);
+    }
+
+    [Theory]
+    [InlineData(640, 360)]
+    [InlineData(480, 270)]
+    public async Task Gpu_vmaf_matches_the_cpu(int width, int height)
+    {
+        if (await MakeClipAsync() is not { } clip)
+            return;
+        var plan = Plan("ultrafast");
+        var rung = Rung("h265", width, height, 30, 0);
+        var chain = QualityProbe.FilterChain(plan, rung, ProbeEncoder.Cpu);
+        var encoded = Path.Combine(_dir, "s0.mp4");
+        await TryRunFfmpeg(["-v", "error", "-y", "-i", clip, "-vf", chain, .. QualityProbe.CpuArgs(plan, rung, 30, 24), encoded]);
+        var gpu = await QualityProbe.GpuVmafAsync(clip, encoded, plan, chain, "yuv420p10le", "gpu.json", _dir, 480, _ => { }, CancellationToken.None);
+        if (gpu == null)
+            return;  // no ffmpeg-vmaf.exe or no NVIDIA GPU
+        var (exit, error) = await QualityProbe.RunToolAsync("ffmpeg.exe",
+            ["-v", "error", "-y", .. QualityProbe.CpuVmafArgs(clip, encoded, chain, "yuv420p10le", "cpu.json")], _dir, _ => { }, CancellationToken.None);
+        Assert.True(exit == 0, error);
+        var cpu = QualityProbe.ReadFrameVmaf(Path.Combine(_dir, "cpu.json"))!;
+        Assert.Equal(cpu.Length, gpu.Length);
+        Assert.All(cpu.Zip(gpu), p => Assert.Equal(p.First, p.Second, 0.1f));
     }
 
     [Fact]

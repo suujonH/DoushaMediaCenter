@@ -97,28 +97,32 @@ public static class QualityProbe
             var frames = new List<ProbeFrame>();
             done = 0;
             var vmafFormat = hevc ? TenBit : EightBit;
-            var threads = Math.Max(1, Environment.ProcessorCount / 2).ToString(Inv);
             for (var k = 0; k < spans.Count; k++)
             {
                 var (start, end) = spans[k];
                 var length = end - start;
                 var baseDone = done;
-                float[]? scores = null;
-                try
+                var encoded = $"s{k}.{ext}";
+                var log = $"v{k}.json";
+                void VmafProgress(double secs) =>
+                    onProgress(encodeShare + (1 - encodeShare) * (baseDone + Math.Min(secs, length)) / total, $"VMAF {k + 1}/{spans.Count}");
+                var scores = scope == ProbeScope.Full && !plan.TonemapHdr
+                    ? await GpuVmafAsync(source, Path.Combine(temp, encoded), plan, chain, vmafFormat, log, temp, sizes[k].Count, VmafProgress, ct)
+                    : null;
+                if (scores == null)
                 {
-                    var args = Head();
-                    AddRange(args, scope, start, length);
-                    var compare = $"format={vmafFormat},settb=1/25,setpts=N";
-                    args.AddRange(["-i", source, "-i", $"s{k}.{ext}", "-filter_complex",
-                        $"[0:V:0]{chain},{compare}[r];[1:v]{compare}[d];[d][r]libvmaf=log_fmt=json:log_path=v{k}.json:n_threads={threads}",
-                        "-f", "null", "-"]);
-                    await RunFfmpegAsync(args, temp,
-                        secs => onProgress(encodeShare + (1 - encodeShare) * (baseDone + Math.Min(secs, length)) / total, $"VMAF {k + 1}/{spans.Count}"), ct);
-                    scores = ReadFrameVmaf(Path.Combine(temp, $"v{k}.json"));
-                }
-                catch (Exception e) when (e is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
-                {
-                    Log.Warning("Quality", $"VMAF 未能计算：{e.Message}");
+                    try
+                    {
+                        var args = Head();
+                        AddRange(args, scope, start, length);
+                        args.AddRange(CpuVmafArgs(source, encoded, chain, vmafFormat, log));
+                        await RunFfmpegAsync(args, temp, VmafProgress, ct);
+                        scores = ReadFrameVmaf(Path.Combine(temp, log));
+                    }
+                    catch (Exception e) when (e is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+                    {
+                        Log.Warning("Quality", $"VMAF 未能计算：{e.Message}");
+                    }
                 }
                 for (var i = 0; i < sizes[k].Count; i++)
                 {
@@ -158,6 +162,83 @@ public static class QualityProbe
     {
         if (scope == ProbeScope.Sample)
             args.AddRange(["-ss", start.ToString("0.###", Inv), "-t", length.ToString("0.###", Inv)]);
+    }
+
+    // ---- VMAF ----
+
+    /// <summary>Optional second ffmpeg with libvmaf_cuda (no zscale, no encoders); null = VMAF runs on the CPU.</summary>
+    private const string VmafTool = "ffmpeg-vmaf.exe";
+
+    internal static List<string> CpuVmafArgs(string source, string encoded, string chain, string format, string log)
+    {
+        var compare = $"format={format},{FrameClock}";
+        var threads = Math.Max(1, Environment.ProcessorCount / 2).ToString(Inv);
+        return ["-i", source, "-i", encoded, "-filter_complex",
+            $"[0:V:0]{chain},{compare}[r];[1:v]{compare}[d];[d][r]libvmaf=log_fmt=json:log_path={log}:n_threads={threads}",
+            "-f", "null", "-"];
+    }
+
+    /// <summary>Both inputs decode on the GPU. The source is scaled on the CPU (same lanczos as the encode) unless
+    /// <paramref name="sourceOnGpu"/>: then it needs no scaling and its frames never leave the GPU.</summary>
+    internal static List<string> GpuVmafArgs(string source, string encoded, string chain, string format, string log, bool sourceOnGpu)
+    {
+        string[] decode = ["-hwaccel", "cuda", "-hwaccel_device", "cu"];
+        string[] keep = ["-hwaccel_output_format", "cuda"];
+        var planar = $"scale_cuda=format={format},{FrameClock}";
+        var reference = sourceOnGpu ? planar : $"{chain},format={format},{FrameClock},hwupload_cuda";
+        List<string> args = ["-init_hw_device", "cuda=cu", "-filter_hw_device", "cu", .. decode];
+        if (sourceOnGpu)
+            args.AddRange(keep);
+        args.AddRange(["-i", source, .. decode, .. keep, "-i", encoded, "-filter_complex",
+            $"[0:V:0]{reference}[r];[1:v]{planar}[d];[d][r]libvmaf_cuda=log_fmt=json:log_path={log}", "-an", "-sn", "-f", "null", "-"]);
+        return args;
+    }
+
+    private const string FrameClock = "settb=1/25,setpts=N";
+
+    /// <summary>Whether the filter chain would leave the source's pixels as they are (8 to 10 bit is exact, 10 to 8 is not).</summary>
+    internal static bool SourceNeedsNoFilter(TranscodePlan plan, string format, (int Width, int Height, string Format) source,
+        (int Width, int Height, string Format) encoded) =>
+        !plan.Deinterlace && !plan.TonemapHdr && source.Width > 0 && source.Width == encoded.Width && source.Height == encoded.Height
+        && (source.Format == EightBit || source.Format == format);
+
+    /// <summary>Per-frame VMAF on the GPU; null (the caller uses the CPU) without the tool or when it fails.</summary>
+    internal static async Task<float[]?> GpuVmafAsync(string source, string encoded, TranscodePlan plan, string chain, string format, string log,
+        string workDir, int frames, Action<double> onSeconds, CancellationToken ct)
+    {
+        try { Ffprobe.LocateTool(VmafTool); }
+        catch (FileNotFoundException) { return null; }
+        var direct = SourceNeedsNoFilter(plan, format, await ProbePictureAsync(source, ct), await ProbePictureAsync(encoded, ct));
+        foreach (var sourceOnGpu in direct ? new[] { true, false } : [false])
+        {
+            try
+            {
+                await RunFfmpegAsync([.. Head(), .. GpuVmafArgs(source, encoded, chain, format, log, sourceOnGpu)], workDir, onSeconds, ct, VmafTool);
+                var scores = ReadFrameVmaf(Path.Combine(workDir, log));
+                if (scores != null && scores.Length == frames)
+                    return scores;
+                Log.Warning("Quality", $"GPU VMAF 帧数不符：{scores?.Length ?? 0}/{frames}");
+            }
+            catch (Exception e) when (e is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+            {
+                Log.Warning("Quality", $"GPU VMAF 未能计算：{e.Message}");
+            }
+        }
+        return null;
+    }
+
+    private static async Task<(int Width, int Height, string Format)> ProbePictureAsync(string path, CancellationToken ct)
+    {
+        (int, int, string) picture = (0, 0, "");
+        await RunToolAsync("ffprobe.exe", ["-v", "error", "-select_streams", "V:0", "-show_entries", "stream=width,height,pix_fmt",
+            "-of", "csv=p=0", path], null, line =>
+        {
+            var parts = line.Split(',', StringSplitOptions.TrimEntries);
+            if (parts.Length >= 3 && int.TryParse(parts[0], NumberStyles.Integer, Inv, out var w)
+                && int.TryParse(parts[1], NumberStyles.Integer, Inv, out var h))
+                picture = (w, h, parts[2]);
+        }, ct);
+        return picture;
     }
 
     // ---- Worker argument port (DoushaMedia.Shared/Tools/delogo/encode.py) ----
@@ -315,9 +396,10 @@ public static class QualityProbe
         return fps > 0 ? fps : 30;
     }
 
-    private static async Task RunFfmpegAsync(List<string> args, string workDir, Action<double> onSeconds, CancellationToken ct)
+    private static async Task RunFfmpegAsync(List<string> args, string workDir, Action<double> onSeconds, CancellationToken ct,
+        string tool = "ffmpeg.exe")
     {
-        var (exit, error) = await RunToolAsync("ffmpeg.exe", args, workDir, line =>
+        var (exit, error) = await RunToolAsync(tool, args, workDir, line =>
         {
             if (line.StartsWith("out_time_us=", StringComparison.Ordinal)
                 && long.TryParse(line.AsSpan(12), NumberStyles.Integer, Inv, out var us) && us >= 0)

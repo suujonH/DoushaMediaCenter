@@ -48,6 +48,8 @@
 
   <ItemGroup>
     <!-- Optional: lib/ffprobe.exe is used for stream info; without it, ffprobe on PATH is used. -->
+    <!-- Optional: lib/ffmpeg-vmaf.exe (libvmaf_cuda, nonfree: never commit or ship it) measures whole-file VMAF on the GPU. -->
+    <None Include="..\lib\ffmpeg-vmaf.exe" Condition="Exists('..\lib\ffmpeg-vmaf.exe')" Link="ffmpeg-vmaf.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
     <None Include="..\lib\ffprobe.exe" Condition="Exists('..\lib\ffprobe.exe')" Link="ffprobe.exe" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
