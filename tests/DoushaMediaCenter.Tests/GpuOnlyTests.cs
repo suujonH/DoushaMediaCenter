@@ -163,7 +163,7 @@ public sealed class GpuOnlyTests : IDisposable
         await Eventually(() => done.Count > 0, "the event");
         Assert.Equal([_sha], done);
         Assert.StartsWith("adopt-", Store.CurrentOutput(_sha)!.Value.Id);
-        Assert.Equal([new StreamTag("1080p: H.265 (22)", true)], Store.ListStreams()[_sha]);
+        Assert.Equal([new StreamTag("1080p: H.265 (22)", true)], Store.ListStreams()[_sha].Tags);
         // The archive does not depend on the job being done.
         await Eventually(() => Store.Get(id)!.Stage(JobStage.Archive).State == StageState.Done, "the archive");
         await _adoptions.DeleteFileAsync(_sha);
@@ -218,6 +218,48 @@ public sealed class GpuOnlyTests : IDisposable
         new PurgeStore(_db.Database).Add(_streaming.Id, "archive/a.mkv", false, "deleted", DateTimeOffset.UtcNow);
         new FileStore(_db.Database).SetArchive(_sha, _streaming.Id, "archive/a.mkv");
         Assert.Equal("0", Scalar("SELECT count(*) FROM PendingPurge"));
+    }
+
+    [Fact]
+    public void Bars_show_the_original_first_then_the_renditions_from_the_lowest_quality()
+    {
+        var frames = Enumerable.Range(0, 9).Select(i => new ProbeFrame(i * 0.5, i < 2 ? 1000 : i < 4 ? 250 : 500, i < 2 ? 80 : i < 4 ? 100 : 95)).ToArray();
+        var key = new QualityKey(_sha, "q", 22, ProbeEncoder.Gpu);
+        _quality.Save(new QualityRecord
+        {
+            Key = key, Scope = ProbeScope.Full, SourceDuration = 4.5, MaxKbps = 0, Spans = [(0, 4.5)], Frames = frames, Created = DateTimeOffset.UtcNow,
+        });
+        PutPackage("j");
+        void Output(string id, string videos)
+        {
+            _db.Execute("INSERT INTO TranscodeOutput (Id, Sha256, JobId, Prefix, Manifest, CompletedAt) VALUES ($id, $sha, 'j', 'x', $m, 1)",
+                ("$id", id), ("$sha", _sha), ("$m", "{\"video\":[" + videos + "]}"));
+        }
+        static string V(string id, string codec, int height, long size) =>
+            $"{{\"id\":\"{id}\",\"codec\":\"{codec}\",\"height\":{height},\"size\":{size},\"bitRate\":2000000,\"peakBitRate\":3000000}}";
+        Output("adopt-1", V("1080-h265", "h265", 800, 1024));
+        Output("w-1", string.Join(",", V("1080-h265", "h265", 1080, 8192), V("1080-h264", "h264", 1080, 4096), V("720-h265", "h265", 720, 10)));
+        _db.Execute("UPDATE AdoptedEncode SET OutputId = 'adopt-1'");
+        _db.Execute("INSERT INTO OutputVmaf (OutputId, VideoId, Min, Mean, Max, CreatedAt) VALUES ('w-1', '720-h265', 80, 95.5, 100, 1)");
+        var packets = new PacketSizeStore(Path.Combine(_db.Directory, "packets"));
+        packets.Save(_sha, new PacketSizes(0, 2500, [new PacketSample(0, 1000, true), new PacketSample(1500, 500, false), new PacketSample(2100, 1, false)]));
+        var reader = new StreamBarReader(_db.Database, _quality, packets);
+
+        var gpu = reader.Read(_sha, "adopt-1");
+        Assert.Equal([("原片", StreamBarKind.Source, 100.0), ("1080p H.265", StreamBarKind.Gpu, 25.0)], gpu.Select(b => (b.Name, b.Kind, b.Percent)));
+        // The half second at the end is no minimum.
+        Assert.Equal("4/6(5)/8 kbps", gpu[0].KbpsText);
+        Assert.Null(gpu[0].VmafText);
+        Assert.Equal("4/8(9)/16 kbps", gpu[1].KbpsText);
+        Assert.Equal("VMAF 80/95(92.8)/100", gpu[1].VmafText);
+
+        var worker = reader.Read(_sha, "w-1");
+        Assert.Equal(["原片", "720p H.265", "1080p H.264", "1080p H.265"], worker.Select(b => b.Name));
+        Assert.Equal(100, worker[3].Percent);
+        Assert.Equal("–/–(2,000)/3,000 kbps", worker[1].KbpsText);
+        Assert.Equal("VMAF 80/–(95.5)/100", worker[1].VmafText);
+        Assert.Null(worker[2].VmafText);
+        Assert.Empty(reader.Read(_sha, "gone"));
     }
 
     [Fact]

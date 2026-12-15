@@ -364,8 +364,8 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<StreamTag>> _tags = [];
 
-    /// <summary>What every file's current output offers, by file hash. Outputs never change, so each is read once.</summary>
-    public IReadOnlyDictionary<string, IReadOnlyList<StreamTag>> ListStreams()
+    /// <summary>Every file's current output and what it offers, by file hash. Outputs never change, so each is read once.</summary>
+    public IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> ListStreams()
     {
         var outputs = new List<(string Sha, string Output, bool Gpu, double? Crf)>();
         using var connection = database.Open();
@@ -378,7 +378,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             while (reader.Read())
                 outputs.Add((reader.GetString(0), reader.GetString(1), reader.GetInt64(2) != 0, reader.IsDBNull(3) ? null : reader.GetDouble(3)));
         }
-        var result = new Dictionary<string, IReadOnlyList<StreamTag>>();
+        var result = new Dictionary<string, (string, IReadOnlyList<StreamTag>)>();
         foreach (var (sha, output, gpu, crf) in outputs)
         {
             if (!_tags.TryGetValue(output, out var tags))
@@ -393,7 +393,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
                 _tags[output] = tags = StreamTag.Read(reader.GetString(0), gpu,
                     id => crf ?? plan?.Video.FirstOrDefault(v => v.Id == id)?.Crf);
             }
-            result[sha] = tags;
+            result[sha] = (output, tags);
         }
         return result;
     }

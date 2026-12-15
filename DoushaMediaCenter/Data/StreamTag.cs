@@ -34,10 +34,10 @@ public sealed record StreamTag(string Text, bool Gpu)
     }
 
     /// <summary>The rung a video belongs to (1920×800 is 1080p), from an id like "1080-h265".</summary>
-    private static int QualityOf(string id, int height) =>
+    internal static int QualityOf(string id, int height) =>
         int.TryParse(id.Split('-', 'p')[0], out var rung) && rung > 0 ? rung : height;
 
-    private static string CodecName(string codec) => codec switch
+    internal static string CodecName(string codec) => codec switch
     {
         "h264" => "H.264",
         "h265" => "H.265",

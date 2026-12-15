@@ -228,12 +228,41 @@ public partial class TranscodePanel : UserControl
         });
     }
 
+    /// <summary>Size bars by output id. Outputs never change, so each is read once.</summary>
+    private readonly Dictionary<string, IReadOnlyList<StreamBar>> _bars = [];
+    private readonly HashSet<string> _barsRequested = [];
+
+    private async Task LoadBarsAsync(List<(string Sha, string Output)> wanted)
+    {
+        var reader = new StreamBarReader(App.Current.Database, QualityStore.Default, Library.PacketSizeStore.Default);
+        var read = await Task.Run(() =>
+        {
+            var list = new List<(string Output, IReadOnlyList<StreamBar> Bars)>();
+            foreach (var (sha, output) in wanted)
+            {
+                try
+                {
+                    list.Add((output, reader.Read(sha, output)));
+                }
+                catch (Exception e)
+                {
+                    Log.Warning("Transcode", $"读取流媒体大小失败：{e.Message}");
+                }
+            }
+            return list;
+        });
+        foreach (var (output, bars) in read)
+            _bars[output] = bars;
+        if (read.Count > 0)
+            Reload();
+    }
+
     private void Reload()
     {
         IReadOnlyList<TranscodeJobRecord> jobs;
         Dictionary<string, string> workers;
         IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<OutputVmaf> Vmaf)> vmaf;
-        IReadOnlyDictionary<string, IReadOnlyList<StreamTag>> streams;
+        IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> streams;
         try
         {
             jobs = _service.Store.List();
@@ -247,23 +276,33 @@ public partial class TranscodePanel : UserControl
             return;
         }
 
+        var wanted = new List<(string Sha, string Output)>();
         // Update rows in place so selection and scroll position survive.
         var byId = _rows.ToDictionary(r => r.Id);
         for (var i = 0; i < jobs.Count; i++)
         {
             var job = jobs[i];
             var measured = vmaf.TryGetValue(job.Id, out var v) ? v : default;
-            var tags = streams.GetValueOrDefault(job.Sha256) ?? [];
+            IReadOnlyList<StreamTag> tags = [];
+            IReadOnlyList<StreamBar> bars = [];
+            if (streams.TryGetValue(job.Sha256, out var stream))
+            {
+                tags = stream.Tags;
+                if (_bars.TryGetValue(stream.OutputId, out var known))
+                    bars = known;
+                else if (_barsRequested.Add(stream.OutputId))
+                    wanted.Add((job.Sha256, stream.OutputId));
+            }
             if (byId.Remove(job.Id, out var row))
             {
-                row.Update(job, workers, measured, tags);
+                row.Update(job, workers, measured, tags, bars);
                 var index = _rows.IndexOf(row);
                 if (index != i)
                     _rows.Move(index, i);
             }
             else
             {
-                _rows.Insert(i, new JobRow(job, workers, measured, tags));
+                _rows.Insert(i, new JobRow(job, workers, measured, tags, bars));
             }
         }
         foreach (var gone in byId.Values)
@@ -272,6 +311,8 @@ public partial class TranscodePanel : UserControl
         if (_shown != null && byId.ContainsKey(_shown.Id))
             Show(SelectedRows().LastOrDefault());
 
+        if (wanted.Count > 0)
+            _ = LoadBarsAsync(wanted);
         EmptyText.IsVisible = _rows.Count == 0;
         if (!Summary.Text?.StartsWith("正在") ?? true)
             Summary.Text = string.Join(" · ", jobs.GroupBy(j => j.State).OrderBy(g => g.Key)
@@ -292,10 +333,11 @@ public sealed class JobRow : INotifyPropertyChanged
     private (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) _output;
 
     public JobRow(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
-        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams)
+        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams, IReadOnlyList<StreamBar> bars)
     {
         _output = output;
         Streams = streams;
+        Bars = bars;
         _record = record;
         _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
         SyncStages();
@@ -327,8 +369,8 @@ public sealed class JobRow : INotifyPropertyChanged
         get
         {
             var parts = new List<string>();
-            // Archiving and uploading show a size under the progress bar already.
-            if (Active is not { Stage: not JobStage.Transcode, Total: not null })
+            // The bars, or archiving and uploading under the progress bar, show a size already.
+            if (!HasBars && Active is not { Stage: not JobStage.Transcode, Total: not null })
                 parts.Add(Library.Size.Format(_record.SourceSize));
             if (IsBusy && _record.Phase is { } phase)
                 parts.Add($"{PhaseName(phase)} {_record.Progress ?? 0:0.#}%" + Speed(phase, _record.Speed));
@@ -344,8 +386,8 @@ public sealed class JobRow : INotifyPropertyChanged
         }
     }
 
-    /// <summary>The output's VMAF; null when blank.</summary>
-    public string? VmafText => _output.Vmaf is { Count: > 0 } list ? OutputVmaf.Describe(list) : null;
+    /// <summary>The output's VMAF; null when blank or shown with the bars.</summary>
+    public string? VmafText => HasBars ? null : _output.Vmaf is { Count: > 0 } list ? OutputVmaf.Describe(list) : null;
 
     public string? VmafTip => _output.Vmaf is { Count: > 0 } list
         ? string.Join("\n", list.Select(v => $"{v.VideoId}：最低 {v.Min:0.0} · 平均 {v.Mean:0.0} · 最高 {v.Max:0.0}")) : null;
@@ -354,6 +396,11 @@ public sealed class JobRow : INotifyPropertyChanged
     public IReadOnlyList<StreamTag> Streams { get; private set; }
 
     public bool HasStreams => Streams.Count > 0;
+
+    /// <summary>Sizes of the original and the current stream's renditions.</summary>
+    public IReadOnlyList<StreamBar> Bars { get; private set; }
+
+    public bool HasBars => Bars.Count > 0;
 
     public IReadOnlyList<StageVm> StageItems { get; private set; } = [];
 
@@ -413,10 +460,11 @@ public sealed class JobRow : INotifyPropertyChanged
     }
 
     public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
-        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams)
+        (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams, IReadOnlyList<StreamBar> bars)
     {
         _output = output;
         Streams = streams;
+        Bars = bars;
         _record = record;
         _worker = record.WorkerId is { } id ? workers.GetValueOrDefault(id) : null;
         SyncStages();
