@@ -65,6 +65,9 @@ public sealed class WorkerBundle(HttpClient http, Func<CloudflareSettings> setti
         request.Headers.UserAgent.Add(new ProductInfoHeaderValue("DoushaMediaCenter", "1"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         using var response = await http.SendAsync(request, ct);
+        // GitHub answers 404 both for a repo without releases and for one that is missing or private.
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            throw new InvalidOperationException($"{repo} 还没有发布版本，无法下载");
         response.EnsureSuccessStatusCode();
         return await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
     }

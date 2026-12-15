@@ -136,6 +136,14 @@ public sealed class WorkerBundleTests : IDisposable
     }
 
     [Fact]
+    public async Task RepoWithoutReleasesIsNamed()
+    {
+        var bundle = Bundle(new StubHandler(_ => (HttpStatusCode.NotFound, [])), new CloudflareSettings());
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => bundle.LoadAsync(null, CancellationToken.None));
+        Assert.Equal("suujonH/DoushaMediaBackend 还没有发布版本，无法下载", e.Message);
+    }
+
+    [Fact]
     public async Task LatestVersionReturnsTagOrNull()
     {
         Assert.Equal("v0.6.0", await Bundle(GithubStub()).LatestVersionAsync(CancellationToken.None));
