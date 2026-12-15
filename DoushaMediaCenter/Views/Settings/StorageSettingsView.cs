@@ -99,7 +99,7 @@ public sealed class StorageSettingsView : UserControl
 
     private Control BuildRow(StorageRecord storage)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("160,110,*,Auto,Auto,Auto"), ColumnSpacing = 10, Margin = new Thickness(8, 6) };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("160,110,*,Auto,Auto,Auto,Auto"), ColumnSpacing = 10, Margin = new Thickness(8, 6) };
         void Place(Control control, int column)
         {
             Grid.SetColumn(control, column);
@@ -128,9 +128,12 @@ public sealed class StorageSettingsView : UserControl
             };
             Place(setArchive, 4);
         }
+        var edit = new Button { Content = "编辑", Padding = new Thickness(10, 4) };
+        edit.Click += async (_, _) => await EditAsync(storage);
+        Place(edit, 5);
         var delete = new Button { Content = "删除", Padding = new Thickness(10, 4) };
         delete.Click += async (_, _) => await DeleteAsync(storage);
-        Place(delete, 5);
+        Place(delete, 6);
 
         return new Border
         {
@@ -147,6 +150,17 @@ public sealed class StorageSettingsView : UserControl
         Background = new SolidColorBrush(Color.Parse("#2D7FF9"), 0.25),
         Child = new TextBlock { Text = text, FontSize = 11 },
     };
+
+    private async Task EditAsync(StorageRecord storage)
+    {
+        if (Owner is not { } owner)
+            return;
+        var dialog = new NamePromptDialog("编辑存储", storage.Name);
+        if (!await dialog.ShowDialog<bool>(owner) || dialog.NameText == storage.Name)
+            return;
+        _storages.Rename(storage.Id, dialog.NameText);
+        App.Current.SettingsChanged();
+    }
 
     private async Task DeleteAsync(StorageRecord storage)
     {

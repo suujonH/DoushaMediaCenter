@@ -186,6 +186,18 @@ public sealed class StorageStoreTests : IDisposable
         Assert.Equal(6, count);
     }
 
+    [Fact]
+    public void Rename_changes_only_the_name()
+    {
+        var before = _store.Get(S3("media", secret: "keep-me").Id)!;
+        var changes = 0;
+        _store.Changed += () => changes++;
+        _store.Rename(before.Id, "  家里的桶 ");
+        Assert.Equal(before with { Name = "家里的桶" }, _store.Get(before.Id));
+        Assert.Throws<InvalidOperationException>(() => _store.Rename(before.Id, " "));
+        Assert.Equal(1, changes);
+    }
+
     [Theory]
     [InlineData(StorageKind.Local, @"\\nas\MediaArchive", "MediaArchive")]
     [InlineData(StorageKind.Local, @"E:\Media\Archive\", "Archive")]

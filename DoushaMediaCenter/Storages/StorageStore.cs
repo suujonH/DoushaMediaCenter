@@ -65,6 +65,14 @@ public sealed class StorageStore(AppDatabase database)
             Values(record with { Name = name }, includeKeys: false));
     }
 
+    /// <summary>The only edit a user may make to a saved storage; nothing else is written.</summary>
+    public void Rename(string id, string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new InvalidOperationException("名称不能为空");
+        Execute("UPDATE Storage SET Name = $name WHERE Id = $id", ("$id", id), ("$name", name.Trim()));
+    }
+
     public void Delete(string id) => Execute("DELETE FROM Storage WHERE Id = $id", ("$id", id));
 
     public void SetArchive(string id)

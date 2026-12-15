@@ -20,6 +20,7 @@ public sealed class AddStorageWindow : ChromeWindow
     private readonly Button _add = new() { Content = "添加", Padding = new Thickness(16, 5), Classes = { "accent" }, IsVisible = false };
     private Func<StorageRecord>? _build;
     private Func<bool>? _ready;
+    private RequiredField? _name;
     // R2 only: creates a missing bucket, refuses one that already holds files.
     private Func<IStorageClient, CancellationToken, Task<string?>>? _prepare;
 
@@ -96,7 +97,8 @@ public sealed class AddStorageWindow : ChromeWindow
         foreach (var field in fields)
             field.Changed += Update;
         Update();
-        _page.Content = new ScrollViewer { Content = form, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+        _name = new RequiredField("名称", "方便识别，留空则用 Bucket 名或目录名", false);
+        _page.Content = new ScrollViewer { Content = new StackPanel { Spacing = 12, Children = { _name, form } }, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
     }
 
     private async Task OpenR2Async(bool ready)
@@ -302,7 +304,7 @@ public sealed class AddStorageWindow : ChromeWindow
         if (_build == null || _ready?.Invoke() != true)
             return;
         var record = _build();
-        record = record with { Name = StorageStore.DefaultName(record) };
+        record = record with { Name = string.IsNullOrWhiteSpace(_name?.Value) ? StorageStore.DefaultName(record) : _name.Value.Trim() };
         _add.IsEnabled = false;
         _back.IsEnabled = false;
         _status.Foreground = null;
