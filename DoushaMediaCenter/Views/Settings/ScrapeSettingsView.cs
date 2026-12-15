@@ -30,22 +30,26 @@ public sealed class ScrapeSettingsView : UserControl
         });
 
         form.Section("MetaTube");
-        form.Tip(App.Current.MetaTube.IsAvailable ? "默认自动启动本机服务；要用其他服务器，在添加媒体的刮削窗口里填写地址" : "服务器地址在添加媒体的刮削窗口里填写");
-        form.Text("令牌", () => scrape.MetaTubeToken, v => scrape.MetaTubeToken = v, secret: true, width: 228);
-        form.Text("使用的提供者", () => string.Join(", ", scrape.MetaTubeProviders), v =>
+        form.Text("使用的站点", () => string.Join(", ", scrape.MetaTubeProviders), v =>
         {
             scrape.MetaTubeProviders = (v ?? "").Split([',', '，', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             libraries.ResetProviders();
         }, "全部");
-        AddTest(form, "读取提供者列表", async () =>
+        AddTest(form, "MetaTube 服务", async () =>
         {
             var names = await libraries.ListMetaTubeProvidersAsync();
-            return names.Count == 0 ? "服务器没有提供者" : $"连接正常：{string.Join(", ", names)}";
+            return names.Count == 0 ? "服务器没有站点" : $"连接正常：{string.Join(", ", names)}";
         });
 
         var advanced = form.Advanced();
         advanced.Text("TMDb API 地址", () => scrape.TmdbApiUrl, v => scrape.TmdbApiUrl = v, "https://api.themoviedb.org/3");
         advanced.Text("TMDb 图片地址", () => scrape.TmdbImageUrl, v => scrape.TmdbImageUrl = v, "https://image.tmdb.org/t/p/original");
+        advanced.Text("MetaTube 服务器", () => scrape.MetaTubeUrl, v =>
+        {
+            scrape.MetaTubeUrl = v;
+            libraries.ResetProviders();
+        }, App.Current.MetaTube.IsAvailable ? "本机（自动启动）" : "http://nas:8080");
+        advanced.Text("MetaTube 令牌", () => scrape.MetaTubeToken, v => scrape.MetaTubeToken = v, secret: true, width: 228);
         Content = form.Panel;
     }
 

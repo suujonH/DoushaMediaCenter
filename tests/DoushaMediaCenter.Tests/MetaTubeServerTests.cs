@@ -29,7 +29,10 @@ public sealed class MetaTubeServerTests : IDisposable
         Assert.True(client.UsesLocal);
         Assert.Null(server.ProcessId);
 
-        Assert.NotEmpty(await client.ListMovieProvidersAsync());
+        // The built-in site list is the one of this server.
+        Assert.Equal((await client.ListMovieProvidersAsync()).Order(StringComparer.Ordinal), MetaTubeSites.All.Select(s => s.Name).Order(StringComparer.Ordinal));
+        var listed = await http.GetStringAsync(server.Url + "/v1/providers");
+        Assert.All(MetaTubeSites.All, s => Assert.Contains($"\"{s.Name}\":\"https://{s.Host}/", listed.Replace("\": \"", "\":\"")));
         var pid = server.ProcessId!.Value;
         var url = server.Url!;
         Assert.StartsWith("http://127.0.0.1:", url);

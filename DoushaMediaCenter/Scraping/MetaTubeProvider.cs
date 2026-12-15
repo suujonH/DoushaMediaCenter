@@ -26,7 +26,7 @@ public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings>
     /// <summary>The set server, else the app's own once it was started by a request.</summary>
     private string ServerUrl => Configured ?? local?.Url ?? throw NoServer();
 
-    private static InvalidOperationException NoServer() => new("未设置 MetaTube 服务器地址（在刮削窗口中填写）");
+    private static InvalidOperationException NoServer() => new("没有可用的 MetaTube：缺少 metatube-server.exe，也没有设置其他服务器");
 
     public async Task<IReadOnlyList<string>> ListMovieProvidersAsync(CancellationToken cancellationToken = default)
     {

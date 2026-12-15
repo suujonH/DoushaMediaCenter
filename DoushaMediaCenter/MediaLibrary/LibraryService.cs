@@ -81,7 +81,9 @@ public sealed class LibraryService
         {
             try
             {
-                var names = await _metaTube.ListMovieProvidersAsync(cancellationToken);
+                // The sites of the app's own server are known; it only starts for a request.
+                var names = _metaTube.UsesLocal ? MetaTubeSites.All.Select(s => s.Name).ToList()
+                    : await _metaTube.ListMovieProvidersAsync(cancellationToken);
                 var wanted = Settings.MetaTubeProviders;
                 _metaTubeProviders = names.Where(n => wanted.Count == 0 || wanted.Contains(n, StringComparer.OrdinalIgnoreCase))
                     .Select(n => (IMetadataProvider)new MetaTubeProvider(_metaTube, n)).ToList();
@@ -93,12 +95,6 @@ public sealed class LibraryService
         }
         return Providers;
     }
-
-    /// <summary>No MetaTube server is set and the app starts its own.</summary>
-    public bool UsesLocalMetaTube => _metaTube.UsesLocal;
-
-    /// <summary>Whether the MetaTube provider list still has to be asked for.</summary>
-    public bool NeedsMetaTubeProviders => _metaTubeProviders == null && _metaTube.HasServer;
 
     /// <summary>Forgets the MetaTube provider list, e.g. after the server setting changed.</summary>
     public void ResetProviders() => _metaTubeProviders = null;
