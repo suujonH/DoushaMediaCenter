@@ -13,7 +13,10 @@ public sealed class ExternalAccessDialog : ChromeWindow
 
     private readonly ComboBox _mode = new() { MinWidth = 220 };
     private readonly ComboBox _delivery = new() { MinWidth = 220 };
-    private readonly NumericUpDown _hours = new() { Minimum = 1, Maximum = 168, Increment = 1, FormatString = "0", Value = 6, MinWidth = 140 };
+    private const int MaxHours = 168; // S3 presigned URLs live 7 days at most
+
+    private readonly NumericUpDown _hours =
+        new NumericUpDown { Minimum = 1, Maximum = MaxHours, Increment = 1, FormatString = "0", Value = 6, MinWidth = 140 }.CapWhileTyping();
     private readonly TextBox _cache = new() { Text = DefaultCache, MinWidth = 320 };
     private readonly Grid _thirdRow;
     private readonly TextBlock _thirdLabel = new() { VerticalAlignment = VerticalAlignment.Center };
@@ -41,7 +44,7 @@ public sealed class ExternalAccessDialog : ChromeWindow
         _mode.SelectedIndex = record.AccessMode switch { AccessMode.Backend => 1, AccessMode.Worker => 2, _ => 0 };
         _delivery.SelectedIndex = record.Delivery switch { Delivery.Proxy => 1, Delivery.Hmac => 0, _ => -1 };
         if (record.HmacTtlSeconds is > 0 and var ttl)
-            _hours.Value = Math.Clamp((decimal)Math.Round(ttl / 3600.0), 1, 168);
+            _hours.Value = Math.Clamp((decimal)Math.Round(ttl / 3600.0), 1, MaxHours);
         if (!string.IsNullOrWhiteSpace(record.CacheControl))
             _cache.Text = record.CacheControl;
 
