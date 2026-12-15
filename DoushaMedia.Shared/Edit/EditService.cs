@@ -9,8 +9,7 @@ namespace DoushaMediaCenter.Edit;
 /// <summary>Edit work through EditEngine, cached per session key (sha256 parameters: any stable per-file key).</summary>
 public sealed class EditService(Func<EditSettings> settings, Func<string> workingDirectory)
 {
-    /// <summary>One GPU job at a time (training, scanning, removing).</summary>
-    private static readonly SemaphoreSlim Gpu = new(1, 1);
+    private static readonly GpuGate Gpu = new();
     private static readonly ConcurrentDictionary<string, MediaGeometry> InfoCache = new();
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -261,28 +260,12 @@ public sealed class EditService(Func<EditSettings> settings, Func<string> workin
     private Task<JsonElement> RunAsync(IReadOnlyList<string> args, Action<JsonElement> onEvent, CancellationToken ct) =>
         EditEngine.RunAsync(Edit.Python, EditEngine.Script, args, onEvent, ct);
 
-    /// <summary>Runs <paramref name="work"/> holding the GPU slot that training, scanning and removal use.</summary>
-    public static async Task<T> RunOnGpuAsync<T>(Func<Task<T>> work, Action? waiting, CancellationToken ct)
-    {
-        if (!Gpu.Wait(0))
-        {
-            waiting?.Invoke();
-            await Gpu.WaitAsync(ct);
-        }
-        try { return await work(); }
-        finally { Gpu.Release(); }
-    }
+    /// <summary>Runs an encode or measurement on the GPU: next to others of its kind, never next to training, scanning or removal.</summary>
+    public static Task<T> RunOnGpuAsync<T>(Func<Task<T>> work, Action? waiting, CancellationToken ct) =>
+        Gpu.RunAsync(shared: true, work, waiting, ct);
 
-    private static async Task<T> InGpuAsync<T>(IProgress<EngineProgress> progress, Func<Task<T>> work, CancellationToken ct)
-    {
-        if (!Gpu.Wait(0))
-        {
-            progress.Report(new EngineProgress("wait", null, "等待其他编辑任务"));
-            await Gpu.WaitAsync(ct);
-        }
-        try { return await work(); }
-        finally { Gpu.Release(); }
-    }
+    private static Task<T> InGpuAsync<T>(IProgress<EngineProgress> progress, Func<Task<T>> work, CancellationToken ct) =>
+        Gpu.RunAsync(shared: false, work, () => progress.Report(new EngineProgress("wait", null, "等待其他 GPU 任务")), ct);
 
     private static void Report(JsonElement e, IProgress<EngineProgress> progress)
     {

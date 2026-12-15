@@ -128,5 +128,10 @@ public sealed class TransferTests
         settings.Value.Transfer.MaxConcurrentUploads = 50;
         service.ApplyTransferSettings();
         Assert.Equal(TransferSettings.MaxUploadsLimit, tasks.Scheduler.GetCapacity(ResourcePools.Transfer));
+
+        Assert.Equal(1, tasks.Scheduler.GetCapacity(ResourcePools.Encoder));
+        settings.Value.MaxConcurrentEncodes = 3;
+        service.ApplyEncodeSettings();
+        Assert.Equal(3, tasks.Scheduler.GetCapacity(ResourcePools.Encoder));
     }
 }

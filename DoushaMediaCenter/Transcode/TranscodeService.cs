@@ -27,8 +27,17 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         return true;
     }
 
-    // Upload slots and speed limits follow the settings from the start.
-    private readonly bool _transferApplied = ApplyTransfer(settings.Value.Transfer, tasks);
+    // Encode slots, upload slots and speed limits follow the settings from the start.
+    private readonly bool _transferApplied = ApplyTransfer(settings.Value.Transfer, tasks) && ApplyEncodes(settings.Value, tasks);
+
+    private static bool ApplyEncodes(PipelineSettings pipeline, TaskCenter tasks)
+    {
+        tasks.Scheduler.SetCapacity(ResourcePools.Encoder, pipeline.EffectiveMaxEncodes);
+        return true;
+    }
+
+    /// <summary>Applies 同时编码数量 now; with fewer slots the running encodes finish first.</summary>
+    public void ApplyEncodeSettings() => ApplyEncodes(settings.Value, tasks);
 
     private static bool ApplyTransfer(TransferSettings transfer, TaskCenter tasks)
     {

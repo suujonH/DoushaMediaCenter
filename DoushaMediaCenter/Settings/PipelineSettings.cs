@@ -18,6 +18,14 @@ public sealed class PipelineSettings
     /// <summary>Only this computer's GPU encodes; jobs are done once that is uploaded and transcode workers get none.</summary>
     public bool GpuOnly { get; set; } = true;
 
+    public const int MaxEncodesLimit = 4;
+
+    /// <summary>Encodes (whole files and quality tests) running on this computer at once.</summary>
+    public int MaxConcurrentEncodes { get; set; } = 1;
+
+    [JsonIgnore]
+    public int EffectiveMaxEncodes => Math.Clamp(MaxConcurrentEncodes, 1, MaxEncodesLimit);
+
     public AudioSettings Audio { get; set; } = new();
 
     public DispatchSettings Dispatch { get; set; } = new();

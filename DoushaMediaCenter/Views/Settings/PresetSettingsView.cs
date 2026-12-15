@@ -34,6 +34,12 @@ public sealed class PresetSettingsView : UserControl
             App.Current.SettingsChanged();
         });
         form.Tip("添加后用本机 GPU 转码最高画质并上传，传完即完成；关闭后交给转码节点");
+        form.Number("同时编码数量", () => value.MaxConcurrentEncodes, v =>
+        {
+            value.MaxConcurrentEncodes = (int)v;
+            App.Current.Transcode.ApplyEncodeSettings();
+        }, 1, PipelineSettings.MaxEncodesLimit);
+        form.Tip("本机同时转码的视频数，立即生效；调小时正在转的会先转完");
 
         form.Section("编辑预设");
         var add = new Button { Content = "新建", Padding = new Thickness(8, 4) };

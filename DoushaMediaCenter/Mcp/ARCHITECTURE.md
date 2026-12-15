@@ -27,7 +27,7 @@
 | --- | --- | --- |
 | 添加 | MediaCenter | 未设置归档存储 → 提示「未设置归档存储，无法添加媒体。」并可前往设置，不添加。否则登记文件（`File` 行自动得到 `Uid`），建 Pending 任务。在转码列表添加即确认（Confirm = Done），随即归档和转码；在导入窗口点「设置」建的任务到「确定」才开始。 |
 | 归档 | MediaCenter | 写入归档存储，键 = `File.ArchivePath`；新文件为 `未分类/<Uid>.<ext>`（对象存储前面加归档前缀）。成功后写 `File.ArchiveStorageId / ArchivePath`。只有成功的归档绑定存储：启动时和更换归档存储后，未完成或失败的归档都改用当前归档存储重来；其余情况失败 → 阶段 Failed，用户点重试。用户拖入的原片永不自动删除；工作目录里程序自己的副本在归档与分发都完成后删除。 |
-| 只用 GPU 转码（设置，默认开） | MediaCenter | 已确认的任务由本机 GPU 整片转码计划中的最高画质（VMAF 同时得出，中断后续转）→ 打包 HLS → 上传到流媒体存储 → 任务 Completed。不上传也不删除 `source/<sha256>`（原片只归档），不进入 Queued，不分给 Worker；失败时对应阶段变红，点击重试。下面的「分发、排队、领取」只在关闭此设置时适用。 |
+| 只用 GPU 转码（设置，默认开） | MediaCenter | 同时编码数量由 `PipelineSettings.MaxConcurrentEncodes`（1～4，默认 1，即 Encoder 池容量）决定；编码之间共用 GPU，编辑任务（训练/扫描/去除）独占（`GpuGate`，先到先得）。已确认的任务由本机 GPU 整片转码计划中的最高画质（VMAF 同时得出，中断后续转）→ 打包 HLS → 上传到流媒体存储 → 任务 Completed。不上传也不删除 `source/<sha256>`（原片只归档），不进入 Queued，不分给 Worker；失败时对应阶段变红，点击重试。下面的「分发、排队、领取」只在关闭此设置时适用。 |
 | 确认编码 | 用户 | 转码设置与编辑（去广告、去水印等）已定稿，Confirm = Done。 |
 | 分发（Bucket 阶段） | MediaCenter | 归档存储是 R2/S3 → 归档完成即 Done（Worker 直接读归档对象）。归档存储是本地目录 → 上传 `source/<sha256>` 到该文件的流媒体存储（§5），记 `TranscodeJob.SourceStorageId`。设置「自动上传分发桶」开启时加入即上传，否则确认时上传，也可手动上传。 |
 | 排队 | MediaCenter | Confirm + Bucket 完成 → Queued。没有任何可用的流媒体存储时不发任务；文件所在媒体库未设置流媒体位置时，该任务留在队列并写明原因，不影响后面的任务。 |

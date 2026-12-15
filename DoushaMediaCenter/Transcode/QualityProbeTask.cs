@@ -7,8 +7,8 @@ using DoushaMediaCenter.Tasks;
 namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
-/// One quality measurement (sample spans or whole file). Runs one at a time (the encoder pool); the GPU variant holds
-/// the GPU slot of the editing tasks throughout, the CPU variant only for its VMAF. The result is saved in <see cref="QualityStore.Default"/>; a whole-file run keeps
+/// One quality measurement (sample spans or whole file). The encoder pool limits how many run at once; the GPU variant keeps
+/// editing tasks off the GPU throughout, the CPU variant only for its VMAF. The result is saved in <see cref="QualityStore.Default"/>; a whole-file run keeps
 /// its encode next to the record.
 /// </summary>
 public sealed class QualityProbeTask : TrackedTask
