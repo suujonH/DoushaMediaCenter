@@ -4,7 +4,7 @@
                        xmlns:settings="using:DoushaMediaCenter.Settings"
                        x:Class="DoushaMediaCenter.Views.SettingsWindow"
                        Title="设置"
-                       Width="860" Height="540" MinWidth="560" MinHeight="320"
+                       Width="1000" Height="540" MinWidth="560" MinHeight="320"
                        CanMinimize="False"
                        WindowStartupLocation="CenterOwner">
     <!-- Categories on the left, the chosen page on the right. -->
