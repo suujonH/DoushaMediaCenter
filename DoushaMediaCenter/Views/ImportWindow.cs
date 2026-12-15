@@ -197,8 +197,11 @@ public sealed class ImportWindow : ChromeWindow
         _timer.Start();
         _adoptionsChanged = () => Dispatcher.UIThread.Post(() =>
         {
-            if (!_closed)
-                ShowResults();
+            if (_closed)
+                return;
+            ShowResults();
+            foreach (var row in _rows)
+                _ = RefreshSettingAsync(row);
         });
         App.Current.Adoptions.Changed += _adoptionsChanged;
     }
@@ -222,7 +225,7 @@ public sealed class ImportWindow : ChromeWindow
         bar.Bind(Avalonia.Controls.Primitives.RangeBase.ValueProperty, new ReflectionBinding(nameof(ImportRow.Progress)));
         bar.Bind(ProgressBar.IsIndeterminateProperty, new ReflectionBinding(nameof(ImportRow.IsIndeterminate)));
         bar.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsBusy)));
-        // The chosen CRF's result next to the source bit rate; a click jumps to that quality and CRF.
+        // The set encode, else the chosen CRF's result, next to the source bit rate; a click jumps to that quality and CRF.
         var result = new Button
         {
             Background = Brushes.Transparent, BorderThickness = new Avalonia.Thickness(0), Padding = new Avalonia.Thickness(0),
@@ -234,6 +237,11 @@ public sealed class ImportWindow : ChromeWindow
         {
             if (result.DataContext is not ImportRow row)
                 return;
+            if (row.Setting is { } setting)
+            {
+                row.ChosenQuality = setting.Quality;
+                row.ChosenCrf = setting.Crf;
+            }
             _list.SelectedItems?.Clear();
             _list.SelectedItem = row;
             if (row == _shown)
@@ -441,11 +449,44 @@ public sealed class ImportWindow : ChromeWindow
         row.SettledAt = DateTime.UtcNow;
         row.SetProgress(false, 0, false,
             row.Group is { State: TaskState.Failed } failed ? $"读取失败：{failed.Error}" : SourceText(row));
+        _ = RefreshSettingAsync(row);
         if (row == _shown)
         {
             RefreshChart();
             FillQuality();
         }
+    }
+
+    /// <summary>Reads the file's saved setting and the bit rate and size of its encode, for the list.</summary>
+    private async Task RefreshSettingAsync(ImportRow row)
+    {
+        if (row is not { Settled: true, Sha256: { } sha })
+            return;
+        var turn = ++row.SettingTurn;
+        var current = row.Setting;
+        RowSetting? setting;
+        try
+        {
+            setting = await Task.Run(() =>
+            {
+                if (App.Current.Adoptions.Store.Get(sha) is not { State: not AdoptionState.Failed } a)
+                    return null;
+                if (current?.Id == a.Id)
+                    return current;
+                var record = QualityStore.Default.Load(new QualityKey(sha, a.Quality, a.Crf, a.Encoder));
+                return new RowSetting(a.Id, a.Quality, a.Crf, RowSetting.Describe(a.Crf, record));
+            });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            Log.Warning("Import", $"Could not read the setting of {row.Name}: {e.Message}");
+            return;
+        }
+        // A newer read is on its way.
+        if (_closed || turn != row.SettingTurn)
+            return;
+        row.Setting = setting;
+        UpdateRowResult(row);
     }
 
     // ---- bit rate chart ----
@@ -675,9 +716,14 @@ public sealed class ImportWindow : ChromeWindow
         _full.IsEnabled = ready && !done && !running;
     }
 
-    /// <summary>Shows the chosen CRF's result (full over sample, then newest) next to the row's source bit rate.</summary>
+    /// <summary>Shows the set encode, else the chosen CRF's result (full over sample, then newest), next to the row's source bit rate.</summary>
     private static void UpdateRowResult(ImportRow row)
     {
+        if (row.Setting is { } setting)
+        {
+            row.SetResult(setting.Text);
+            return;
+        }
         if (row.Sha256 is not { } sha || row.ChosenQuality is not { } quality || row.ChosenCrf is not { } crf)
         {
             row.SetResult("");
@@ -960,6 +1006,14 @@ public sealed class ImportWindow : ChromeWindow
     };
 }
 
+/// <summary>The encode set as a file's transcode, as the list shows it.</summary>
+internal sealed record RowSetting(string Id, string Quality, double Crf, string Text)
+{
+    internal static string Describe(double crf, QualityRecord? record) =>
+        $"✓ CRF {QualityProbe.CrfText(crf)}"
+        + (record is { Scope: ProbeScope.Full } ? $" · {record.Kbps:N0} kbps · {LibSize.Format(record.EstBytes)}" : "");
+}
+
 /// <summary>One dropped file; all members on the UI thread.</summary>
 public sealed class ImportRow : INotifyPropertyChanged
 {
@@ -1022,7 +1076,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
     public MetadataGroup? Group { get => _group; internal set => _group = value; }
 
-    /// <summary>The chosen CRF's test result, e.g. "CRF 22: 3,010 kbps"; empty when there is none.</summary>
+    /// <summary>The set encode ("✓ CRF 22 · 1,715 kbps · 494.7 MB"), else the chosen CRF's test result ("CRF 22: 3,010 kbps"), else empty.</summary>
     public string ResultText
     {
         get => _resultText;
@@ -1051,6 +1105,10 @@ public sealed class ImportRow : INotifyPropertyChanged
     // The quality and CRF picked for this file; memory only.
     internal string? ChosenQuality { get; set; }
     internal double? ChosenCrf { get; set; }
+
+    /// <summary>The saved setting; null when the file has none.</summary>
+    internal RowSetting? Setting { get; set; }
+    internal int SettingTurn { get; set; }
 
     internal void SetResult(string text) => ResultText = text;
 
