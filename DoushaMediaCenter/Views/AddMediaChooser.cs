@@ -46,6 +46,7 @@ public sealed class AddMediaChooser : ChromeWindow
         _scrape.IsCheckedChanged += (_, _) => UpdateMode();
         _site.SelectionChanged += (_, _) =>
             _id.PlaceholderText = _site.SelectedItem is SiteChoice { Example: { } example } ? $"例如 {example}" : "ID 或网址";
+        _id.TextChanged += (_, _) => SelectSiteOfAddress();
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(16, 5) };
         cancel.Click += (_, _) => Close(null);
         _ok.Click += async (_, _) => await ConfirmAsync();
@@ -68,6 +69,7 @@ public sealed class AddMediaChooser : ChromeWindow
             _id.Focus();
             await _service.LoadProvidersAsync();
             LoadSites();
+            SelectSiteOfAddress();
         };
         Closed += (_, _) => _busy?.Cancel();
     }
@@ -101,6 +103,14 @@ public sealed class AddMediaChooser : ChromeWindow
         _site.ItemsSource = sites;
         _site.SelectedItem = sites.FirstOrDefault(s => s.Key == current) ?? sites.FirstOrDefault();
         _status.Text = sites.Count > 0 ? "" : "没有可用的数据来源：在 设置 › 刮削 填 TMDb API Key";
+    }
+
+    /// <summary>A pasted address selects its site when that is in the list.</summary>
+    private void SelectSiteOfAddress()
+    {
+        var sites = _site.Items.OfType<SiteChoice>().ToList();
+        if (ScrapeAddress.FindProvider(_id.Text, sites.Select(s => s.Key)) is { } key)
+            _site.SelectedItem = sites.First(s => s.Key == key);
     }
 
     private void UpdateMode() => _scrapeSection.IsVisible = _scrape.IsChecked == true;

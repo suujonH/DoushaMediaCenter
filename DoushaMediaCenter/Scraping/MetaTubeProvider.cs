@@ -124,6 +124,13 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
 
     public async Task<ScrapedMetadata> GetByIdAsync(string id, CancellationToken cancellationToken = default)
     {
+        if (ScrapeAddress.Parse(id) is { } address)
+        {
+            // The server's search takes an address too and answers with the one work behind it.
+            id = ScrapeAddress.FanzaId(address)
+                ?? (await SearchAsync(ScrapeAddress.ForServer(address), null, cancellationToken).ConfigureAwait(false)).FirstOrDefault()?.Id
+                ?? throw new InvalidOperationException("网址里没有找到作品");
+        }
         var (prov, mid) = MetaTubeClient.SplitId(provider, id);
         var m = await client.GetInfoAsync(prov, mid, cancellationToken).ConfigureAwait(false);
         var actual = m.Str("provider") ?? prov;
