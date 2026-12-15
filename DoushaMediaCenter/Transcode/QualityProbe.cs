@@ -575,14 +575,14 @@ public static class QualityProbe
     }
 
     /// <summary>
-    /// NVENC at its best quality; the CRF number is used as -cq. uhq (HEVC only) brings its own B-frames, references and
+    /// NVENC; the CRF number is used as -cq. With uhq a preset above p5 changes little. uhq (HEVC only) brings its own B-frames, references and
     /// temporal filter, so those are not set.
     /// </summary>
     internal static List<string> GpuArgs(TranscodePlan plan, VideoRung rung, double crf)
     {
         var hevc = rung.Codec != "h264";
         var args = KeyframeArgs(plan);
-        args.AddRange(["-c:v", hevc ? "hevc_nvenc" : "h264_nvenc", "-preset", "p7", "-tune", hevc ? "uhq" : "hq",
+        args.AddRange(["-c:v", hevc ? "hevc_nvenc" : "h264_nvenc", "-preset", "p5", "-tune", hevc ? "uhq" : "hq",
             "-multipass", "fullres", "-rc-lookahead", "32", "-spatial_aq", "1", "-temporal_aq", "1", "-rc", "vbr",
             "-cq", CrfText(crf), "-b:v", "0", "-profile:v", hevc ? "main10" : "high"]);
         if (rung.MaxKbps > 0)

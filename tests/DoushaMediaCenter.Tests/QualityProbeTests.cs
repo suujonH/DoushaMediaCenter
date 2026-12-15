@@ -90,7 +90,7 @@ public sealed class QualityProbeTests : IDisposable
     {
         var hevc = QualityProbe.GpuArgs(Plan(), Rung("h265", maxKbps: 6000), 24);
         Assert.Equal(["-force_key_frames", "expr:gte(t,n_forced*6)", "-g", "99999", "-forced-idr", "1",
-            "-c:v", "hevc_nvenc", "-preset", "p7", "-tune", "uhq", "-multipass", "fullres", "-rc-lookahead", "32",
+            "-c:v", "hevc_nvenc", "-preset", "p5", "-tune", "uhq", "-multipass", "fullres", "-rc-lookahead", "32",
             "-spatial_aq", "1", "-temporal_aq", "1", "-rc", "vbr", "-cq", "24", "-b:v", "0", "-profile:v", "main10",
             "-maxrate", "6000k", "-bufsize", "12000k"], hevc);
         var avc = QualityProbe.GpuArgs(Plan(), Rung("h264", maxKbps: 0), 24.5);
