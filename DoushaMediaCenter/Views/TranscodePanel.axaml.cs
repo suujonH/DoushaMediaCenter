@@ -333,8 +333,7 @@ public partial class TranscodePanel : UserControl
         EmptyText.IsVisible = _rows.Count == 0;
         EmptyText.Text = _scope != null && _jobs.Count > 0 ? "这里没有视频" : "把视频文件拖到这里";
         if (!Summary.Text?.StartsWith("正在") ?? true)
-            Summary.Text = string.Join(" · ", jobs.GroupBy(j => j.State).OrderBy(g => g.Key)
-                .Select(g => $"{JobRow.StateName(g.Key)} {g.Count()}"));
+            Summary.Text = JobSummary.Of(jobs);
     }
 
     /// <summary>How fast the job is encoded on this computer right now; null if it is not, or a worker does it (Running).</summary>

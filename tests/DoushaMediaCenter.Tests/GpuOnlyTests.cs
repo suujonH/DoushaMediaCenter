@@ -171,6 +171,31 @@ public sealed class GpuOnlyTests : IDisposable
     }
 
     [Fact]
+    public void The_summary_follows_the_stages_of_a_started_job()
+    {
+        var id = Add(confirm: false);
+        string Summary() => Views.JobSummary.Of(Store.List());
+        Assert.Equal("待开始 1", Summary());
+
+        // Encoded and packaged before 开始: the transcode stage is done.
+        _adoptions.Store.Put(PutPackage(id) with { State = AdoptionState.Packaging });
+        Store.SetStage(id, new StageRecord(JobStage.Confirm, StageState.Done));
+        Store.SetState(id, JobState.Archiving);
+        Assert.Equal("等待转码 1", Summary());
+        _adoptions.CheckNow();
+        Assert.Equal(StageState.Done, Store.Get(id)!.Stage(JobStage.Transcode).State);
+
+        Store.SetStage(id, new StageRecord(JobStage.Archive, StageState.Running, 43));
+        Assert.Equal("归档中 1", Summary());
+        Store.SetStage(id, new StageRecord(JobStage.Archive, StageState.Done, 100));
+        Assert.Equal("等待上传 1", Summary());
+        Store.SetStage(id, new StageRecord(JobStage.Process, StageState.Running, 0));
+        Assert.Equal("上传中 1", Summary());
+        Store.SetState(id, JobState.Completed);
+        Assert.Equal("已完成 1", Summary());
+    }
+
+    [Fact]
     public async Task Packaging_ended_by_a_shutdown_is_not_a_failure()
     {
         var id = Add();

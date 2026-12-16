@@ -75,7 +75,9 @@ public sealed partial class AdoptionService
     {
         if (Store.Get(job.Sha256) is { State: not AdoptionState.Failed } record && record.JobId == job.Id)
         {
-            // Set already; what is left is packaging and uploading.
+            // Set already (perhaps before 开始); what is left is packaging and uploading.
+            if (job.Stage(JobStage.Transcode).State == StageState.NotStarted)
+                Transcode.Store.SetStage(job.Id, new StageRecord(JobStage.Transcode, StageState.Done, 100));
             if (record.State == AdoptionState.Uploaded)
                 Transcode.CompleteLocal(job.Id);
             else if (record.State != AdoptionState.Superseded)
