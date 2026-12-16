@@ -5,7 +5,7 @@ using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Views;
 
-/// <summary>Lists the tasks of a <see cref="TaskCenter"/>: progress, live message, start/end times.</summary>
+/// <summary>Lists the rows of a <see cref="TaskBoard"/>, one per media: progress, live message, start/end times, and its stages.</summary>
 public partial class TasksPanel : UserControl
 {
     public static readonly IValueConverter StateText = new FuncValueConverter<TaskState, string>(state => state switch
@@ -51,8 +51,6 @@ public partial class TasksPanel : UserControl
             text += $" · 开始 {started:HH:mm:ss}";
         if (times[2] is { } ended)
             text += $" · 结束 {ended:HH:mm:ss}";
-        if (times[1] is { } s && times[2] is { } e)
-            text += $" · 用时 {FormatDuration(e - s)}";
         return text;
     });
 
@@ -66,16 +64,20 @@ public partial class TasksPanel : UserControl
     public TasksPanel(TaskCenter center)
     {
         InitializeComponent();
-        DataContext = center;
-        CancelCommand = new RelayCommand(p => (p as TrackedTask)?.Cancel());
+        DataContext = center.Board;
+        CancelCommand = new RelayCommand(p =>
+        {
+            (p as TaskRow)?.Cancel();
+            (p as TrackedTask)?.Cancel();
+        });
         ClearButton.Click += (_, _) => center.ClearFinished();
-        center.Tasks.CollectionChanged += (_, _) => UpdateEmpty(center);
+        center.Board.Rows.CollectionChanged += (_, _) => UpdateEmpty(center);
         UpdateEmpty(center);
     }
 
     public ICommand CancelCommand { get; }
 
-    private void UpdateEmpty(TaskCenter center) => EmptyText.IsVisible = center.Tasks.Count == 0;
+    private void UpdateEmpty(TaskCenter center) => EmptyText.IsVisible = center.Board.Rows.Count == 0;
 
     private sealed class RelayCommand(Action<object?> execute) : ICommand
     {

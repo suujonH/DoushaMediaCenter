@@ -85,6 +85,10 @@ public sealed partial class TranscodeService
 internal sealed class DeleteSourceFileTask(TranscodeService service, TranscodeJobRecord job, string path, Action<bool> finished)
     : TrackedTask(TaskKind.Hash, "删除源文件 · " + job.FileName)
 {
+    public override string? MediaName => job.FileName;
+    public override string? MediaSha256 => job.Sha256;
+    public override string StageName => "删除源文件";
+
     public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Disk(path)];
 
     public override double Weight => job.SourceSize;

@@ -24,6 +24,9 @@ public sealed class MetadataGroup : TaskGroup
 
     public sealed record Stores(FileStore Files, MediaInfoStore MediaInfo, PacketSizeStore Packets);
 
+    public override string? MediaName => Title;
+    public override string? MediaSha256 => Sha256;
+
     public string FilePath { get; }
     public Stores Store { get; }
 

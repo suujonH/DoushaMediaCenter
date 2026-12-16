@@ -51,6 +51,10 @@ public sealed class ArchiveTask(TranscodeStore store, FileStore files, Transcode
     StorageRecord record, string key, string? localPath, Action finished)
     : StageTask(TaskKind.Upload, "归档 · " + job.FileName)
 {
+    public override string? MediaName => job.FileName;
+    public override string? MediaSha256 => job.Sha256;
+    public override string StageName => "归档";
+
     public override IReadOnlyList<string> Pools { get; } =
         [ResourcePools.Transfer, ResourcePools.Disk(storage.LocalPathOf(key) ?? localPath ?? key)];
 
@@ -107,6 +111,10 @@ public sealed class ArchiveTask(TranscodeStore store, FileStore files, Transcode
 public sealed class UploadSourceTask(TranscodeStore store, TranscodeJobRecord job, IStorageClient bucket, string storageId,
     string? archiveLocalPath, string? localPath, Action finished) : StageTask(TaskKind.Upload, "上传源文件 · " + job.FileName)
 {
+    public override string? MediaName => job.FileName;
+    public override string? MediaSha256 => job.Sha256;
+    public override string StageName => "上传源文件";
+
     // No Disk pool: the upload runs beside the archive copy of the same file.
     public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Transfer];
 

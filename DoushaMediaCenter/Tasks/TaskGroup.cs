@@ -16,9 +16,6 @@ public class TaskGroup(TaskKind kind, string title) : TrackedTask(kind, title)
     /// <summary>Children in the order they were added. UI thread only.</summary>
     public ObservableCollection<TrackedTask> Children { get; } = [];
 
-    /// <summary>Unfolded in the task center; kept here because a move in the list makes a new view.</summary>
-    public bool IsExpanded { get; set; }
-
     /// <summary>Children as the scheduler sees them; guarded by the scheduler's lock.</summary>
     internal List<TrackedTask> Members { get; } = [];
 

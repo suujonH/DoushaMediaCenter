@@ -12,6 +12,10 @@ namespace DoushaMediaCenter.Transcode.Adopt;
 internal sealed class AdoptPackageTask(AdoptionService owner, AdoptionRecord record, PackageInput input, string fileName)
     : TrackedTask(TaskKind.Encode, "打包本机转码 · " + fileName)
 {
+    public override string? MediaName => fileName;
+    public override string? MediaSha256 => record.Sha256;
+    public override string StageName => "打包";
+
     protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
     {
         try
@@ -52,6 +56,10 @@ internal sealed class AdoptPackageTask(AdoptionService owner, AdoptionRecord rec
 internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord record, StorageRecord storage, string fileName)
     : TrackedTask(TaskKind.Upload, "上传本机转码 · " + fileName)
 {
+    public override string? MediaName => fileName;
+    public override string? MediaSha256 => record.Sha256;
+    public override string StageName => "上传";
+
     public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Transfer];
 
     protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)

@@ -30,6 +30,7 @@ public sealed class QualityProbeTask : TrackedTask
     {
         Key = key;
         Scope = scope;
+        MediaName = fileName;
         _source = source;
         _plan = plan;
         _rung = rung;
@@ -41,6 +42,13 @@ public sealed class QualityProbeTask : TrackedTask
     public override IReadOnlyList<string> Pools { get; } = [ResourcePools.Encoder];
 
     public override double Weight => Scope == ProbeScope.Sample ? 1 : Math.Max(1, _duration);
+
+    public override string? MediaName { get; }
+    public override string? MediaSha256 => Key.Sha256;
+    public override string StageName => $"{StageKey} {_rung.Height}p CRF {Key.Crf}";
+
+    /// <summary>Another quality is the same stage done again.</summary>
+    internal override string StageKey => Scope == ProbeScope.Sample ? "测试画质" : "编码";
 
     public QualityKey Key { get; }
 

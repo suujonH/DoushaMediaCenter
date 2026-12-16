@@ -14,6 +14,7 @@ public sealed class PacketSizesTask : TrackedTask
     private PacketSizesTask(string sha256, string path, string fileName) : base(TaskKind.Analyze, "统计帧大小 · " + fileName)
     {
         Sha256 = sha256;
+        MediaName = fileName;
         _path = path;
         _size = File.Exists(path) ? new FileInfo(path).Length : 1;
         Pools = [ResourcePools.Disk(path), ResourcePools.Ffprobe];
@@ -36,6 +37,10 @@ public sealed class PacketSizesTask : TrackedTask
         Running.TryGetValue(sha256, out var task) && task.IsActive ? task : null;
 
     public string Sha256 { get; }
+
+    public override string? MediaName { get; }
+    public override string? MediaSha256 => Sha256;
+    public override string StageName => "统计帧大小";
 
     /// <summary>Set when the task completed.</summary>
     public PacketSizes? Result { get; private set; }

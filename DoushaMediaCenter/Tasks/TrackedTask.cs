@@ -70,6 +70,18 @@ public abstract class TrackedTask : INotifyPropertyChanged
     public DateTimeOffset CreatedAt { get; }
     public TaskPriority Priority { get; init; }
 
+    /// <summary>File name of the media the task works on; null if it is about none.</summary>
+    public virtual string? MediaName => null;
+
+    /// <summary>The content of that media; null while not hashed yet. Tasks of one media share a row in the task center.</summary>
+    public virtual string? MediaSha256 => null;
+
+    /// <summary>What the task does to its media, shown under the file name.</summary>
+    public virtual string StageName => Title;
+
+    /// <summary>A new stage replaces a finished one of the media with the same key.</summary>
+    internal virtual string StageKey => StageName;
+
     /// <summary>The group this task belongs to, or null for a top-level task.</summary>
     public TaskGroup? Parent { get; internal set; }
 
@@ -127,14 +139,18 @@ public abstract class TrackedTask : INotifyPropertyChanged
     /// <summary>Runs on a thread-pool thread; report through <paramref name="progress"/>, honour the token.</summary>
     protected internal abstract Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken);
 
-    internal void MarkRunning() => Dispatcher.UIThread.Post(() =>
+    internal void MarkRunning() => Dispatcher.UIThread.Post(ApplyRunning);
+
+    internal void MarkFinished(TaskState state, string? error = null) => Dispatcher.UIThread.Post(() => ApplyFinished(state, error));
+
+    internal void ApplyRunning()
     {
         State = TaskState.Running;
         StartedAt ??= DateTimeOffset.Now;
         WaitReason = null;
-    });
+    }
 
-    internal void MarkFinished(TaskState state, string? error = null) => Dispatcher.UIThread.Post(() =>
+    internal void ApplyFinished(TaskState state, string? error = null)
     {
         State = state;
         EndedAt = DateTimeOffset.Now;
@@ -143,7 +159,7 @@ public abstract class TrackedTask : INotifyPropertyChanged
         if (state == TaskState.Completed)
             Progress = 1;
         _completion.TrySetResult(state);
-    });
+    }
 
     internal void ShowWaitReason(string? reason) => Dispatcher.UIThread.Post(() =>
     {
