@@ -75,7 +75,7 @@
                             <Border Padding="12,8" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                                     BorderThickness="0,0,0,1">
                                 <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
-                                    <ToggleButton x:Name="Expander" Classes="expander" VerticalAlignment="Center">
+                                    <ToggleButton x:Name="Expander" Classes="expander" IsChecked="{Binding IsExpanded, Mode=TwoWay}" VerticalAlignment="Center">
                                         <Path Data="M 0,0 L 5,4 L 0,8 Z" Fill="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                                               Width="5" Height="8" Stretch="Fill" />
                                     </ToggleButton>
