@@ -100,6 +100,8 @@ public sealed class VideoMergeTests
         if (await MakeAsync(t, first, codec: ["-c:v", "libx264", "-r", firstRate]) is not { } a)
             return;
         var b = (await MakeAsync(t, second, seconds: "3", codec: ["-c:v", "libx264", "-r", secondRate]))!;
+        Assert.Equal(Rate(firstRate), a.FrameRate, 0.01);
+        Assert.Equal(Rate(secondRate), b.FrameRate, 0.01);
         var output = Path.Combine(t.Directory, "out" + VideoMerge.ExtensionFor([a, b]));
         await MergeAsync(t, output, a, b);
         foreach (var stream in new[] { "v:0", "a:0" })
@@ -109,6 +111,8 @@ public sealed class VideoMergeTests
             Assert.Equal(expected.Length, times.Length);
             Assert.All(expected.Zip(times), p => Assert.Equal(p.First, p.Second, 0.05));  // one audio packet may move at the join
         }
+
+        static double Rate(string text) => text.EndsWith("/1001") ? double.Parse(text[..^5]) / 1001 : double.Parse(text);
     }
 
     [Fact]

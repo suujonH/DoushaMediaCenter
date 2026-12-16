@@ -9,7 +9,8 @@ public sealed record MergeTrack(int Index, string Type, string Codec, string Sig
     string TimeBase);
 
 /// <summary>A file to be merged: its tracks without covers, attachments and data.</summary>
-public sealed record MergeSource(string Path, double Duration, int Width, int Height, int Rotation, string PixelFormat,
+/// <param name="FrameRate">Frames per second, 0 when unknown.</param>
+public sealed record MergeSource(string Path, double Duration, int Width, int Height, int Rotation, string PixelFormat, double FrameRate,
     IReadOnlyList<MergeTrack> Tracks, IReadOnlyList<(int Index, string Name)> Attachments)
 {
     public string Name => System.IO.Path.GetFileName(Path);
@@ -34,6 +35,7 @@ public static class VideoMerge
         var attachments = new List<(int, string)>();
         int width = 0, height = 0, rotation = 0;
         var pixels = "";
+        var frameRate = 0.0;
         foreach (var s in MediaTracks.Items(doc.RootElement, "streams"))
         {
             var index = (int)MediaTracks.Number(s, "index");
@@ -53,6 +55,7 @@ public static class VideoMerge
                 width = (int)MediaTracks.Number(s, "width");
                 height = (int)MediaTracks.Number(s, "height");
                 pixels = MediaTracks.Str(s, "pix_fmt") ?? "";
+                frameRate = Rate(MediaTracks.Str(s, "avg_frame_rate")) is > 0 and var average ? average : Rate(MediaTracks.Str(s, "r_frame_rate"));
                 foreach (var side in MediaTracks.Items(s, "side_data_list"))
                     rotation = side.TryGetProperty("rotation", out var r) && r.TryGetInt32(out var angle) ? angle : rotation;
             }
@@ -64,7 +67,11 @@ public static class VideoMerge
             throw new InvalidOperationException("读不到时长");
         if (width == 0)
             throw new InvalidOperationException("没有视频画面");
-        return new MergeSource(path, duration, width, height, rotation, pixels, tracks, attachments);
+        return new MergeSource(path, duration, width, height, rotation, pixels, frameRate, tracks, attachments);
+
+        static double Rate(string? text) =>
+            text?.Split('/') is [var a, var b] && double.TryParse(a, NumberStyles.Float, Inv, out var num) && double.TryParse(b, NumberStyles.Float, Inv, out var den) && den > 0
+                ? num / den : 0;
     }
 
     /// <summary>Why these files cannot be merged without encoding; null when they can.</summary>

@@ -140,7 +140,8 @@ public sealed class MergePage : UserControl
     {
         var item = _items[index];
         var detail = item.Error ?? (item.Source is { } s
-            ? $"{s.Width}×{s.Height} · {s.Video!.Codec.ToUpperInvariant()} · {Time(s.Duration)}" : "正在读取");
+            ? $"{s.Width}×{s.Height} · {(s.FrameRate > 0 ? string.Create(CultureInfo.InvariantCulture, $"{s.FrameRate:0.##} fps · ") : "")}{s.Video!.Codec.ToUpperInvariant()} · {Time(s.Duration)}"
+            : "正在读取");
         var number = new TextBlock { Text = (index + 1).ToString(CultureInfo.InvariantCulture), Width = 28, Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center };
         var text = new StackPanel
         {
