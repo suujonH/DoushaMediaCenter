@@ -190,7 +190,6 @@ public static class QualityProbe
     // ---- whole file: compared segment by segment while it is being encoded ----
 
     private const string FullFile = "full.mp4";
-    private const float DoubtfulVmaf = 60;
     /// <summary>Segments compared at once when comparing falls behind (starting the tool takes longer than one segment).</summary>
     private const int MaxBatch = 6;
 
@@ -331,9 +330,6 @@ public static class QualityProbe
         var vmaf = live.Scores();
         // The scores hold only when the frames really were paired: same number, and the encode starts where the source does.
         var paired = file.Count > 1 && vmaf.Length == file.Count && Math.Abs(begun - first) < (file[1].Time - file[0].Time) / 2;
-        // One frame off scores 20 to 40 whatever the quality: a low result behind the first segment is checked without seeking.
-        if (measures && paired && parts.Count > 1 && vmaf.Skip(parts[1].Start).Where(v => !float.IsNaN(v)).DefaultIfEmpty(100).Average() < DoubtfulVmaf)
-            paired = false;
         if ((!measures || !paired) && HasVmafTool())
         {
             Log.Warning("Quality", "分段 VMAF 不可用，改为整片计算");
