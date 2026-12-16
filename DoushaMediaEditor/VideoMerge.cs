@@ -5,7 +5,8 @@ using System.Text.Json;
 namespace DoushaMediaEditor;
 
 /// <param name="Signature">What has to be equal for the packets of two files to go into one track.</param>
-public sealed record MergeTrack(int Index, string Type, string Codec, string Signature, string? Language, string? Title, bool IsDefault, bool IsForced);
+public sealed record MergeTrack(int Index, string Type, string Codec, string Signature, string? Language, string? Title, bool IsDefault, bool IsForced,
+    string TimeBase);
 
 /// <summary>A file to be merged: its tracks without covers, attachments and data.</summary>
 public sealed record MergeSource(string Path, double Duration, int Width, int Height, int Rotation, string PixelFormat,
@@ -56,7 +57,7 @@ public static class VideoMerge
                     rotation = side.TryGetProperty("rotation", out var r) && r.TryGetInt32(out var angle) ? angle : rotation;
             }
             tracks.Add(new MergeTrack(index, type, codec, signature, MediaTracks.Str(tags, "language"), MediaTracks.Str(tags, "title"),
-                MediaTracks.Number(flags, "default") == 1, MediaTracks.Number(flags, "forced") == 1));
+                MediaTracks.Number(flags, "default") == 1, MediaTracks.Number(flags, "forced") == 1, MediaTracks.Str(s, "time_base") ?? ""));
         }
         var format = doc.RootElement.TryGetProperty("format", out var f) ? f : default;
         if (!double.TryParse(MediaTracks.Str(format, "duration"), NumberStyles.Float, Inv, out var duration) || duration <= 0)
@@ -124,8 +125,10 @@ public static class VideoMerge
         {
             var kept = Kept(sources);
             var inBand = kept[0].Codec == "hevc" && await ParametersDifferAsync(sources, ct);
-            var copyFrom = inBand ? 0.5 : 0;
-            var files = inBand ? await WithParametersAsync(sources, kept, temp, mp4 ? ".mp4" : ".mkv", p => onProgress?.Invoke(copyFrom * p), ct)
+            // The concat demuxer reads the times of every file in the first one's time base.
+            var copies = inBand || sources.Any(s => !Kept(sources, s).Select(t => t.TimeBase).SequenceEqual(kept.Select(t => t.TimeBase)));
+            var copyFrom = copies ? 0.5 : 0;
+            var files = copies ? await CopiesAsync(sources, inBand, mp4, temp, p => onProgress?.Invoke(copyFrom * p), ct)
                 : sources.Select(s => s.Path).ToList();
 
             // The same lengths place the files and their chapters.
@@ -154,7 +157,7 @@ public static class VideoMerge
             foreach (var s in fontFiles)
                 args.AddRange(["-i", s.Path]);
             for (var i = 0; i < kept.Count; i++)
-                args.AddRange(["-map", $"0:{(inBand ? i : kept[i].Index).ToString(Inv)}"]);
+                args.AddRange(["-map", $"0:{(copies ? i : kept[i].Index).ToString(Inv)}"]);
             foreach (var f in fonts)
                 args.AddRange(["-map", $"{(fontFiles.IndexOf(f.Source) + 2).ToString(Inv)}:{f.Index.ToString(Inv)}"]);
             args.AddRange(["-c", "copy", "-map_metadata", "1", "-map_metadata:s", "-1", "-map_chapters", "1"]);
@@ -207,18 +210,27 @@ public static class VideoMerge
         return sets.Count > 1;
     }
 
-    /// <summary>Copies of the files with their parameter sets in front of every key frame; they hold only the kept tracks.</summary>
-    private static async Task<List<string>> WithParametersAsync(IReadOnlyList<MergeSource> sources, List<MergeTrack> kept, string directory, string extension,
+    /// <summary>
+    /// Copies of the files that hold only the kept tracks, all with the same time bases; <paramref name="inBand"/>: with their
+    /// parameter sets in front of every key frame.
+    /// </summary>
+    private static async Task<List<string>> CopiesAsync(IReadOnlyList<MergeSource> sources, bool inBand, bool mp4, string directory,
         Action<double> onProgress, CancellationToken ct)
     {
+        List<string> options = ["-c", "copy", "-map_chapters", "-1"];
+        if (inBand)
+            options.AddRange(["-bsf:v", "hevc_mp4toannexb"]);
+        // Matroska always counts milliseconds, MP4 audio the samples.
+        if (mp4)
+            options.AddRange(["-video_track_timescale", CommonTimescale(sources.Select(s => s.Video!.TimeBase)).ToString(Inv)]);
         var files = new List<string>();
         var total = sources.Sum(s => s.Duration);
         var done = 0.0;
         foreach (var s in sources)
         {
-            var file = Path.Combine(directory, files.Count.ToString(Inv) + extension);
+            var file = Path.Combine(directory, files.Count.ToString(Inv) + (mp4 ? ".mp4" : ".mkv"));
             await MediaTracks.RunAsync("ffmpeg", ["-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-nostats", "-i", s.Path,
-                .. kept.SelectMany(t => new[] { "-map", $"0:{t.Index.ToString(Inv)}" }), "-c", "copy", "-map_chapters", "-1", "-bsf:v", "hevc_mp4toannexb", file],
+                .. Kept(sources, s).SelectMany(t => new[] { "-map", $"0:{t.Index.ToString(Inv)}" }), .. options, file],
                 line =>
                 {
                     if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.AsSpan(12), NumberStyles.Integer, Inv, out var us) && us >= 0)
@@ -228,6 +240,21 @@ public static class VideoMerge
             done += s.Duration;
         }
         return files;
+    }
+
+    /// <summary>Ticks per second in which the times of all "1/n" time bases are whole; 90000 when there is no reasonable one.</summary>
+    internal static int CommonTimescale(IEnumerable<string> timeBases)
+    {
+        long common = 1;
+        foreach (var text in timeBases.Distinct())
+        {
+            if (!text.StartsWith("1/", StringComparison.Ordinal) || !int.TryParse(text.AsSpan(2), NumberStyles.None, Inv, out var scale) || scale <= 0)
+                return 90000;
+            common *= scale / (long)System.Numerics.BigInteger.GreatestCommonDivisor(common, scale);
+            if (common > 100_000_000)
+                return 90000;
+        }
+        return (int)common;
     }
 
     private static long Ms(double seconds) => (long)Math.Round(seconds * 1000);
@@ -241,8 +268,9 @@ public static class VideoMerge
             throw new InvalidOperationException("合并后的文件与原文件不一致");
         foreach (var start in starts.Skip(1))
         {
+            // Not the null muxer: it also complains about frames with equal times, as at a join or after a change of frame rate.
             var errors = await MediaTracks.RunAsync("ffmpeg", ["-v", "error", "-nostdin", "-ss", Math.Max(0, start - 0.5).ToString("0.###", Inv), "-i", file,
-                "-map", "0:v:0", "-t", "1.5", "-f", "null", "-"], null, ct);
+                "-map", "0:v:0", "-t", "1.5", "-fps_mode", "passthrough", "-f", "md5", "-"], null, ct);
             if (errors.Length > 0)
                 throw new InvalidOperationException($"这些视频的编码参数不兼容，不转码无法合并：{errors}");
         }

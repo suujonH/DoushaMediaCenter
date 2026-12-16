@@ -84,6 +84,41 @@ public sealed class VideoMergeTests
         Assert.Empty(Directory.GetDirectories(Path.Combine(t.Directory, "work", "merge")));
     }
 
+    private static async Task<double[]> TimesAsync(string path, string stream) =>
+        [.. (await RunAsync("ffprobe", Path.GetDirectoryName(path)!, "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time", "-of", "csv=p=0", path))!
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => double.Parse(l.Trim().Trim(','), System.Globalization.CultureInfo.InvariantCulture)).Order()];
+
+    [Theory]
+    [InlineData("a.mkv", "30", "b.mkv", "60")]
+    [InlineData("a.mp4", "30", "b.mp4", "60")]
+    [InlineData("a.mp4", "30", "b.mp4", "24")]
+    [InlineData("a.mp4", "24", "b.mp4", "30000/1001")]
+    [InlineData("a.mp4", "60000/1001", "b.mkv", "25")]
+    public async Task Files_of_different_frame_rates_keep_their_times(string first, string firstRate, string second, string secondRate)
+    {
+        using var t = new TempDirectory();
+        if (await MakeAsync(t, first, codec: ["-c:v", "libx264", "-r", firstRate]) is not { } a)
+            return;
+        var b = (await MakeAsync(t, second, seconds: "3", codec: ["-c:v", "libx264", "-r", secondRate]))!;
+        var output = Path.Combine(t.Directory, "out" + VideoMerge.ExtensionFor([a, b]));
+        await MergeAsync(t, output, a, b);
+        foreach (var stream in new[] { "v:0", "a:0" })
+        {
+            var expected = (await TimesAsync(a.Path, stream)).Concat((await TimesAsync(b.Path, stream)).Select(x => x + a.Duration)).ToArray();
+            var times = await TimesAsync(output, stream);
+            Assert.Equal(expected.Length, times.Length);
+            Assert.All(expected.Zip(times), p => Assert.Equal(p.First, p.Second, 0.05));  // one audio packet may move at the join
+        }
+    }
+
+    [Fact]
+    public void The_common_timescale_holds_every_time()
+    {
+        Assert.Equal(61440, VideoMerge.CommonTimescale(["1/15360", "1/12288"]));
+        Assert.Equal(30000, VideoMerge.CommonTimescale(["1/30000", "1/30000"]));
+        Assert.Equal(90000, VideoMerge.CommonTimescale(["1/10000019", "1/30011"]));
+    }
+
     [Fact]
     public async Task Other_resolutions_and_codecs_are_refused()
     {
