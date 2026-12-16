@@ -223,45 +223,6 @@ public sealed class GpuOnlyTests : IDisposable
     }
 
     [Fact]
-    public void A_failed_job_goes_once_the_file_has_a_newer_one()
-    {
-        var old = Add(confirm: false);
-        _service.FailLocal(old, JobStage.Process, "打包失败：ffmpeg 失败：");
-        _adoptions.CheckNow();
-        Assert.NotNull(Store.Get(old));  // still the latest
-
-        // Until the new job has taken over the setting, the old one's package is needed.
-        var record = PutPackage(old);
-        Thread.Sleep(5);
-        var id = Add(confirm: false);
-        Assert.NotEqual(old, id);
-        _adoptions.CheckNow();
-        Assert.NotNull(Store.Get(old));
-
-        _adoptions.Store.Put(record with { JobId = id });
-        _adoptions.CheckNow();
-        Assert.Null(Store.Get(old));
-        Assert.NotNull(Store.Get(id));
-        Assert.Equal((AdoptionState.Ready, id), (_adoptions.Store.Get(_sha)!.State, _adoptions.Store.Get(_sha)!.JobId));
-        Assert.True(Directory.Exists(record.PackagePath));
-        Assert.True(File.Exists(_source));
-    }
-
-    [Fact]
-    public void A_failed_setting_goes_with_its_old_job()
-    {
-        var old = Add(confirm: false);
-        _adoptions.Store.Put(PutPackage(old) with { State = AdoptionState.Failed });
-        _service.FailLocal(old, JobStage.Process, "x");
-        Thread.Sleep(5);
-        var id = Add(confirm: false);
-        _adoptions.CheckNow();
-        Assert.Null(Store.Get(old));
-        Assert.Null(_adoptions.Store.Get(_sha));
-        Assert.NotNull(Store.Get(id));
-    }
-
-    [Fact]
     public async Task Jobs_started_for_a_worker_change_over()
     {
         var id = Add(confirm: false);

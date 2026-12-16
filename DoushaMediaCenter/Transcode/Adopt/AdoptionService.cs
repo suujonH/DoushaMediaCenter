@@ -222,31 +222,7 @@ public sealed partial class AdoptionService
                 Log.Warning("Adopt", $"Checking {r.Sha256} failed: {e.Message}");
             }
         }
-        DropReplacedFailures();
         CheckEncodes();
-    }
-
-    /// <summary>Takes failed jobs off the list once their file has a newer job. Only the record goes: files, archive and stream stay.</summary>
-    private void DropReplacedFailures()
-    {
-        foreach (var jobs in Transcode.Store.List().GroupBy(j => j.Sha256))
-        {
-            if (jobs.Where(j => j.State != JobState.Canceled).MaxBy(j => j.CreatedAt) is not { } latest)
-                continue;
-            foreach (var old in jobs.Where(j => j.State == JobState.Failed && j.CreatedAt < latest.CreatedAt))
-            {
-                // A live setting of the old job would be forgotten with it: wait until the new job has taken over.
-                if (Store.Get(old.Sha256) is { } record && record.JobId == old.Id)
-                {
-                    if (record.State != AdoptionState.Failed)
-                        continue;
-                    Store.Delete(old.Sha256, record.Id);
-                    DeleteDirectory(record.PackagePath);
-                }
-                if (Transcode.Store.DeleteFailed(old.Id))
-                    Log.Info("Transcode", $"已清除 {old.FileName} 的旧失败记录");
-            }
-        }
     }
 
     /// <summary>Replaceable in tests.</summary>
