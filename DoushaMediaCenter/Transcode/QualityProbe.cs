@@ -190,6 +190,7 @@ public static class QualityProbe
     // ---- whole file: compared segment by segment while it is being encoded ----
 
     private const string FullFile = "full.mp4";
+    private const float DoubtfulVmaf = 60;
     /// <summary>Segments compared at once when comparing falls behind (starting the tool takes longer than one segment).</summary>
     private const int MaxBatch = 6;
 
@@ -320,13 +321,19 @@ public static class QualityProbe
 
         onProgress(live.Progress, "合并整片");
         // -copyts: a picture that starts later than the sound stays that late.
-        await RunFfmpegAsync([.. Head(), "-copyts", "-i", await work.JoinAsync(ct), "-map", "0:v:0", "-c", "copy", FullFile], temp, _ => { }, ct);
+        var joined = await work.JoinAsync(ct);
+        // Read here: the copy may start up to the reordering delay earlier.
+        var begun = await FirstFrameTimeAsync(Path.Combine(temp, joined), ct, absolute: true);
+        await RunFfmpegAsync([.. Head(), "-copyts", "-i", joined, "-map", "0:v:0", "-c", "copy", FullFile], temp, _ => { }, ct);
         var file = await ReadSizesAsync(Path.Combine(temp, FullFile), ct);
         if (resumed > 0 && file.Count != work.Frames.Count)
             throw new CannotContinueException($"续转后的帧数不符（{file.Count}/{work.Frames.Count}）");
         var vmaf = live.Scores();
         // The scores hold only when the frames really were paired: same number, and the encode starts where the source does.
-        var paired = file.Count > 1 && vmaf.Length == file.Count && Math.Abs(file[0].Time - first) < (file[1].Time - file[0].Time) / 2;
+        var paired = file.Count > 1 && vmaf.Length == file.Count && Math.Abs(begun - first) < (file[1].Time - file[0].Time) / 2;
+        // One frame off scores 20 to 40 whatever the quality: a low result behind the first segment is checked without seeking.
+        if (measures && paired && parts.Count > 1 && vmaf.Skip(parts[1].Start).Where(v => !float.IsNaN(v)).DefaultIfEmpty(100).Average() < DoubtfulVmaf)
+            paired = false;
         if ((!measures || !paired) && HasVmafTool())
         {
             Log.Warning("Quality", "分段 VMAF 不可用，改为整片计算");
@@ -435,22 +442,35 @@ public static class QualityProbe
     }
 
     /// <summary>When the first video frame shows, on the clock ffmpeg gives its output (the file's start is 0).</summary>
-    private static async Task<double> FirstFrameTimeAsync(string source, CancellationToken ct)
+    /// <param name="absolute">As written in the file, without taking its start as 0.</param>
+    internal static async Task<double> FirstFrameTimeAsync(string source, CancellationToken ct, bool absolute = false)
     {
         var begin = 0.0;
         var first = double.NaN;
-        await RunToolAsync("ffprobe.exe", ["-v", "error", "-select_streams", "V:0", "-read_intervals", "%+#16",
-            "-show_entries", "packet=pts_time:format=start_time", "-of", "default=nw=1", source], null, line =>
+        var missing = false;
+        await Read("packet=pts_time");
+        // VC-1 in WMV only has decoding times: the decoder knows when the frames show.
+        if (missing)
+        {
+            first = double.NaN;
+            await Read("frame=best_effort_timestamp_time");
+        }
+        return double.IsNaN(first) ? 0 : absolute ? first : Math.Max(0, first - begin);
+
+        Task Read(string entry) => RunToolAsync("ffprobe.exe", ["-v", "error", "-select_streams", "V:0", "-read_intervals", "%+#16",
+            "-show_entries", entry + ":format=start_time", "-of", "default=nw=1", source], null, line =>
         {
             var at = line.IndexOf('=');
-            if (at < 0 || !double.TryParse(line.AsSpan(at + 1), NumberStyles.Float, Inv, out var value))
+            if (at < 0)
                 return;
-            if (line.StartsWith("start_time", StringComparison.Ordinal))
+            var start = line.StartsWith("start_time", StringComparison.Ordinal);
+            if (!double.TryParse(line.AsSpan(at + 1), NumberStyles.Float, Inv, out var value))
+                missing |= !start;
+            else if (start)
                 begin = value;
             else if (!(value >= first))
                 first = value;
         }, ct);
-        return double.IsNaN(first) ? 0 : Math.Max(0, first - begin);
     }
 
     private static List<string> Head() => ["-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:1"];

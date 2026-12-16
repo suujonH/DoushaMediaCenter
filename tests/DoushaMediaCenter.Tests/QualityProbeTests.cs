@@ -568,6 +568,21 @@ public sealed class QualityProbeTests : IDisposable
         Assert.Equal(whole.Average(), r.MeanVmaf!.Value, 0.1);
     }
 
+    /// <summary>VC-1 in WMV: packets without presentation times, first frame not at 0. A segment one frame off would score about 30.</summary>
+    [Fact]
+    public async Task A_source_without_presentation_times_is_compared_frame_by_frame()
+    {
+        if (!await HasGpuVmafAsync())
+            return;
+        var clip = Path.Combine(AppContext.BaseDirectory, "Fixtures", "no-pts.wmv");
+        Assert.InRange(await QualityProbe.FirstFrameTimeAsync(clip, CancellationToken.None), 0.03, 0.2);
+        var live = new LiveProbe();
+        var r = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast", seg: 1), Rung("h265", 320, 180, 18, 0), 18, ProbeEncoder.Cpu,
+            ProbeScope.Full, 5, (_, _) => { }, CancellationToken.None, live: live);
+        Assert.True(r.MeanVmaf > 85, $"VMAF {r.MeanVmaf}");
+        Assert.Equal(r.Frames.Select(f => f.Vmaf), live.Take()!.Record!.Frames.Select(f => f.Vmaf));  // no fallback to the whole file
+    }
+
     [Fact]
     public async Task A_running_full_encode_knows_the_rate_of_the_last_second()
     {
