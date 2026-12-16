@@ -177,6 +177,9 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
 
     public void Delete(string id) => Execute("DELETE FROM TranscodeJob WHERE Id = $id", ("$id", id));
 
+    /// <summary>Deletes the job unless it was started again meanwhile.</summary>
+    public bool DeleteFailed(string id) => Execute("DELETE FROM TranscodeJob WHERE Id = $id AND State = 'Failed'", ("$id", id)) > 0;
+
     /// <summary>
     /// Hands the oldest queued job to <paramref name="workerId"/>; null if none is queued. Jobs for which
     /// <paramref name="blocked"/> gives a reason stay queued, with the reason as their error, and do not hold up later ones.

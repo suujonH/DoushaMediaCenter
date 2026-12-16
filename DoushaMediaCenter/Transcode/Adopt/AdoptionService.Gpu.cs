@@ -128,7 +128,7 @@ public sealed partial class AdoptionService
         finally
         {
             // Windows is shutting down: the encode goes on after the restart.
-            if (problem != null && !PendingEncodes.SystemStopping)
+            if (problem != null && !SystemStopping())
                 Transcode.FailLocal(job.Id, JobStage.Transcode, problem);
             _quality.Pending.Remove(encode.Key);
             _encodes.TryRemove(job.Id, out _);

@@ -20,6 +20,12 @@ internal sealed class AdoptPackageTask(AdoptionService owner, AdoptionRecord rec
             owner.Store.SetState(record.Sha256, record.Id, AdoptionState.Packaging, AdoptionState.Ready);
             owner.RequestCheck();
         }
+        catch (Exception) when (owner.SystemStopping())
+        {
+            // Windows ended ffmpeg, not a fault of the file: the setting stays Packaging, which starts over after the restart.
+            owner.PackageAgainUnlessStopped(record);
+            throw;
+        }
         catch (OperationCanceledException)
         {
             owner.Store.SetState(record.Sha256, record.Id, AdoptionState.Packaging, AdoptionState.Failed, "已取消");
