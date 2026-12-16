@@ -76,6 +76,17 @@ public sealed class LibraryAdoptTests : IDisposable
     }
 
     [Fact]
+    public async Task Unsorted_files_do_not_count_as_filed()
+    {
+        string waiting = Unsorted(_db.AddVideo()), filed = Unsorted(_db.AddVideo());
+        Assert.Empty(_service.Store.FiledFiles());
+        var library = _service.Store.CreateLibrary("电影", LibraryCategory.Video);
+        await _service.AddWorkAsync(library.Id, null, new ScrapedMetadata("", "片"), [File(filed)]);
+        Assert.Equal([filed], _service.Store.FiledFiles());
+        Assert.NotEqual(filed, waiting);
+    }
+
+    [Fact]
     public void Creating_an_item_in_unsorted_keeps_existing_unsorted_items()
     {
         var sha = Unsorted(_db.AddVideo());

@@ -361,6 +361,19 @@ public sealed class LibraryStore(ResourceDatabase database)
         return list;
     }
 
+    /// <summary>The files some library uses; 未分类 is none, its videos still wait to be filed.</summary>
+    public IReadOnlySet<string> FiledFiles()
+    {
+        using var connection = database.Open();
+        using var command = Command(connection, "SELECT DISTINCT f.Sha256 FROM ItemFile f JOIN Item i ON i.Id = f.ItemId WHERE i.LibraryId <> $unsorted",
+            ("$unsorted", UnsortedId));
+        using var reader = command.ExecuteReader();
+        var set = new HashSet<string>();
+        while (reader.Read())
+            set.Add(reader.GetString(0));
+        return set;
+    }
+
     /// <summary>The source file of an item, if any.</summary>
     public string? GetSource(string itemId)
     {

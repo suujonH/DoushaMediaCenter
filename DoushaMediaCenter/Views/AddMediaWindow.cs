@@ -147,7 +147,7 @@ public sealed class AddMediaWindow : ChromeWindow
             _editor.Load(_scraped);
             ShowImages(_scraped.ImageList);
         }
-        if (preselect is { Count: > 0 })
+        if (preselect is { Count: > 0 } && _service.Store.FiledFiles().Overlaps(preselect))
             _showAdded.IsChecked = true;
         LoadCandidates();
         foreach (var row in _files.Where(r => preselect?.Contains(r.File.Sha256) == true))
@@ -162,7 +162,7 @@ public sealed class AddMediaWindow : ChromeWindow
     private void LoadCandidates()
     {
         var selected = SelectedFiles().Select(f => f.File.Sha256).ToHashSet();
-        var used = _service.Store.ListFiles().Select(f => f.Sha256).ToHashSet();
+        var used = _service.Store.FiledFiles();
         var rows = new List<FileRow>();
         var seen = new HashSet<string>();
         foreach (var job in App.Current.Transcode.Store.List())
