@@ -36,6 +36,21 @@ public sealed class ArchiveAccess(ResourceDatabase database, StorageStore storag
         return client.LocalPathOf(archive.Key);
     }
 
+    /// <summary>
+    /// Hash of the file archived at a path of a local folder; null for any other path. Nobody but the program changes the
+    /// archive, so the record is enough: nothing is read.
+    /// </summary>
+    public string? ShaOf(string path)
+    {
+        foreach (var record in storages.List())
+        {
+            if (record is { Kind: StorageKind.Local, Path: { Length: > 0 } root } && Transcode.Archive.IsInside(path, root)
+                && _files.FindArchived(record.Id, Path.GetRelativePath(root, Path.GetFullPath(path)).Replace('\\', '/')) is { } sha256)
+                return sha256;
+        }
+        return null;
+    }
+
     /// <summary>Downloads the archived copy into the working directory (reused when the size matches the DB).</summary>
     public async Task<string> FetchAsync(string sha256, IProgress<double>? progress, CancellationToken ct)
     {

@@ -385,12 +385,26 @@ public sealed class QualityProbeTests : IDisposable
         Assert.Equal(8, skip.Kbps(uneven), 3);
         Assert.Equal(16, default(EdgeSkip).Kbps(uneven), 3);
         Assert.Equal(16, skip.Kbps(Record(frames: [new ProbeFrame(1, 10_000, 20)], duration: 100, spans: [(0, 5)])), 3);  // all of it skipped
-        Assert.Contains(" 0 (8) kbps · " + DoushaMediaCenter.Library.Size.Format(200_000), DoushaMediaCenter.Views.RowSetting.Describe(24, uneven, skip));
+        Assert.StartsWith("0 (8) kbps · " + DoushaMediaCenter.Library.Size.Format(200_000), DoushaMediaCenter.Views.RowSetting.Describe(uneven, skip));
         Assert.EndsWith("VMAF 46.7", QualityProbeTask.Describe(record, default));
         Assert.EndsWith("VMAF 90.0", QualityProbeTask.Describe(record, skip));
-        Assert.EndsWith("VMAF 46.7", DoushaMediaCenter.Views.RowSetting.Describe(24, record, default));
-        Assert.EndsWith("VMAF 90.0", DoushaMediaCenter.Views.RowSetting.Describe(24, record, skip));
+        Assert.EndsWith("VMAF 46.7", DoushaMediaCenter.Views.RowSetting.Describe(record, default));
+        Assert.EndsWith("VMAF 90.0", DoushaMediaCenter.Views.RowSetting.Describe(record, skip));
     }
+
+    [Theory]
+    [InlineData("2", 120)]
+    [InlineData("0.5", 30)]
+    [InlineData("61", 3660)]
+    [InlineData("１：３０", 90)]
+    [InlineData("1:01:30", 3690)]
+    [InlineData("90秒", 90)]
+    [InlineData("1分30秒", 90)]
+    [InlineData("0", 0)]
+    [InlineData("", null)]
+    [InlineData("-1", null)]
+    [InlineData("abc", null)]
+    public void Typed_length_is_in_minutes(string text, double? seconds) => Assert.Equal(seconds, EdgeSkip.ParseLength(text));
 
     [Fact]
     public void Median_bit_rate_is_per_second()

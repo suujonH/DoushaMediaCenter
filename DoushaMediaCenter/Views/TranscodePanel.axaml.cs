@@ -148,6 +148,9 @@ public partial class TranscodePanel : UserControl
             chosen => AddAsync(chosen, _service.Settings.Value.FindPreset(null), confirm: true));
     }
 
+    /// <summary>The import window for files that are in 媒体库 already.</summary>
+    public void SetBitrate(IReadOnlyList<string> paths) => _ = AddDroppedAsync(paths);
+
     /// <summary>The files given and the videos inside the folders given.</summary>
     private static List<string> VideoFiles(IReadOnlyList<string> paths) => paths.SelectMany(p => Directory.Exists(p)
             ? Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories)

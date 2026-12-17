@@ -256,7 +256,7 @@ public sealed class LibraryPanel : UserControl
             Choose(null);
     }
 
-    private static readonly IBrush LocalBrush = Brush.Parse("#C8C8C8"), GpuBrush = Brush.Parse("#D8C8F5"), CpuBrush = Brush.Parse("#A8DDB5"), StreamText = Brush.Parse("#202020");
+    internal static readonly IBrush LocalBrush = Brush.Parse("#C8C8C8"), GpuBrush = Brush.Parse("#D8C8F5"), CpuBrush = Brush.Parse("#A8DDB5"), StreamText = Brush.Parse("#202020");
 
     private static Control NodeView(LibraryNode node)
     {
@@ -288,16 +288,18 @@ public sealed class LibraryPanel : UserControl
         var streams = new WrapPanel { ItemSpacing = 4, LineSpacing = 4, Margin = new Thickness(0, 4, 0, 0) };
         foreach (var stream in node.Streams)
         {
-            var border = new Border
-            {
-                Background = stream.Local ? LocalBrush : stream.Gpu ? GpuBrush : CpuBrush, CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1),
-                Child = new TextBlock { Text = stream.Text, FontSize = 11, Foreground = StreamText },
-            };
+            var border = QualityTag(stream.Text, stream.Local ? LocalBrush : stream.Gpu ? GpuBrush : CpuBrush);
             ToolTip.SetTip(border, stream.Encoder);
             streams.Children.Add(border);
         }
         return new StackPanel { Margin = new Thickness(0, 4), Children = { line, streams } };
     }
+
+    internal static Border QualityTag(string text, IBrush background) => new()
+    {
+        Background = background, CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1),
+        Child = new TextBlock { Text = text, FontSize = 11, Foreground = StreamText },
+    };
 
     /// <param name="Text">Everything the tree shows, to tell whether something changed.</param>
     private sealed record TreeContent(IReadOnlyList<LibraryRecord> Libraries, IReadOnlyList<ItemRecord> Items, Dictionary<string, string> Sources,
@@ -429,6 +431,7 @@ public sealed class LibraryPanel : UserControl
         var addSession = Item("添加分组…", n => AddMedia(n, null, add: ItemKind.Session));
         var addVideo = Item("添加视频…", n => AddMedia(n, null, add: ItemKind.Video));
         var file = Item("添加媒体…", n => AddMedia(null, null, FilesOf(n!)));
+        var bitrate = Item("设置码率…", n => _ = SetBitrateAsync(n!));
         var streaming = new MenuItem { Header = "流媒体存储" };
         menu.Items.Add(streaming);
         var episodes = Item("更新分集", n => _ = UpdateEpisodesAsync(n));
@@ -442,7 +445,7 @@ public sealed class LibraryPanel : UserControl
         var delete = Item("删除…", n => _ = DeleteAsync(n));
         Control[] blankItems = [newLibrary, blankLine, publish];
         Control[] libraryItems = [addToLibrary, properties];
-        Control[] itemItems = [addSession, addVideo, file, episodes, streaming, archive, itemLine1, edit, delete];
+        Control[] itemItems = [addSession, addVideo, file, bitrate, episodes, streaming, archive, itemLine1, edit, delete];
         menu.Opening += (_, e) =>
         {
             var n = Selected;
@@ -465,6 +468,7 @@ public sealed class LibraryPanel : UserControl
             // Its videos are filed.
             file.IsVisible = unsorted;
             file.IsEnabled = FilesOf(n).Count > 0;
+            bitrate.IsEnabled = VideosOf(n).Count > 0;
             streaming.IsVisible = !unsorted;
             // Streaming storage applies to a media (Collection) or a top-level Video.
             streaming.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null };
@@ -631,6 +635,22 @@ public sealed class LibraryPanel : UserControl
 
     /// <summary>The files of the node and of everything under it.</summary>
     private static List<string> FilesOf(LibraryNode node) => Flatten([node]).Select(n => n.File).OfType<string>().Distinct().ToList();
+
+    private static List<string> VideosOf(LibraryNode node) =>
+        Flatten([node]).Where(n => n.Item?.Kind == ItemKind.Video).Select(n => n.File).OfType<string>().Distinct().ToList();
+
+    /// <summary>The videos' files on this computer or in the archive, to be tested and encoded like dropped ones.</summary>
+    public event Action<IReadOnlyList<string>>? BitrateWanted;
+
+    private async Task SetBitrateAsync(LibraryNode node)
+    {
+        var videos = VideosOf(node);
+        var paths = await Task.Run(() => videos.Select(App.Current.Transcode.LocateSource).Where(File.Exists).OfType<string>().ToList());
+        if (paths.Count < videos.Count)
+            SetSummary($"{videos.Count - paths.Count} 个视频在本机和归档目录中都没有文件");
+        if (paths.Count > 0)
+            BitrateWanted?.Invoke(paths);
+    }
 
     // Also covers the file-drop path in OnDrop, which calls this.
     private async void AddMedia(LibraryNode? at, IReadOnlyList<string>? paths, IReadOnlyList<string>? files = null, ItemKind? add = null)

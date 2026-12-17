@@ -10,6 +10,9 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
 {
     private readonly MetadataGroup.Stores _stores =
         new(new FileStore(database), new MediaInfoStore(database), PacketSizeStore.Default);
+    /// <summary>Hash of a file at a path of the archive, which is trusted unread; null for any other path.</summary>
+    internal Func<string, string?> ArchivedAs { get; set; } = _ => null;
+
     private readonly NfoImporter _nfo = new(new ScrapeStore(database));
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, MetadataGroup> _active = new(StringComparer.OrdinalIgnoreCase);
 
@@ -89,8 +92,12 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
             var info = new FileInfo(path);
             if (!info.Exists)
                 return null;
-            var cached = await Task.Run(() => _stores.Files.FindHash(info.Length, new DateTimeOffset(info.LastWriteTimeUtc)));
-            if (cached != null)
+            var archived = await Task.Run(() => ArchivedAs(path));
+            // The archive is not the user's own copy: it is not remembered as where the file was seen.
+            if (archived != null && await Task.Run(() => _stores.MediaInfo.Has(archived)))
+                return (archived, null);
+            var cached = archived ?? await Task.Run(() => _stores.Files.FindHash(info.Length, new DateTimeOffset(info.LastWriteTimeUtc)));
+            if (cached != null && archived == null)
             {
                 LocalPaths.Seen(cached, path);
                 // Same content wherever it is now (only size and last-write time are compared); dropped

@@ -1,11 +1,36 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
 namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
 /// Roughly how long the intro and the credits are (seconds). A filter for showing VMAF and bit rate without them: measuring and
 /// the stored records always cover the whole file, and sizes are always those of the whole file. Both 0 = no filter.
 /// </summary>
-public readonly record struct EdgeSkip(double Intro, double Outro)
+public readonly partial record struct EdgeSkip(double Intro, double Outro)
 {
+    [GeneratedRegex(@"^(?:(?<h>\d+)\s*(?:小时|时|h)\s*)?(?:(?<m>\d+(?:\.\d+)?)\s*(?:分钟|分|min|m)\s*)?(?:(?<s>\d+(?:\.\d+)?)\s*(?:秒钟|秒|s))?$", RegexOptions.IgnoreCase)]
+    private static partial Regex Units();
+
+    /// <summary>
+    /// Seconds of a typed length: a number alone is minutes ("2", "0.5", "61"); "1:30" and "1:01:30" are read as written, and so are
+    /// units ("90秒", "61分钟"). Null when it is none of them.
+    /// </summary>
+    public static double? ParseLength(string? text)
+    {
+        text = text?.Normalize(NormalizationForm.FormKC).Trim();
+        if (string.IsNullOrEmpty(text))
+            return null;
+        if (Number(text) is { } minutes)
+            return double.IsFinite(minutes) && minutes >= 0 ? minutes * 60 : null;
+        if (Units().Match(text) is { Success: true } m)
+            return 3600 * (Number(m.Groups["h"].Value) ?? 0) + 60 * (Number(m.Groups["m"].Value) ?? 0) + (Number(m.Groups["s"].Value) ?? 0);
+        return Edit.EncodeSpans.ParseTime(text);
+
+        static double? Number(string value) => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
+    }
+
     /// <summary>The part of a file that counts; all of it when the two leave less than a second.</summary>
     public (double Start, double End) Window(double duration)
     {

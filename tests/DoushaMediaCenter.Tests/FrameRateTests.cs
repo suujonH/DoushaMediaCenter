@@ -76,7 +76,25 @@ public sealed class FrameRateTests : IDisposable
         Assert.Null(store.Load(record.Key with { Quality = own }));
         Assert.Equal(record.Key, store.Load(record.Key)!.Key);
         Assert.Equal("1080p H.265 CRF 22 GPU · 60fps", Assert.Single(BitrateView.Curves([record])).Name);
-        Assert.StartsWith("CRF 22 · 60fps", RowSetting.Describe(22, record, default, 60));
+    }
+
+    [Fact]
+    public void Row_tags_have_a_line_per_quality_and_mark_the_set_one()
+    {
+        (TranscodePlan, VideoRung)[] qualities =
+        [
+            (Plan, Rung with { Id = "720-h264", Codec = "h264", Width = 1280, Height = 720 }), (Plan, Rung with { Id = "1080-h264", Codec = "h264" }), (Plan, Rung),
+        ];
+        static string Lines(IReadOnlyList<IReadOnlyList<RowTag>> tags) =>
+            string.Join(" / ", tags.Select(l => string.Join(", ", l.Select(t => t.Text + (t.Gpu == null ? "" : "*")))));
+        Assert.Equal("1080p: H.265, 1080p: H.264 / 720p: H.264", Lines(RowTag.Of(qualities, null)));
+        Assert.Equal("1080p: H.265 (22)*, 1080p: H.264 / 720p: H.264",
+            Lines(RowTag.Of(qualities, new RowSetting("a", QualityProbe.QualityId(Plan, Rung), 22, true, "", default))));
+        // At another frame rate, and with settings the presets no longer have.
+        Assert.Equal("1080p: H.265 (24) · 60fps*, 1080p: H.264 / 720p: H.264",
+            Lines(RowTag.Of(qualities, new RowSetting("a", QualityProbe.QualityId(Plan, Rung with { Fps = 60 }), 24, false, "", default))));
+        Assert.Equal("1080p: H.265 (24)*, 1080p: H.264 / 720p: H.264",
+            Lines(RowTag.Of(qualities, new RowSetting("a", QualityProbe.QualityId(Plan, Rung with { MaxKbps = 1 }), 24, false, "", default))));
     }
 
     [Fact]

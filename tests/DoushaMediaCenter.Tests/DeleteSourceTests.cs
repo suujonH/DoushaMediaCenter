@@ -65,6 +65,22 @@ public sealed class DeleteSourceTests : IDisposable
         Assert.True(_service.Store.Complete("job", "w", "{}"));
     }
 
+    [Fact]
+    public async Task Archived_file_is_known_by_its_place_without_reading_it()
+    {
+        Archived();
+        // Other bytes of another length: only the record can tell which file this is.
+        File.WriteAllBytes(_archived, [1, 2, 3]);
+        Assert.Equal(_sha, _service.Archives.ShaOf(_archived));
+        Assert.Null(_service.Archives.ShaOf(_source));
+        Assert.Null(_service.Archives.ShaOf(Path.Combine(_storages.ArchiveRoot, "other.mkv")));
+        var files = new FileRegistry(_db.Database, _tasks) { ArchivedAs = _service.Archives.ShaOf };
+        Assert.Equal(_sha, await files.EnsureRecordedAsync(_archived));
+        // The job has no original on this computer: nothing may ever delete the archived copy as one.
+        var id = _service.AddRecorded(_sha, _archived, _settings.Value.FindPreset(null), confirm: false);
+        Assert.Null(_service.Store.Get(id)!.SourcePath);
+    }
+
     private static async Task Until(Func<bool> done)
     {
         for (var i = 0; i < 200 && !done(); i++)

@@ -58,6 +58,7 @@ public partial class MainWindow : ChromeWindow
                 libraryPanel.Reveal(job.Sha256);
         };
         transcodePanel.ShowAllRequested += libraryPanel.ClearSelection;
+        libraryPanel.BitrateWanted += transcodePanel.SetBitrate;
         var panels = new[]
         {
             playerDockable,

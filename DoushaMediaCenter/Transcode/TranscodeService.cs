@@ -629,7 +629,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             Log.Warning("Transcode", $"Not added, not a readable video: {path}");
             return null;
         }
-        Library.LocalPaths.Seen(sha256, path);
+        if (Archives.ShaOf(path) == null)
+            Library.LocalPaths.Seen(sha256, path);
         try
         {
             var id = await Task.Run(() => Finished(sha256) ?? AddRecorded(sha256, path, preset, confirm));
@@ -686,6 +687,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         if (AddBlockedReason is { } blocked)
             throw new InvalidOperationException(blocked);
         path ??= Library.LocalPaths.Find(sha256);
+        // The archived copy is not the user's file: without one of those the archive is read anyway.
+        var own = path != null && Archives.ShaOf(path) != null ? null : path;
         if (Store.FindActive(sha256) is { } existing)
         {
             Log.Info("Transcode", $"Already in the transcode list: {existing.FileName}");
@@ -704,8 +707,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
                 (id, name) = (ended.Id, ended.FileName);
                 if (ended.Preset != preset.Name)
                     Store.SetPlan(id, preset.Name, CreatePlan(sha256, preset));
-                if (path != null && (ended.SourcePath == null || !File.Exists(ended.SourcePath)))
-                    Store.SetSource(id, path, name);
+                if (own != null && (ended.SourcePath == null || !File.Exists(ended.SourcePath)))
+                    Store.SetSource(id, own, name);
                 // As after adding: it waits for 开始.
                 Store.SetState(id, JobState.Pending);
                 Store.ResetStages(id, JobStage.Confirm, JobStage.Transcode, JobStage.Process);
@@ -716,7 +719,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
                 var plan = CreatePlan(sha256, preset);
                 id = Guid.CreateVersion7().ToString();
                 name = path != null ? Path.GetFileName(path) : sha256;
-                Store.Add(id, sha256, name, path, preset.Name, plan, JobState.Pending);
+                Store.Add(id, sha256, name, own, preset.Name, plan, JobState.Pending);
                 Log.Info("Transcode", $"Added {name} with preset {preset.Name}");
             }
         }

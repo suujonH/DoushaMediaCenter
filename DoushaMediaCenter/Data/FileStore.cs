@@ -74,6 +74,17 @@ public sealed class FileStore(ResourceDatabase database)
         return command.ExecuteScalar() as string;
     }
 
+    /// <summary>Hash of the file archived under a key; null when there is none.</summary>
+    public string? FindArchived(string storageId, string key)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Sha256 FROM File WHERE ArchiveStorageId = $storage AND ArchivePath = $key COLLATE NOCASE";
+        command.Parameters.AddWithValue("$storage", storageId);
+        command.Parameters.AddWithValue("$key", key);
+        return command.ExecuteScalar() as string;
+    }
+
     /// <summary>Where the archived copy lives; null until archived.</summary>
     public FileArchive? GetArchive(string sha256)
     {

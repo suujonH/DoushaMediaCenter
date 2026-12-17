@@ -96,7 +96,8 @@ public sealed partial class AdoptionService
         if (existing?.State is AdoptionState.Packaging or AdoptionState.Uploading)
             throw new InvalidOperationException("上一次设置还在处理中");
 
-        Library.LocalPaths.Seen(sha, request.SourcePath);
+        if (Transcode.Archives.ShaOf(request.SourcePath) == null)
+            Library.LocalPaths.Seen(sha, request.SourcePath);
         var jobId = Transcode.AddRecorded(sha, request.SourcePath, Transcode.Settings.Value.FindPreset(null), confirm: false);
         // The Worker encodes the source again on its CPU at the CRF of this encode; the other rungs of the codec move with it.
         if (PlanCrf.Read(Transcode.Store.Get(jobId)!.Plan) is { } plan)

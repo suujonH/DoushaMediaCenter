@@ -64,6 +64,7 @@ public partial class App : Application
         FillDefaultLocations();
         Storages.Changed += FillDefaultLocations;
         Transcode = new TranscodeService(Database, Pipeline, Tasks, Files, Storages);
+        Files.ArchivedAs = Transcode.Archives.ShaOf;
         Transcode.GpuOnly = () => Pipeline.Value.GpuOnly;
         Purge = new PurgeStore(Database);
         PurgeService = new PurgeService(Purge, Storages, r => Transcode.StorageFactory(r));

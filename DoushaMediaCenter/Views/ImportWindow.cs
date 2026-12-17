@@ -100,7 +100,7 @@ public sealed class ImportWindow : ChromeWindow
     private ImportWindow()
     {
         Title = "导入";
-        Width = 1310;
+        Width = 1360;
         Height = 680;
         MinWidth = 800;
         MinHeight = 420;
@@ -199,8 +199,14 @@ public sealed class ImportWindow : ChromeWindow
         var fullItem = new MenuItem { Header = "转码整片…" };
         testItem.Click += (_, _) => _ = TestAllAsync(SelectedRows());
         fullItem.Click += (_, _) => _ = FullSelectedAsync();
-        var menu = new ContextMenu { ItemsSource = new[] { testItem, fullItem } };
-        menu.Opening += (_, _) => testItem.IsEnabled = fullItem.IsEnabled = SelectedRows().Any(Eligible);
+        var cancelItem = new MenuItem { Header = "取消" };
+        cancelItem.Click += (_, _) => CancelWork(SelectedRows());
+        var menu = new ContextMenu { ItemsSource = new[] { testItem, fullItem, cancelItem } };
+        menu.Opening += (_, _) =>
+        {
+            testItem.IsEnabled = fullItem.IsEnabled = SelectedRows().Any(Eligible);
+            cancelItem.IsEnabled = SelectedRows().Any(r => r.Sha256 is { } sha && QualityProbeTask.ActiveOf(sha).Count > 0);
+        };
         _list.ContextMenu = menu;
 
         _ok = new Button { Content = "确定", IsDefault = true, Padding = new Avalonia.Thickness(18, 5), Classes = { "accent" } };
@@ -215,7 +221,7 @@ public sealed class ImportWindow : ChromeWindow
 
         var root = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("450,*"), RowDefinitions = new RowDefinitions("*,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("500,*"), RowDefinitions = new RowDefinitions("*,Auto"),
             Margin = new Avalonia.Thickness(12, 4, 12, 12),
         };
         var left = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
@@ -263,11 +269,11 @@ public sealed class ImportWindow : ChromeWindow
     /// <summary>A button showing a length ("片头 1:30"); a click opens a box to type it in.</summary>
     private Button EdgeButton(string name, Func<double> get, Action<double> set)
     {
-        var box = new TextBox { Width = 110, PlaceholderText = "1:30" };
+        var box = new TextBox { Width = 110, PlaceholderText = "2 或 1:30" };
         var flyout = new Flyout
         {
             Placement = PlacementMode.TopEdgeAlignedLeft,
-            Content = new StackPanel { Spacing = 4, Children = { new TextBlock { Text = $"{name}时长（分:秒）", FontSize = 12 }, box } },
+            Content = new StackPanel { Spacing = 4, Children = { new TextBlock { Text = $"{name}时长（分钟，或 分:秒）", FontSize = 12 }, box } },
         };
         var button = new Button { Flyout = flyout, Padding = new Avalonia.Thickness(10, 4) };
         ToolTip.SetTip(button, $"显示的码率和 VMAF 不含{name}，对列表中的全部文件生效；测试数据和大小不变");
@@ -281,7 +287,7 @@ public sealed class ImportWindow : ChromeWindow
         flyout.Closed += (_, _) =>
         {
             // Nothing or something unreadable: empty means 0, anything else keeps the old value.
-            var value = string.IsNullOrWhiteSpace(box.Text) ? 0 : Edit.EncodeSpans.ParseTime(box.Text) ?? get();
+            var value = string.IsNullOrWhiteSpace(box.Text) ? 0 : EdgeSkip.ParseLength(box.Text) ?? get();
             if (Math.Abs(value - get()) < 0.001)
                 return;
             set(value);
@@ -317,15 +323,28 @@ public sealed class ImportWindow : ChromeWindow
     {
         var name = new TextBlock { FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
         name.Bind(TextBlock.TextProperty, new ReflectionBinding(nameof(ImportRow.Name)));
-        var detail = new TextBlock { FontSize = 12, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
-        detail.Bind(TextBlock.TextProperty, new ReflectionBinding(nameof(ImportRow.DetailText)));
+        name.Bind(ToolTip.TipProperty, new ReflectionBinding(nameof(ImportRow.Name)));
         var status = new TextBlock { FontSize = 12, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
         status.Bind(TextBlock.TextProperty, new ReflectionBinding(nameof(ImportRow.StatusText)));
+        status.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.HasStatus)));
         var bar = new ProgressBar { Height = 3, Minimum = 0, Maximum = 1, Margin = new Avalonia.Thickness(0, 2, 0, 0) };
         bar.Bind(Avalonia.Controls.Primitives.RangeBase.ValueProperty, new ReflectionBinding(nameof(ImportRow.Progress)));
         bar.Bind(ProgressBar.IsIndeterminateProperty, new ReflectionBinding(nameof(ImportRow.IsIndeterminate)));
         bar.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsBusy)));
-        // The set encode next to the source bit rate (test results stay out of the list); a click jumps to its quality and CRF.
+        // Every quality the file can have, one line each, and under them what the set encode measured; a click on that jumps to its
+        // quality and CRF. Test results stay out of the list.
+        var tags = new ItemsControl
+        {
+            Margin = new Avalonia.Thickness(0, 4, 0, 2), ItemsPanel = new FuncTemplate<Panel?>(() => new StackPanel { Spacing = 4 }),
+            ItemTemplate = new FuncDataTemplate<IReadOnlyList<RowTag>>((line, _) =>
+            {
+                var panel = new WrapPanel { ItemSpacing = 4, LineSpacing = 4 };
+                foreach (var tag in line ?? [])
+                    panel.Children.Add(LibraryPanel.QualityTag(tag.Text, tag.Gpu switch { null => LibraryPanel.LocalBrush, true => LibraryPanel.GpuBrush, _ => LibraryPanel.CpuBrush }));
+                return panel;
+            }),
+        };
+        tags.Bind(ItemsControl.ItemsSourceProperty, new ReflectionBinding(nameof(ImportRow.Tags)));
         var result = new Button
         {
             Background = Brushes.Transparent, BorderThickness = new Avalonia.Thickness(0), Padding = new Avalonia.Thickness(0),
@@ -344,11 +363,35 @@ public sealed class ImportWindow : ChromeWindow
             if (row == _shown)
                 FillQuality();
         };
-        var line = new WrapPanel { ItemSpacing = 6, Children = { status, result } };
-        ToolTip.SetTip(line, "码率：每秒码率的中位数（平均码率）");
+        ToolTip.SetTip(result, "码率：每秒码率的中位数（平均码率）");
+        var facts = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,92"), RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto"), ColumnSpacing = 6, RowSpacing = 1,
+            Margin = new Avalonia.Thickness(10, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top,
+        };
+        (string Title, string Property, string Tip)[] lines =
+        [
+            ("大小", nameof(ImportRow.SizeText), "文件大小"), ("时长", nameof(ImportRow.DurationText), "时长"),
+            ("帧率", nameof(ImportRow.FrameRateText), "源帧率"), ("平均", nameof(ImportRow.AverageText), "源平均码率（不含片头片尾）"),
+            ("中位", nameof(ImportRow.MedianText), "源每秒码率的中位数（不含片头片尾）"),
+        ];
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var title = new TextBlock { Text = lines[i].Title + ":", FontSize = 12, Opacity = 0.7 };
+            var value = new TextBlock { FontSize = 12, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
+            value.Bind(TextBlock.TextProperty, new ReflectionBinding(lines[i].Property));
+            foreach (var (text, column) in new[] { (title, 0), (value, 1) })
+            {
+                ToolTip.SetTip(text, lines[i].Tip);
+                Grid.SetRow(text, i);
+                Grid.SetColumn(text, column);
+                facts.Children.Add(text);
+            }
+        }
+        Grid.SetColumn(facts, 1);
         var spinner = new BusyIcon { Margin = new Avalonia.Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
         spinner.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsWorking)));
-        Grid.SetColumn(spinner, 1);
+        Grid.SetColumn(spinner, 2);
         // Takes the spinner's place once an encode is set.
         var done = new Avalonia.Controls.Shapes.Path
         {
@@ -357,20 +400,18 @@ public sealed class ImportWindow : ChromeWindow
             Margin = new Avalonia.Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center,
         };
         done.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsDone)));
-        Grid.SetColumn(done, 1);
-        var text = new StackPanel { Spacing = 1, Children = { name, detail, line, bar } };
+        Grid.SetColumn(done, 2);
+        var left = new StackPanel { Spacing = 1, Children = { name, tags, result, status, bar } };
         return new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Avalonia.Thickness(2, 4), Children = { text, spinner, done },
+            // The sign keeps its place, so that the facts stand in line.
+            ColumnDefinitions = new ColumnDefinitions("*,Auto,26"), Margin = new Avalonia.Thickness(2, 4), Children = { left, facts, spinner, done },
         };
     }
 
     private IReadOnlyList<ImportRow> SelectedRows() => _list.SelectedItems?.OfType<ImportRow>().ToList() ?? [];
 
     private static bool Eligible(ImportRow r) => r is { Settled: true, Duration: > 0, Sha256: not null, Missing: false };
-
-    private static string SourceText(ImportRow row) =>
-        (row.FilteredKbps ?? row.SourceBitRate / 1000.0) is > 0 and var average ? $"源 {RateText(row.MedianKbps, average)}" : "源码率未知";
 
     /// <summary>"4,800 (5,176) kbps": the median per second, then the average; only the average without a median.</summary>
     internal static string RateText(double? median, double average) =>
@@ -402,11 +443,8 @@ public sealed class ImportWindow : ChromeWindow
         }
         if (_closed || turn != row.SourceTurn)
             return;
-        // Only the source's part of the status: what follows it, or anything else shown now, stays.
-        var old = SourceText(row);
         row.FilteredKbps = kbps is > 0 ? kbps : null;
         row.MedianKbps = median;
-        row.SetStatus(row.StatusText.Replace(old, SourceText(row), StringComparison.Ordinal));
     }
 
     private void AddPaths(IReadOnlyList<string> paths)
@@ -662,8 +700,9 @@ public sealed class ImportWindow : ChromeWindow
         row.Settled = true;
         row.SettledAt = DateTime.UtcNow;
         row.SetProgress(false, 0, false,
-            row.Group is { State: TaskState.Failed } failed ? $"读取失败：{failed.Error}" : SourceText(row));
+            row.Group is { State: TaskState.Failed } failed ? $"读取失败：{failed.Error}" : "");
         _ = RefreshSettingAsync(row);
+        _ = RefreshTagsAsync(row);
         _ = RefreshSourceAsync(row);
         if (row == _shown)
         {
@@ -690,7 +729,7 @@ public sealed class ImportWindow : ChromeWindow
                 if (current?.Id == a.Id && current.Skip == skip)
                     return current;
                 var record = QualityStore.Default.Load(new QualityKey(sha, a.Quality, a.Crf, a.Encoder));
-                return new RowSetting(a.Id, a.Quality, a.Crf, RowSetting.Describe(a.Crf, record, skip, a.Rung.Fps), skip);
+                return new RowSetting(a.Id, a.Quality, a.Crf, a.Encoder == ProbeEncoder.Gpu, RowSetting.Describe(record, skip), skip);
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
@@ -702,6 +741,13 @@ public sealed class ImportWindow : ChromeWindow
         if (_closed || turn != row.SettingTurn)
             return;
         row.Setting = setting;
+    }
+
+    private async Task RefreshTagsAsync(ImportRow row)
+    {
+        await LoadQualitiesAsync(row);
+        if (!_closed)
+            row.RefreshTags();
     }
 
     // ---- bit rate chart ----
@@ -802,9 +848,9 @@ public sealed class ImportWindow : ChromeWindow
         _packets[row] = state == TaskState.Completed ? task.Result : null;
         row.SetProgress(false, 0, false, state switch
         {
-            TaskState.Completed => SourceText(row),
-            TaskState.Canceled => SourceText(row) + "（帧统计已取消）",
-            _ => $"{SourceText(row)}（帧统计失败：{task.Error}）",
+            TaskState.Completed => "",
+            TaskState.Canceled => "帧统计已取消",
+            _ => $"帧统计失败：{task.Error}",
         });
         _ = RefreshSourceAsync(row);
         if (row == _shown)
@@ -875,7 +921,7 @@ public sealed class ImportWindow : ChromeWindow
         catch (Exception e) when (e is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
         {
             row.Qualities = [];
-            if (!_closed)
+            if (!_closed && row == _shown)
                 _probeStatus.Text = "无法生成编码计划：" + e.Message;
         }
         return row.Qualities;
@@ -1088,6 +1134,17 @@ public sealed class ImportWindow : ChromeWindow
         ShowResults();
     }
 
+    /// <summary>
+    /// Right-click 取消: the files' tests and whole-file encodes that wait or run go, with what was done of them. Finished encodes
+    /// and measurements stay.
+    /// </summary>
+    private void CancelWork(IReadOnlyList<ImportRow> rows)
+    {
+        foreach (var task in rows.Select(r => r.Sha256).OfType<string>().SelectMany(QualityProbeTask.ActiveOf))
+            task.Cancel();
+        ShowResults();
+    }
+
     /// <summary>Right-click 转码整片: asks for the largest size and one CRF, encodes every selected file at them and sets each encode once it is done.</summary>
     private async Task FullSelectedAsync()
     {
@@ -1135,7 +1192,10 @@ public sealed class ImportWindow : ChromeWindow
         {
             // A short test of the same key goes first.
             if (QualityProbeTask.Find(key) is { Scope: ProbeScope.Sample } test)
-                await test.Completion;
+            {
+                if (await test.Completion == TaskState.Canceled)
+                    return;
+            }
             if (App.Current.Adoptions.IsUploaded(key))
             {
                 if (!_closed)
@@ -1382,13 +1442,38 @@ public sealed class ImportWindow : ChromeWindow
 }
 
 /// <summary>The encode set as a file's transcode, as the list shows it.</summary>
+/// <param name="Text">Its bit rate, size and VMAF; empty when they were not measured.</param>
 /// <param name="Skip">The filter its bit rate and VMAF were read with.</param>
-internal sealed record RowSetting(string Id, string Quality, double Crf, string Text, EdgeSkip Skip)
+internal sealed record RowSetting(string Id, string Quality, double Crf, bool Gpu, string Text, EdgeSkip Skip)
 {
-    internal static string Describe(double crf, QualityRecord? record, EdgeSkip skip, double? fps = null) =>
-        $"CRF {QualityProbe.CrfText(crf)}{FrameRates.Label(fps)}"
-        + (record is { Scope: ProbeScope.Full } ? $" · {ImportWindow.RateText(skip.MedianKbps(record), skip.Kbps(record))} · {LibSize.Format(record.EstBytes)}"
-            + (skip.Apply(record).MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "") : "");
+    internal static string Describe(QualityRecord? record, EdgeSkip skip) =>
+        record is { Scope: ProbeScope.Full } ? $"{ImportWindow.RateText(skip.MedianKbps(record), skip.Kbps(record))} · {LibSize.Format(record.EstBytes)}"
+            + (skip.Apply(record).MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "") : "";
+}
+
+/// <summary>A quality and codec a file can be encoded to.</summary>
+/// <param name="Gpu">How the encode set for it was made; null when none is set.</param>
+internal sealed record RowTag(string Text, bool? Gpu)
+{
+    /// <summary>One line per quality, the highest first; in it H.265 before H.264. The set one has its CRF in brackets.</summary>
+    public static IReadOnlyList<IReadOnlyList<RowTag>> Of(IReadOnlyCollection<(TranscodePlan Plan, VideoRung Rung)> qualities, RowSetting? setting)
+    {
+        var (set, fps) = setting == null ? (null, null) : FrameRates.Split(setting.Quality);
+        var tags = qualities.Select(q => (Height: StreamTag.QualityOf(q.Rung.Id, q.Rung.Height), Codec: StreamTag.CodecName(q.Rung.Codec),
+            IsSet: set != null && QualityProbe.QualityId(q.Plan, q.Rung) == set)).ToList();
+        // The preset is another one since.
+        if (set != null && !tags.Any(t => t.IsSet) && QualityProbe.SizeOf(set) is { Height: > 0 } size)
+        {
+            // A cropped picture is lower than the quality it belongs to.
+            var height = qualities.Where(q => q.Rung.Height == size.Height).Select(q => StreamTag.QualityOf(q.Rung.Id, q.Rung.Height)).FirstOrDefault(size.Height);
+            tags.RemoveAll(t => t.Height == height && t.Codec == size.Codec);
+            tags.Add((height, size.Codec, true));
+        }
+        return tags.OrderByDescending(t => t.Height).ThenByDescending(t => t.Codec, StringComparer.Ordinal).GroupBy(t => t.Height)
+            .Select(g => (IReadOnlyList<RowTag>)g.Select(t => t.IsSet
+                ? new RowTag($"{t.Height}p: {t.Codec} ({QualityProbe.CrfText(setting!.Crf)}){FrameRates.Label(fps)}", setting.Gpu)
+                : new RowTag($"{t.Height}p: {t.Codec}", null)).ToList()).ToList();
+    }
 }
 
 /// <summary>One dropped file; all members on the UI thread.</summary>
@@ -1403,6 +1488,9 @@ public sealed class ImportRow : INotifyPropertyChanged
     private bool _isIndeterminate;
     private MetadataGroup? _group;
     private RowSetting? _setting;
+    private long? _sourceBitRate;
+    private double? _filteredKbps, _medianKbps;
+    private (double? Fps, bool Variable) _frameRate;
 
     public ImportRow(string path)
     {
@@ -1442,13 +1530,51 @@ public sealed class ImportRow : INotifyPropertyChanged
         get => _duration;
         internal set
         {
-            if (Set(ref _duration, value, nameof(DetailText)))
+            if (Set(ref _duration, value, nameof(DurationText)))
                 Raise(nameof(Duration));
         }
     }
 
-    public string DetailText => _duration is { } d && d > 0 ? $"{SizeText} · {BitrateMath.FormatTime(d)}" : SizeText;
-    public string StatusText { get => _statusText; private set => Set(ref _statusText, value); }
+    private const string Unknown = "—";
+
+    public string DurationText => _duration is { } d && d > 0 ? BitrateMath.FormatTime(d) : Unknown;
+
+    public string FrameRateText => _frameRate switch
+    {
+        ({ } fps, var variable) when fps > 0 => fps.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + (variable ? " (可变)" : ""),
+        (_, true) => "(可变)",
+        _ => Unknown,
+    };
+
+    public string AverageText => KbpsText(_filteredKbps ?? _sourceBitRate / 1000.0);
+
+    public string MedianText => KbpsText(_medianKbps);
+
+    private static string KbpsText(double? kbps) => kbps is > 0 and var v ? $"{v:N0} kbps" : Unknown;
+
+    public string StatusText
+    {
+        get => _statusText;
+        private set
+        {
+            if (Set(ref _statusText, value))
+                Raise(nameof(HasStatus));
+        }
+    }
+
+    public bool HasStatus => _statusText.Length > 0;
+
+    /// <summary>What it can be encoded to, a line per quality; what is set has a color.</summary>
+    internal IReadOnlyList<IReadOnlyList<RowTag>> TagLines { get; private set; } = [];
+
+    public System.Collections.IEnumerable Tags => TagLines;
+
+    internal void RefreshTags()
+    {
+        TagLines = RowTag.Of(Qualities ?? [], _setting);
+        Raise(nameof(Tags));
+    }
+
     public double Progress { get => _progress; private set => Set(ref _progress, value); }
     public bool IsBusy { get => _isBusy; private set => Set(ref _isBusy, value); }
     /// <summary>Being read, tested, encoded or set; shows the spinner.</summary>
@@ -1468,10 +1594,10 @@ public sealed class ImportRow : INotifyPropertyChanged
     public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
     public MetadataGroup? Group { get => _group; internal set => _group = value; }
 
-    /// <summary>The set encode, e.g. "CRF 22 · 1,600 (1,715) kbps · 494.7 MB · VMAF 95.8"; empty when the file has no setting.</summary>
+    /// <summary>The set encode, e.g. "1,600 (1,715) kbps · 494.7 MB · VMAF 95.8"; empty when the file has no setting.</summary>
     public string ResultText => _setting?.Text ?? "";
 
-    public bool HasResult => _setting != null;
+    public bool HasResult => ResultText.Length > 0;
 
     // State driven by the window.
     internal bool Missing { get; }
@@ -1485,13 +1611,13 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal TimeSpan Age => DateTime.UtcNow - CreatedAt;
     internal IReadOnlyList<(TranscodePlan Plan, VideoRung Rung)>? Qualities { get; set; }
     /// <summary>Bit/s of the source.</summary>
-    internal long? SourceBitRate { get; set; }
+    internal long? SourceBitRate { get => _sourceBitRate; set => Set(ref _sourceBitRate, value, nameof(AverageText)); }
     /// <summary>The source's frame rate (the average when variable); null when unknown.</summary>
-    internal (double? Fps, bool Variable) SourceFrameRate { get; set; }
+    internal (double? Fps, bool Variable) SourceFrameRate { get => _frameRate; set => Set(ref _frameRate, value, nameof(FrameRateText)); }
     /// <summary>The source's bit rate without 片头 and 片尾; null when there is no such filter.</summary>
-    internal double? FilteredKbps { get; set; }
+    internal double? FilteredKbps { get => _filteredKbps; set => Set(ref _filteredKbps, value, nameof(AverageText)); }
     /// <summary>The source's median bit rate per second, filtered too; null until its packet sizes are known.</summary>
-    internal double? MedianKbps { get; set; }
+    internal double? MedianKbps { get => _medianKbps; set => Set(ref _medianKbps, value, nameof(MedianText)); }
     internal int SourceTurn { get; set; }
     // The quality and CRF picked for this file; memory only.
     internal string? ChosenQuality { get; set; }
@@ -1509,6 +1635,8 @@ public sealed class ImportRow : INotifyPropertyChanged
                 return;
             Raise(nameof(HasResult));
             Raise(nameof(IsDone));
+            if (Qualities != null)
+                RefreshTags();
         }
     }
 
