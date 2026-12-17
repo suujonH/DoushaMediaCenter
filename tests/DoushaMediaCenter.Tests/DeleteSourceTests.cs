@@ -81,6 +81,16 @@ public sealed class DeleteSourceTests : IDisposable
         Assert.Null(_service.Store.Get(id)!.SourcePath);
     }
 
+    [Fact]
+    public void Archived_file_keeps_the_name_it_came_with()
+    {
+        Archived();
+        Assert.Equal("clip.mkv", _service.FileNameOf(_archived));  // nothing better is known
+        _service.Store.Add("job", _sha, "原名.mkv", null, "p", _service.CreatePlan(_sha, _settings.Value.FindPreset(null)), JobState.Completed);
+        Assert.Equal("原名.mkv", _service.FileNameOf(_archived));
+        Assert.Equal("clip.mkv", _service.FileNameOf(_source));  // a file of the user is called what it is called
+    }
+
     private static async Task Until(Func<bool> done)
     {
         for (var i = 0; i < 200 && !done(); i++)

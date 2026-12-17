@@ -463,7 +463,7 @@ public sealed class ImportWindow : ChromeWindow
             }
             if (_rows.Any(r => string.Equals(r.Path, full, StringComparison.OrdinalIgnoreCase)))
                 continue;
-            var row = new ImportRow(full);
+            var row = new ImportRow(full, App.Current.Transcode.FileNameOf(full));
             _rows.Add(row);
             firstNew ??= row;
             if (!row.Missing)
@@ -1492,10 +1492,10 @@ public sealed class ImportRow : INotifyPropertyChanged
     private double? _filteredKbps, _medianKbps;
     private (double? Fps, bool Variable) _frameRate;
 
-    public ImportRow(string path)
+    public ImportRow(string path, string name)
     {
         Path = path;
-        Name = System.IO.Path.GetFileName(path);
+        Name = name;
         CreatedAt = DateTime.UtcNow;
         try
         {

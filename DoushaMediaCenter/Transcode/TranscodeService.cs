@@ -678,6 +678,17 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     private TranscodeJobRecord? Latest(string sha256) =>
         Store.FindActive(sha256) ?? Store.List().FirstOrDefault(j => j.Sha256 == sha256);
 
+    /// <summary>The name a file came with: the archive may hold it under another one (未分类 uses its id).</summary>
+    public string FileNameOf(string path)
+    {
+        if (Archives.ShaOf(path) is not { } sha256)
+            return Path.GetFileName(path);
+        var known = Latest(sha256)?.FileName;
+        if (string.IsNullOrEmpty(known) || known == sha256)
+            known = Path.GetFileName(Library.LocalPaths.Find(sha256));
+        return string.IsNullOrEmpty(known) ? Path.GetFileName(path) : known;
+    }
+
     /// <summary>
     /// Adds a recorded file. One already in the list is not added twice: an active job stays as it is, a failed or canceled
     /// one is used again.
@@ -718,7 +729,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             {
                 var plan = CreatePlan(sha256, preset);
                 id = Guid.CreateVersion7().ToString();
-                name = path != null ? Path.GetFileName(path) : sha256;
+                name = path != null ? FileNameOf(path) : sha256;
                 Store.Add(id, sha256, name, own, preset.Name, plan, JobState.Pending);
                 Log.Info("Transcode", $"Added {name} with preset {preset.Name}");
             }
