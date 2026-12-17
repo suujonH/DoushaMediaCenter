@@ -23,7 +23,10 @@ internal sealed class ScrapeView : UserControl
     private const int MaxTags = 30;
 
     private readonly ScrapeSearcher _searcher;
-    private readonly CheckBox _tmdb = new() { Content = "TMDB", IsChecked = true }, _metaTube = new() { Content = "MetaTube", IsChecked = true };
+    // As they were left the last time, until the program ends.
+    private static bool _useTmdb = true, _useMetaTube = true;
+
+    private readonly CheckBox _tmdb = new() { Content = "TMDB", IsChecked = _useTmdb }, _metaTube = new() { Content = "MetaTube", IsChecked = _useMetaTube };
     private readonly TextBox _query = new() { PlaceholderText = "名称或番号" };
     private readonly WrapPanel _tags = new() { ItemSpacing = 6, LineSpacing = 6 };
     private readonly StackPanel _form;
@@ -67,6 +70,8 @@ internal sealed class ScrapeView : UserControl
             },
         };
 
+        _tmdb.IsCheckedChanged += (_, _) => _useTmdb = _tmdb.IsChecked == true;
+        _metaTube.IsCheckedChanged += (_, _) => _useMetaTube = _metaTube.IsChecked == true;
         // Typing something else lets go of the tag.
         _query.TextChanged += (_, _) =>
         {
