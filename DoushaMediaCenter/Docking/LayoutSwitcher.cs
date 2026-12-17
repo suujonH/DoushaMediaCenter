@@ -6,6 +6,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Dock.Model.Avalonia;
+using Dock.Model.Avalonia.Controls;
 using Dock.Model.Controls;
 using Dock.Model.Core;
 using DoushaMediaCenter.Settings;
@@ -21,6 +22,8 @@ public sealed class LayoutSwitcher
     private Window? _window;
     private LayoutKind? _wanted;
     private bool _pressed;
+    // Until then a second click in 媒体库 makes a double click.
+    private DateTime _secondClickUntil;
     private int _openMenus;
 
     public LayoutSwitcher(Factory factory, LayoutSettings settings, IReadOnlyDictionary<string, IDockable> panels, LayoutKind start)
@@ -55,7 +58,7 @@ public sealed class LayoutSwitcher
     {
         _window = window;
         const RoutingStrategies tunnel = RoutingStrategies.Tunnel;
-        window.AddHandler(InputElement.PointerPressedEvent, (_, _) => _pressed = true, tunnel, handledEventsToo: true);
+        window.AddHandler(InputElement.PointerPressedEvent, (_, e) => Pressed(e), tunnel, handledEventsToo: true);
         window.AddHandler(InputElement.PointerReleasedEvent, (_, _) => Released(), tunnel, handledEventsToo: true);
         // The release that ends a drag and drop is not reported.
         window.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
@@ -72,13 +75,23 @@ public sealed class LayoutSwitcher
     }
 
     /// <summary>
-    /// Switches as soon as no mouse button is down and no context menu is open: moving the panels under either would end a
-    /// drag or close the menu.
+    /// Switches as soon as no mouse button is down, no context menu is open and no double click can follow in 媒体库: moving the
+    /// panels before would end the drag, close the menu or put another panel under the second click.
     /// </summary>
     public void Request(LayoutKind kind)
     {
         _wanted = kind;
         PostSwitch();
+    }
+
+    private void Pressed(PointerPressedEventArgs e)
+    {
+        _pressed = true;
+        var library = _panels.GetValueOrDefault(MainDockLayout.LibraryId) is Document { Content: Visual content } ? content : null;
+        var first = e.ClickCount == 1 && e.Properties.IsLeftButtonPressed && e.Source is Visual source && library?.IsVisualAncestorOf(source) == true;
+        _secondClickUntil = first
+            ? DateTime.UtcNow + (Application.Current?.PlatformSettings?.GetDoubleTapTime(e.Pointer.Type) ?? TimeSpan.FromMilliseconds(500))
+            : default;
     }
 
     private void Released()
@@ -98,8 +111,14 @@ public sealed class LayoutSwitcher
     {
         if (_wanted is not { } kind || _pressed || _openMenus > 0)
             return;
+        if (kind != Current && _secondClickUntil - DateTime.UtcNow is { Ticks: > 0 } wait)
+        {
+            DispatcherTimer.RunOnce(SwitchToWanted, wait);
+            return;
+        }
         _wanted = null;
-        var focused = _window?.FocusManager?.GetFocusedElement() as Control;
+        // Not when another window has the keyboard, like the editor a double click opened.
+        var focused = _window?.FocusManager?.GetFocusedElement() is Control { IsFocused: true } control ? control : null;
         Switch(kind);
         // Moving a panel takes the keyboard focus from it.
         _window?.UpdateLayout();
