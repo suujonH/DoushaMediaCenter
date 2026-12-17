@@ -157,6 +157,45 @@ public static class BitrateMath
         return result;
     }
 
+    /// <summary>
+    /// Frames per second between two times, measured from frame to frame (sorted times): a constant rate stays constant whatever
+    /// the window cuts through. NaN without two frames to measure.
+    /// </summary>
+    /// <param name="end">Frames from here on belong to another part and are not measured to.</param>
+    public static double FrameRate(double[] times, double from, double to, double end = double.PositiveInfinity)
+    {
+        var count = LowerBound(times, end);
+        var a = LowerBound(times, from);
+        var b = LowerBound(times, to);
+        // No frame starts in the window: the one before still shows.
+        if (a == b)
+            a--;
+        b = Math.Min(b, count - 1);
+        if (a < 0 || b <= a)
+        {
+            // The last frame has no next one; it lasts as long as the one before.
+            (a, b) = (count - 2, count - 1);
+            if (a < 0 || times[b] < from || times[b] >= to)
+                return double.NaN;
+        }
+        return times[b] > times[a] ? (b - a) / (times[b] - times[a]) : double.NaN;
+    }
+
+    /// <summary>Index of the first time >= <paramref name="time"/>; Length when all are smaller.</summary>
+    public static int LowerBound(double[] times, double time)
+    {
+        int lo = 0, hi = times.Length;
+        while (lo < hi)
+        {
+            var mid = lo + (hi - lo) / 2;
+            if (times[mid] < time)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+
     /// <summary>Gaussian smoothing over <paramref name="sigma"/> columns; gaps (NaN) stay gaps and nothing crosses them.</summary>
     public static double[] Smooth(double[] values, double sigma)
     {

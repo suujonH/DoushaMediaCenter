@@ -16,4 +16,9 @@ public sealed class AppSettings
 
     /// <summary>Bit rate charts draw smoothed curves.</summary>
     public bool SmoothCharts { get; set; }
+
+    /// <summary>Which curves the bit rate charts draw.</summary>
+    public bool ChartBitrate { get; set; } = true;
+    public bool ChartVmaf { get; set; } = true;
+    public bool ChartFrameRate { get; set; }
 }

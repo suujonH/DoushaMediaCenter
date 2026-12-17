@@ -1,14 +1,19 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Library;
+using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Transcode;
 
 namespace DoushaMediaCenter.Views;
 
-/// <summary>Bit rate chart with its statistics line and the 平缓显示 switch; shared by the bit rate window and the import window.</summary>
+/// <summary>
+/// Bit rate chart with its statistics line, the switches for what it draws (right, one saved setting for all charts) and 平缓显示;
+/// shared by the bit rate window and the import window.
+/// </summary>
 public sealed class BitratePanel : UserControl
 {
     private readonly BitrateChart _chart = new();
@@ -25,6 +30,10 @@ public sealed class BitratePanel : UserControl
         VerticalAlignment = VerticalAlignment.Center,
         TextWrapping = TextWrapping.Wrap,
     };
+    private readonly WrapPanel _choices = new() { ItemSpacing = 14, IsVisible = false };
+    private static event Action? MetricsChanged;
+    private readonly List<(CheckBox Box, Func<AppSettings, bool> Get)> _metrics = [];
+    private bool _showing;
     private int _version;
     private (double Start, double End)? _counted;
 
@@ -45,13 +54,67 @@ public sealed class BitratePanel : UserControl
         var middle = new Grid();
         middle.Children.Add(_chart);
         middle.Children.Add(_placeholder);
+        var metrics = new StackPanel
+        {
+            Margin = new Avalonia.Thickness(10, 0, 0, 0),
+            Children =
+            {
+                Metric("码率", s => s.ChartBitrate, (s, v) => s.ChartBitrate = v),
+                Metric("VMAF", s => s.ChartVmaf, (s, v) => s.ChartVmaf = v),
+                Metric("帧率", s => s.ChartFrameRate, (s, v) => s.ChartFrameRate = v),
+            },
+        };
+        ShowMetrics();
         var root = new DockPanel();
         DockPanel.SetDock(_stats, Avalonia.Controls.Dock.Top);
         DockPanel.SetDock(smooth, Avalonia.Controls.Dock.Bottom);
+        DockPanel.SetDock(_choices, Avalonia.Controls.Dock.Bottom);
+        DockPanel.SetDock(metrics, Avalonia.Controls.Dock.Right);
         root.Children.Add(_stats);
         root.Children.Add(smooth);
+        root.Children.Add(_choices);
+        root.Children.Add(metrics);
         root.Children.Add(middle);
         Content = root;
+    }
+
+    private CheckBox Metric(string name, Func<AppSettings, bool> get, Action<AppSettings, bool> set)
+    {
+        var box = new CheckBox { Content = name, FontSize = 12, MinWidth = 0 };
+        box.IsCheckedChanged += (_, _) =>
+        {
+            if (_showing)
+                return;
+            set(App.Current.AppSettings.Value, box.IsChecked == true);
+            App.Current.AppSettings.Save();
+            MetricsChanged?.Invoke();
+        };
+        _metrics.Add((box, get));
+        return box;
+    }
+
+    private void ShowMetrics()
+    {
+        var settings = App.Current.AppSettings.Value;
+        _showing = true;
+        foreach (var (box, get) in _metrics)
+            box.IsChecked = get(settings);
+        _showing = false;
+        _chart.Metrics = (settings.ChartBitrate ? ChartMetrics.Bitrate : 0) | (settings.ChartVmaf ? ChartMetrics.Vmaf : 0)
+                         | (settings.ChartFrameRate ? ChartMetrics.FrameRate : 0);
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        MetricsChanged += ShowMetrics;
+        ShowMetrics();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        MetricsChanged -= ShowMetrics;
     }
 
     /// <summary>Text shown instead of the chart (e.g. "正在统计…"); null hides it.</summary>
@@ -62,6 +125,7 @@ public sealed class BitratePanel : UserControl
             _placeholder.Text = value;
             _placeholder.IsVisible = value != null;
             _chart.IsVisible = value == null;
+            _choices.IsVisible = value == null && _choices.Children.Count > 0;
             if (value != null)
             {
                 _version++;
@@ -81,12 +145,61 @@ public sealed class BitratePanel : UserControl
     /// <summary>Measured records drawn over the chart; kept across <see cref="Show"/> calls.</summary>
     public void SetOverlays(IReadOnlyList<ChartOverlay> overlays) => _chart.SetOverlays(overlays);
 
+    /// <summary>Whether the file's own curves are drawn.</summary>
+    public bool ShowSource
+    {
+        set => _chart.ShowSource = value;
+    }
+
+    /// <summary>The name of the file's own curve in <see cref="ShowCurves"/>.</summary>
+    public const string SourceName = "原片";
+
+    /// <summary>
+    /// Draws the file's own curve and the measured ones, with a check box for each below the chart when there are several.
+    /// <paramref name="hidden"/> holds the names of those unticked and follows the boxes.
+    /// </summary>
+    public void ShowCurves(IReadOnlyList<ChartOverlay> curves, HashSet<string> hidden)
+    {
+        _choices.Children.Clear();
+        _choices.IsVisible = curves.Count > 0 && _chart.IsVisible;
+        if (curves.Count > 0)
+        {
+            _choices.Children.Add(Choice(SourceName, null));
+            foreach (var curve in curves)
+                _choices.Children.Add(Choice(curve.Name, new SolidColorBrush(curve.Color)));
+        }
+        Draw();
+
+        CheckBox Choice(string name, IBrush? color)
+        {
+            var box = new CheckBox { Content = name, FontSize = 12, IsChecked = !hidden.Contains(name) };
+            if (color != null)
+                box.Foreground = color;
+            box.IsCheckedChanged += (_, _) =>
+            {
+                if (box.IsChecked == true)
+                    hidden.Remove(name);
+                else
+                    hidden.Add(name);
+                Draw();
+            };
+            return box;
+        }
+
+        void Draw()
+        {
+            ShowSource = curves.Count == 0 || !hidden.Contains(SourceName);
+            SetOverlays(curves.Where(c => !hidden.Contains(c.Name)).ToList());
+        }
+    }
+
     /// <param name="axisSeconds">Full time axis when the data is still growing.</param>
     /// <param name="live">Data is a partial snapshot: keep the zoom and mark the statistics as in progress.</param>
     public void Show(PacketSizes? data, double? axisSeconds = null, bool live = false)
     {
         _placeholder.IsVisible = false;
         _chart.IsVisible = true;
+        _choices.IsVisible = _choices.Children.Count > 0;
         _chart.SetData(data, axisSeconds, keepView: live);
         var version = ++_version;
         if (data == null)
