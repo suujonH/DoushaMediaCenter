@@ -18,7 +18,7 @@ namespace DoushaMediaCenter.Views.Metadata;
 internal sealed record Choice(string Text, string? Note, object Value, bool Best = false);
 
 /// <summary>
-/// A text box with a single-choice list under it. Typing filters and ranks the list, Up and Down move in it, Enter or a click
+/// A text box with a single-choice list under it, which a click into the box opens. Typing filters and ranks the list, Up and Down move in it, Enter or a click
 /// takes a choice, Esc closes it. The keyboard focus stays in the box.
 /// </summary>
 internal sealed class ChoiceBox : UserControl
@@ -63,6 +63,12 @@ internal sealed class ChoiceBox : UserControl
         };
         // Before the box itself uses the arrows and Enter.
         AddHandler(KeyDownEvent, OnKey, RoutingStrategies.Tunnel);
+        // The box handles the click itself. Dragging marks text.
+        Box.AddHandler(PointerReleasedEvent, (_, e) =>
+        {
+            if (e.InitialPressMouseButton == MouseButton.Left && Box.SelectionStart == Box.SelectionEnd && !_popup.IsOpen)
+                OpenMatching();
+        }, RoutingStrategies.Bubble, handledEventsToo: true);
         Box.PropertyChanged += (_, e) =>
         {
             if (e.Property == TextBox.TextProperty && !_setting)
@@ -101,6 +107,16 @@ internal sealed class ChoiceBox : UserControl
         Show(Choices, Current?.Invoke() ?? Choices.FirstOrDefault());
     }
 
+    /// <summary>Opens the list with the choices that match the text; the one that is the current value always does.</summary>
+    private void OpenMatching()
+    {
+        var current = Current?.Invoke();
+        var found = Rank(Choices, Box.Text);
+        if (found.Count == 0 && current != null)
+            found = [current];
+        Show(found, Box.AcceptsReturn ? null : current != null && found.Contains(current) ? current : found.FirstOrDefault());
+    }
+
     /// <summary>The choices that contain the text: the same first, then those starting with it; otherwise the order stays.</summary>
     public static IReadOnlyList<Choice> Rank(IReadOnlyList<Choice> choices, string? text)
     {
@@ -116,11 +132,11 @@ internal sealed class ChoiceBox : UserControl
     private void OnTyped()
     {
         Typed?.Invoke(Box.Text ?? "");
-        // Long text is written, not searched for: its list only opens when asked for.
+        // Long text is written, not searched for: typing does not open its list, and Enter is a new line until a choice is picked.
         if (Box.AcceptsReturn && !_popup.IsOpen)
             return;
         var found = Rank(Choices, Box.Text);
-        Show(found, string.IsNullOrWhiteSpace(Box.Text) ? null : found.FirstOrDefault());
+        Show(found, Box.AcceptsReturn || string.IsNullOrWhiteSpace(Box.Text) ? null : found.FirstOrDefault());
     }
 
     private void Show(IReadOnlyList<Choice> choices, Choice? selected)
@@ -151,6 +167,9 @@ internal sealed class ChoiceBox : UserControl
             case Key.Down when !Box.AcceptsReturn && Choices.Count > 0:
                 Open();
                 e.Handled = true;
+                break;
+            case Key.Enter when Box.AcceptsReturn && _list.SelectedItem == null:
+                _popup.IsOpen = false;
                 break;
             case Key.Enter when _popup.IsOpen:
                 if (_list.SelectedItem is Choice choice)
