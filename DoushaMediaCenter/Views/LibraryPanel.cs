@@ -589,15 +589,10 @@ public sealed class LibraryPanel : UserControl
         if (node == null || (node.Library != null && IsUnsorted(node)) || TopLevel.GetTopLevel(this) is not Window owner)
             return;
         var what = node.Library != null ? $"媒体库“{node.Title}”及其中所有项目" : $"“{node.Title}”" + (node.Children.Count > 0 ? "及其子项目" : "");
-        if (!await new ConfirmDialog("删除", $"删除{what}？文件本身和转码结果不会被删除。").ShowDialog<bool>(owner))
-            return;
-        Run(() =>
-        {
-            if (node.Library is { } library)
-                _service.Store.DeleteLibrary(library.Id);
-            else if (node.Item is { } item)
-                _service.Store.DeleteItem(item.Id);
-        });
+        if (node.Library is { } library)
+            await DeleteVideos.ItemsAsync(owner, what, node.Children.Select(c => c.Key).ToList(), () => _service.Store.DeleteLibrary(library.Id));
+        else
+            await DeleteVideos.ItemsAsync(owner, what, [node.Key]);
     }
 
     private IList<LibraryNode> SiblingsOf(LibraryNode node) =>

@@ -47,7 +47,6 @@
                 <ListBox.ContextMenu>
                     <ContextMenu x:Name="JobMenu">
                         <MenuItem x:Name="DeleteItem" Header="删除…" />
-                        <MenuItem x:Name="RemoveItem" Header="从列表移除" />
                     </ContextMenu>
                 </ListBox.ContextMenu>
                 <ListBox.ItemTemplate>

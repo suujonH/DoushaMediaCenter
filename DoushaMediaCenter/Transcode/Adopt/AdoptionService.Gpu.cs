@@ -208,12 +208,15 @@ public sealed partial class AdoptionService
     }
 
     /// <summary>
-    /// 删除: the file's jobs, its archive and its stream, for good. The original on this computer, the media info, the VMAF and
-    /// bit rate records and what the libraries say about it stay. Never throws for storages that cannot be reached: deleting
-    /// is tried again until it works.
+    /// Deletes a video altogether: its jobs, setting, local encodes, archive and stream, and its items in every library. What was
+    /// measured and the user's own file stay.
     /// </summary>
     public async Task DeleteFileAsync(string sha256)
     {
+        var encodes = QualityProbeTask.ActiveOf(sha256);
+        foreach (var task in encodes)
+            task.Cancel();
+        await Task.WhenAny(Task.WhenAll(encodes.Select(t => t.Completion)), Task.Delay(TimeSpan.FromSeconds(10)));
         await Transcode.DeleteJobsAsync(sha256);
         if (Store.Get(sha256) is { } record)
         {
@@ -227,7 +230,17 @@ public sealed partial class AdoptionService
         }
         CheckEncodes();
         _library.DeleteContent(sha256);
-        _library.DropUnsorted(sha256);
+        _library.DeleteItemsOf(sha256);
+        _quality.DeleteEncodesExcept(sha256, null);
         Transcode.Store.NotifyContentChanged();
+    }
+
+    /// <summary>Deletes the items, everything under them and the videos no other item uses.</summary>
+    public async Task DeleteItemsAsync(IReadOnlyList<string> itemIds)
+    {
+        foreach (var sha in _library.FilesOnlyIn(itemIds))
+            await DeleteFileAsync(sha);
+        foreach (var id in itemIds)
+            _library.DeleteItem(id);
     }
 }

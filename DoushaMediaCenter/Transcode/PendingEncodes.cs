@@ -58,8 +58,12 @@ public sealed class PendingEncodes(QualityStore store, string directory)
             return Read(PathOf(key));
     }
 
-    /// <summary>Whether the encode at this path is remembered: queued, running or about to be set.</summary>
-    internal bool IsPending(string encodePath) => File.Exists(Path.ChangeExtension(encodePath, Extension));
+    /// <summary>Whether the encode at this path is about to be set.</summary>
+    internal bool IsWanted(string encodePath)
+    {
+        lock (_lock)
+            return Read(Path.ChangeExtension(encodePath, Extension)) is { Set: true };
+    }
 
     /// <summary>The remembered encode of the file that is to be set, if any.</summary>
     public PendingEncode? WantedOf(string sha256)
@@ -172,5 +176,7 @@ public sealed class PendingEncodes(QualityStore store, string directory)
         {
             Remove(encode.Key);
         }
+        if (!encode.Set)
+            await Task.Run(() => adoptions.DropUnused(encode.Key.Sha256));
     }
 }

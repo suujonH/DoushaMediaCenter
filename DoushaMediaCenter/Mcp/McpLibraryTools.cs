@@ -207,12 +207,15 @@ public sealed class McpLibraryTools(McpBackend backend)
     }
 
     [McpServerTool(Name = "delete_library_item", Destructive = true)]
-    [Description("删除媒体库条目（含子项，不删文件）；需 confirm=true。Delete a library item and its children (files stay); requires confirm=true.")]
+    [Description("删除没有视频文件的媒体库条目（含子项）；需 confirm=true。Delete a library item and its children, only when they have no files; requires confirm=true.")]
     public string DeleteLibraryItem([Description("条目 id / item id")] string itemId, [Description("确认删除 / confirm")] bool confirm = false)
     {
         var item = Libraries.Store.GetItem(itemId) ?? throw new McpException($"找不到条目 / item not found: {itemId}");
         if (!confirm)
             throw new McpException($"将删除「{item.Name}」及其子项；确认请传 confirm=true / pass confirm=true to delete");
+        // Deleting a video takes its archive and stream with it: left to the user.
+        if (Libraries.Store.FilesOnlyIn([itemId]).Count > 0)
+            throw new McpException("条目里有视频，请在程序里删除 / the item has videos, delete it in the app");
         Libraries.Store.DeleteItem(itemId);
         return McpJson.Serialize(new { deleted = itemId, item.Name });
     }

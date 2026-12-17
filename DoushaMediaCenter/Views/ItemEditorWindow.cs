@@ -80,7 +80,7 @@ public sealed class ItemEditorWindow : ChromeWindow
             var down = Small("下移", () => Shift(1));
             var byName = Small("按名称排序", SortByName);
             var addFiles = Small("添加图片/音乐/视频…", () => _ = AddChildFilesAsync());
-            var remove = Small("移除", () => _ = RemoveChildAsync());
+            var remove = Small("删除", () => _ = RemoveChildAsync());
             var edit = Small("编辑…", () =>
             {
                 if (_children.SelectedItem is ItemRecord child)
@@ -112,21 +112,12 @@ public sealed class ItemEditorWindow : ChromeWindow
         Reload();
     }
 
-    /// <summary>Deletes this item (and what is under it) after asking; files and transcodes stay.</summary>
+    /// <summary>Deletes this item (and what is under it) and their videos after asking.</summary>
     private async Task DeleteAsync()
     {
         var what = $"“{_item.Name}”" + (_item.IsContainer ? "及其子项目" : "");
-        if (!await new ConfirmDialog("删除", $"删除{what}？文件本身和转码结果不会被删除。").ShowDialog<bool>(this))
-            return;
-        try
-        {
-            _service.Store.DeleteItem(_itemId);
+        if (await DeleteVideos.ItemsAsync(this, what, [_itemId]))
             Close();
-        }
-        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException)
-        {
-            _status.Text = "删除失败：" + e.Message;
-        }
     }
 
     /// <summary>Shows the editor unless the item was deleted meanwhile.</summary>
@@ -294,7 +285,11 @@ public sealed class ItemEditorWindow : ChromeWindow
     {
         if (_replaceSource.SelectedItem is not SourceChoice choice)
             return;
+        var old = _service.Store.GetSource(_itemId);
         _service.Store.SetFile(_itemId, LibraryStore.SourceRole, choice.Sha256);
+        // The file that was here goes back to 未分类, as long as it is in the transcode list.
+        if (old != null && App.Current.Transcode.Store.List().FirstOrDefault(j => j.Sha256 == old) is { } job)
+            _service.Store.EnsureUnsorted(old, job.FileName);
         _replaceSource.SelectedItem = null;
         Reload();
     }
@@ -351,10 +346,11 @@ public sealed class ItemEditorWindow : ChromeWindow
     {
         if (_children.SelectedItem is not ItemRecord child)
             return;
-        if (!await new ConfirmDialog("移除", $"从{ItemKindNames.Of(_item.Kind)}中移除“{child.Name}”？文件本身保留。", "移除").ShowDialog<bool>(this))
-            return;
-        _service.Store.DeleteItem(child.Id);
-        Reload();
+        await DeleteVideos.ItemsAsync(this, $"“{child.Name}”", [child.Id]);
+        if (_service.Store.GetItem(_itemId) == null)
+            Close();  // it was the last one
+        else
+            Reload();
     }
 
     // Helpers

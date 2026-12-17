@@ -56,9 +56,6 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// <summary>Raised with the file's hash when a job's Archive stage has finished (the archive layout may need tidying).</summary>
     public event Action<string>? ArchiveCompleted;
 
-    /// <summary>Raised when the user removed a job from the list.</summary>
-    public event Action? Removed;
-
     /// <summary>Raised when the user started (confirmed) a job.</summary>
     public event Action? Confirmed;
 
@@ -1172,15 +1169,6 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         command.CommandText = "SELECT 1 FROM File WHERE Sha256 = $sha AND OutputId IS NOT NULL";
         command.Parameters.AddWithValue("$sha", sha256);
         return command.ExecuteScalar() != null;
-    }
-
-    /// <summary>Removes finished jobs from the list (outputs stay).</summary>
-    public void Remove(string id)
-    {
-        if (Store.Get(id) is not { IsFinished: true })
-            return;
-        Store.Delete(id);
-        Removed?.Invoke();
     }
 
     /// <summary>Stops whatever runs for the file and takes all its jobs off the list.</summary>

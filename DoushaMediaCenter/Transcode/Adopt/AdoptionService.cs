@@ -153,6 +153,27 @@ public sealed partial class AdoptionService
             Log.Info("Adopt", $"已上传，删除本地 {total} 个整片编码");
     }
 
+    /// <summary>Whether the file is listed in the import window, where its encodes are still being compared.</summary>
+    internal Func<string, bool> BeingTried { get; set; } = _ => false;
+
+    /// <summary>Deletes the kept whole-file encodes of a file that were only tried: it has no open job and no setting that needs one.</summary>
+    internal void DropUnused(string sha256)
+    {
+        try
+        {
+            if (BeingTried(sha256) || Transcode.Store.FindActive(sha256) != null
+                || Store.Get(sha256) is { State: not (AdoptionState.Uploaded or AdoptionState.Superseded) })
+                return;
+            var total = _quality.DeleteEncodes(sha256);
+            if (total > 0)
+                Log.Info("Adopt", $"已删除 {total} 个没有采用的整片编码");
+        }
+        catch (Exception e) when (e is SqliteException or IOException)
+        {
+            Log.Warning("Adopt", $"Could not drop unused encodes of {sha256}: {e.Message}");
+        }
+    }
+
     /// <summary>The encode is the file's transcode and uploaded already, so it need not be made again.</summary>
     public bool IsUploaded(QualityKey key) =>
         Store.Get(key.Sha256) is { State: AdoptionState.Uploaded } record && record.EncodePath == _quality.EncodePathOf(key);
@@ -315,8 +336,7 @@ public sealed partial class AdoptionService
     }
 
     /// <summary>
-    /// The user removed the job from the list: its setting, the local package and the video it put into 未分类 go too.
-    /// The kept whole-file encode stays, so the file can be set again.
+    /// The job is gone: its setting, the local package, the kept whole-file encodes and the video it put into 未分类 go too.
     /// </summary>
     private void Forget(AdoptionRecord r)
     {
@@ -334,6 +354,7 @@ public sealed partial class AdoptionService
         if (!Store.Delete(r.Sha256, r.Id))
             return;
         DeleteDirectory(r.PackagePath);
+        _quality.DeleteEncodes(r.Sha256);
         _library.DropUnsorted(r.Sha256);
     }
 

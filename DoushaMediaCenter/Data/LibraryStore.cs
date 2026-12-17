@@ -233,6 +233,44 @@ public sealed class LibraryStore(ResourceDatabase database)
                 "AND EXISTS (SELECT 1 FROM File WHERE Sha256 = $sha AND OutputId IS NULL AND ArchivePath IS NULL)",
             ("$unsorted", UnsortedId), ("$role", SourceRole), ("$sha", sha256));
 
+    /// <summary>Deletes the items made from the file, in every library, and the 媒体 and 分组 that are empty after that.</summary>
+    public void DeleteItemsOf(string sha256)
+    {
+        using (var connection = database.Open())
+        using (var transaction = connection.BeginTransaction())
+        {
+            foreach (var item in Strings(connection, "SELECT ItemId FROM ItemFile WHERE Role = $role AND Sha256 = $sha", ("$role", SourceRole), ("$sha", sha256)))
+            {
+                string? next = item;
+                do
+                {
+                    var id = next;
+                    next = Scalar(connection, "SELECT ParentId FROM Item WHERE Id = $id", ("$id", id)) as string;
+                    Run(connection, "DELETE FROM Item WHERE Id = $id", ("$id", id));
+                }
+                while (next != null && Scalar(connection, "SELECT 1 FROM Item WHERE ParentId = $id LIMIT 1", ("$id", next)) == null);
+            }
+            transaction.Commit();
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>The source files of these items and everything under them that no other item uses.</summary>
+    public IReadOnlyList<string> FilesOnlyIn(IEnumerable<string> itemIds)
+    {
+        var children = ListAllItems().Where(i => i.ParentId != null).ToLookup(i => i.ParentId!, i => i.Id);
+        var ids = new HashSet<string>();
+        var open = new Stack<string>(itemIds);
+        while (open.TryPop(out var id))
+        {
+            if (ids.Add(id))
+                foreach (var child in children[id])
+                    open.Push(child);
+        }
+        return ListFiles().Where(f => f.Role == SourceRole).GroupBy(f => f.Sha256)
+            .Where(g => g.All(f => ids.Contains(f.ItemId))).Select(g => g.Key).ToList();
+    }
+
     /// <summary>
     /// The file has no stream and no archive any more; their objects are queued for deletion. The old output stays recorded
     /// as retired, with its VMAF.

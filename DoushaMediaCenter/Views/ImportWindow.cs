@@ -179,7 +179,11 @@ public sealed class ImportWindow : ChromeWindow
             e.Handled = true;
             var index = selected.Min(r => _rows.IndexOf(r));
             foreach (var row in selected)
+            {
                 _rows.Remove(row);
+                if (row.Sha256 is { } sha)
+                    _taken.Add(sha);
+            }
             _list.SelectedIndex = Math.Min(index, _rows.Count - 1);
             UpdateSummary();
         };
@@ -494,6 +498,32 @@ public sealed class ImportWindow : ChromeWindow
         _timer.Stop();
         if (ReferenceEquals(_current, this))
             _current = null;
+        if (_byUser)
+            DropTried();
+    }
+
+    // Files taken off the list.
+    private readonly HashSet<string> _taken = [];
+    private bool _byUser;
+
+    /// <summary>Whether the open import window lists the file. Any thread.</summary>
+    internal static bool Lists(string sha256) =>
+        Dispatcher.UIThread.Invoke(() => _current?._rows.Any(r => r.Sha256 == sha256) == true);
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        // When the program ends, what was encoded is there again the next time.
+        _byUser = !e.Cancel && e.CloseReason == WindowCloseReason.WindowClosing;
+    }
+
+    /// <summary>Encodes that were only tried go once the window is closed; what was measured stays.</summary>
+    private void DropTried()
+    {
+        var listed = _rows.Select(r => r.Sha256).OfType<string>().ToHashSet();
+        // 确定 adds the listed ones; a 设置 that is still being saved needs its encode.
+        var files = (_confirming ? _taken.Except(listed) : _taken.Union(listed)).Except(_adoptingShas).ToList();
+        _ = Task.Run(() => files.ForEach(App.Current.Adoptions.DropUnused));
     }
 
     private void OnTick()
@@ -1105,7 +1135,11 @@ public sealed class ImportWindow : ChromeWindow
     {
         var state = await task.Completion;
         if (_closed)
+        {
+            if (state == TaskState.Completed && task.Scope == ProbeScope.Full)
+                await Task.Run(() => App.Current.Adoptions.DropUnused(task.Key.Sha256));
             return;
+        }
         _probes.Remove(task);
         var row = _rows.FirstOrDefault(r => r.Sha256 == task.Key.Sha256);
         if (state == TaskState.Failed)

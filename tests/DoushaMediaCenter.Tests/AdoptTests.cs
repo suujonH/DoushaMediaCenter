@@ -341,54 +341,52 @@ public sealed class AdoptTests : IDisposable
         Assert.Equal(AdoptionState.Superseded, f.Record.State);
     }
 
-    [Fact]
-    public void Removing_the_job_also_removes_its_setting_package_and_unsorted_video()
+    [Theory]
+    [InlineData(JobState.Canceled, false)]
+    [InlineData(JobState.Pending, false)]
+    [InlineData(JobState.Failed, true)]
+    public async Task Deleting_takes_the_job_the_setting_the_local_encodes_and_the_video_together(JobState state, bool filed)
     {
         var f = Fixture();
         var encode = f.WriteEncode();
-        var jobId = f.AddJob(JobState.Canceled);
-        f.Library.EnsureUnsorted(f.Sha, "clip.mkv");
-        f.WritePackage(jobId);
-        f.Put(jobId);
-        var removed = 0;
-        f.Transcode.Removed += () => removed++;
-
-        f.Service.CheckNow();
-        Assert.NotNull(f.Library.PrimaryItemOf(f.Sha));
-
-        f.Transcode.Remove(jobId);
-        f.Service.CheckNow();
-
-        Assert.Equal(1, removed);
-        Assert.Null(f.Library.PrimaryItemOf(f.Sha));
-        Assert.Null(f.Service.Store.Get(f.Sha));
-        Assert.False(Directory.Exists(f.PackageDir));
-        Assert.True(File.Exists(encode));
-        Assert.True(File.Exists(f.Source));
-    }
-
-    [Theory]
-    [InlineData("placed")]
-    [InlineData("archived")]
-    [InlineData("other job")]
-    public void Removing_the_job_keeps_a_video_that_is_still_needed(string why)
-    {
-        var f = Fixture();
-        var jobId = f.AddJob(JobState.Canceled);
-        if (why == "placed")
+        var jobId = f.AddJob(state);
+        if (filed)
             f.Place();
         else
             f.Library.EnsureUnsorted(f.Sha, "clip.mkv");
-        if (why == "archived")
-            f.Db.Execute("UPDATE File SET ArchivePath = 'a/clip.mkv' WHERE Sha256 = $sha", ("$sha", f.Sha));
-        if (why == "other job")
-            f.AddJob();
+        f.WritePackage(jobId);
         f.Put(jobId);
-
-        f.Transcode.Remove(jobId);
         f.Service.CheckNow();
-
         Assert.NotNull(f.Library.PrimaryItemOf(f.Sha));
+
+        await f.Service.DeleteFileAsync(f.Sha);
+
+        Assert.Empty(f.Transcode.Store.List());
+        Assert.Null(f.Library.PrimaryItemOf(f.Sha));
+        Assert.Null(f.Service.Store.Get(f.Sha));
+        Assert.False(Directory.Exists(f.PackageDir));
+        Assert.False(File.Exists(encode));
+        Assert.True(File.Exists(f.Source));
+    }
+
+    [Fact]
+    public void Encodes_that_were_only_tried_are_dropped()
+    {
+        var f = Fixture();
+        var encode = f.WriteEncode();
+        f.Service.BeingTried = _ => true;
+        f.Service.DropUnused(f.Sha);
+        Assert.True(File.Exists(encode));
+
+        f.Service.BeingTried = _ => false;
+        var jobId = f.AddJob(JobState.Failed);
+        f.Put(jobId, AdoptionState.Failed);  // may be tried again
+        f.Service.DropUnused(f.Sha);
+        Assert.True(File.Exists(encode));
+
+        f.Put(jobId, AdoptionState.Uploaded);
+        f.Service.DropUnused(f.Sha);
+        Assert.False(File.Exists(encode));
     }
 
     // ---- AdoptUploadTask ----

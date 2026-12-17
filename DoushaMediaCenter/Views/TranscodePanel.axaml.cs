@@ -83,7 +83,6 @@ public partial class TranscodePanel : UserControl
 
         ShowAllButton.Click += (_, _) => ShowAll();
         DeleteItem.Click += async (_, _) => await DeleteAsync();
-        RemoveItem.Click += (_, _) => ForSelected(r => r.Record.IsFinished, service.Remove);
         // Stage icons: running -> pause, paused -> resume, failed -> retry.
         Jobs.AddHandler(TappedEvent, (_, e) =>
         {
@@ -112,7 +111,6 @@ public partial class TranscodePanel : UserControl
         JobMenu.Opening += (_, _) =>
         {
             DeleteItem.IsEnabled = SelectedRows().Count > 0;
-            RemoveItem.IsEnabled = SelectedRows().Any(r => r.Record.IsFinished);
         };
 
         AddHandler(DragDrop.DragOverEvent, (_, e) =>
@@ -174,34 +172,12 @@ public partial class TranscodePanel : UserControl
         }
     }
 
-    /// <summary>删除 of the selected videos: jobs, archive and stream.</summary>
+    /// <summary>删除 of the selected videos, with their library items.</summary>
     private async Task DeleteAsync()
     {
         var files = SelectedRows().Select(r => r.Record).DistinctBy(r => r.Sha256).ToList();
-        if (files.Count == 0 || TopLevel.GetTopLevel(this) is not Window owner)
-            return;
-        var alone = await Task.Run(() => files.Count(f => !File.Exists(f.SourcePath) && !File.Exists(Library.LocalPaths.Find(f.Sha256))));
-        var what = files.Count == 1 ? $"“{files[0].FileName}”" : $"{files.Count} 个视频";
-        var message = $"删除{what}的归档和 HLS？删除后不能恢复。\n本地原文件、VMAF 和码率信息会保留。"
-                      + (alone == 0 ? "" : files.Count == 1 ? "\n\n本地没有原文件，归档是唯一的副本。" : $"\n\n其中 {alone} 个本地没有原文件，归档是唯一的副本。");
-        if (!await new ConfirmDialog("删除", message).ShowDialog<bool>(owner))
-            return;
-        await Task.Run(async () =>
-        {
-            foreach (var file in files)
-            {
-                try
-                {
-                    await App.Current.Adoptions.DeleteFileAsync(file.Sha256);
-                    Log.Info("Transcode", $"已删除 {file.FileName} 的归档和 HLS");
-                }
-                catch (Exception e)
-                {
-                    Log.Error("Transcode", $"删除 {file.FileName} 失败：{e.Message}");
-                }
-            }
-            await App.Current.PurgeService.RunOnceAsync(CancellationToken.None);
-        });
+        if (files.Count > 0 && TopLevel.GetTopLevel(this) is Window owner)
+            await DeleteVideos.FilesAsync(owner, files.Count == 1 ? $"“{files[0].FileName}”" : $"选中的 {files.Count} 个视频", files.Select(f => f.Sha256).ToList());
     }
 
     private JobRow? _shown;
@@ -243,26 +219,6 @@ public partial class TranscodePanel : UserControl
     }
 
     private List<JobRow> SelectedRows() => Jobs.SelectedItems?.OfType<JobRow>().ToList() ?? [];
-
-    /// <summary>Runs an action off the UI thread for each selected job that qualifies.</summary>
-    private void ForSelected(Func<JobRow, bool> applies, Action<string> action)
-    {
-        var ids = SelectedRows().Where(applies).Select(r => r.Id).ToList();
-        _ = Task.Run(() =>
-        {
-            foreach (var id in ids)
-            {
-                try
-                {
-                    action(id);
-                }
-                catch (Exception e)
-                {
-                    Log.Error("Transcode", e.Message);
-                }
-            }
-        });
-    }
 
     /// <summary>Size bars by output id. Outputs never change, so each is read once.</summary>
     private readonly Dictionary<string, IReadOnlyList<StreamBar>> _bars = [];

@@ -209,6 +209,36 @@ public sealed class LibraryTests : IDisposable
     }
 
     [Fact]
+    public void Deleting_a_file_takes_its_items_and_the_containers_left_empty()
+    {
+        var (service, _) = Service();
+        var store = service.Store;
+        var library = store.CreateLibrary("影视", LibraryCategory.Video);
+        string movie = _db.AddVideo(), first = _db.AddVideo(), second = _db.AddVideo();
+        ItemRecord Add(string? parent, ItemKind kind, string name, string? file = null) =>
+            store.CreateItems([(ItemRecord.New(library.Id, parent, kind, name), file)])[0];
+        var film = Add(null, ItemKind.Collection, "电影");
+        Add(film.Id, ItemKind.Video, "片", movie);
+        var show = Add(null, ItemKind.Collection, "剧");
+        var season = Add(show.Id, ItemKind.Session, "季");
+        var one = Add(season.Id, ItemKind.Video, "集1", first);
+        Add(season.Id, ItemKind.Video, "集2", second);
+        Add(null, ItemKind.Video, "又是集2", second);
+
+        // A file that another item uses is not this one's alone.
+        Assert.Equal([first], store.FilesOnlyIn([show.Id]));
+        Assert.Equal(new[] { first, second }.Order(), store.FilesOnlyIn(store.ListItems(library.Id).Where(i => i.ParentId == null && i.Id != film.Id).Select(i => i.Id)).Order());
+
+        store.DeleteItemsOf(movie);
+        Assert.Null(store.GetItem(film.Id));
+        store.DeleteItemsOf(first);
+        Assert.Null(store.GetItem(one.Id));
+        Assert.NotNull(store.GetItem(season.Id));
+        store.DeleteItemsOf(second);
+        Assert.Empty(store.ListItems(library.Id));
+    }
+
+    [Fact]
     public void Unsorted_scope_has_only_what_no_other_library_has()
     {
         var (service, _) = Service();
