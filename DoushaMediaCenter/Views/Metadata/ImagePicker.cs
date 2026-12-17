@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
@@ -21,14 +23,13 @@ internal sealed record SmallPicture(byte[] Bytes, long? Length);
 
 /// <summary>
 /// Picks the pictures of an item, one type at a time: above the one in use, in the place Jellyfin shows it and the size it will
-/// have; below what the sources offer, each picture once however many of them have it. There may be several backdrops, one of
+/// have; below what the sources offer for it and for the other types, each picture once however many of them have it. There may be several backdrops, one of
 /// every other type. The user's own pictures are kept even when not in use.
 /// </summary>
 internal sealed class ImagePicker : UserControl
 {
     private const string FilePrefix = LibraryService.FilePrefix;
     private const int FirstTiles = 40;
-    private const double TileHeight = 130;
 
     /// <summary>A picture as it was looked at; without a preview it could not be had.</summary>
     private sealed record Seen(Bitmap? Preview, PictureLook? Look);
@@ -49,8 +50,8 @@ internal sealed class ImagePicker : UserControl
     private readonly TextBlock _position = Ui.Gray(), _status = Ui.Gray();
     private readonly StackPanel _turn;
     private readonly Button _manage;
-    private readonly StackPanel _offers = new() { Spacing = 10, Margin = new Thickness(12, 10, 20, 16) };
-    private readonly ScrollViewer _offersScroll;
+    private readonly ContentControl _usedRatio = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly ScrollViewer _own = Line(), _others = Line();
 
     private List<ImageCandidate> _candidates = [];
     private IReadOnlyList<PictureGroup> _groups = [];
@@ -76,13 +77,12 @@ internal sealed class ImagePicker : UserControl
                 new Border
                 {
                     CornerRadius = new CornerRadius(4), ClipToBounds = true, [!Border.BackgroundProperty] = Ground,
-                    Child = new Panel { Children = { _used, _message } },
+                    Child = new Panel { Children = { _used, _message, _usedRatio } },
                 },
             },
         };
         _turn = Ui.Row(Ui.Small("‹", () => Turn(-1)), _position, Ui.Small("›", () => Turn(1)));
         _manage = Ui.Small("管理上传", ShowUploads);
-        _offersScroll = new ScrollViewer { Content = _offers };
         var above = new Grid { ColumnDefinitions = new ColumnDefinitions("170,*,170"), Margin = new Thickness(0, 12, 0, 8), Children = { _place, _sizes } };
         Grid.SetColumn(_place, 1);
         Grid.SetColumn(_sizes, 2);
@@ -90,7 +90,14 @@ internal sealed class ImagePicker : UserControl
         buttons.HorizontalAlignment = HorizontalAlignment.Center;
         _status.HorizontalAlignment = HorizontalAlignment.Center;
         var used = new DockPanel { Children = { new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 0, 8), Children = { buttons, _status } }.Bottom(), above } };
-        var offers = new Border { BorderThickness = new Thickness(0, 1, 0, 0), [!Border.BorderBrushProperty] = Ui.Line, Child = _offersScroll };
+        var title = new TextBlock { Text = "其他分组", FontWeight = FontWeight.SemiBold, Margin = new Thickness(12, 6, 0, 0), [!TextBlock.ForegroundProperty] = Ui.Accent };
+        var others = new Border { BorderThickness = new Thickness(0, 1, 0, 0), [!Border.BorderBrushProperty] = Ui.Line, Child = new DockPanel { Children = { title.Top(), _others } } };
+        Grid.SetRow(others, 1);
+        var offers = new Border
+        {
+            BorderThickness = new Thickness(0, 1, 0, 0), [!Border.BorderBrushProperty] = Ui.Line,
+            Child = new Grid { RowDefinitions = new RowDefinitions("*,*"), Children = { _own, others } },
+        };
         Grid.SetRow(offers, 1);
         Content = new DockPanel
         {
@@ -100,6 +107,20 @@ internal sealed class ImagePicker : UserControl
                 new Grid { RowDefinitions = new RowDefinitions("*,*"), Children = { used, offers } },
             },
         };
+    }
+
+    /// <summary>A single line of pictures as high as there is room; the wheel scrolls it sideways.</summary>
+    private static ScrollViewer Line()
+    {
+        var line = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        line.AddHandler(PointerWheelChangedEvent, (_, e) =>
+        {
+            if (e.Delta.Y == 0 || line.Extent.Width <= line.Viewport.Width)
+                return;
+            line.Offset = line.Offset.WithX(Math.Clamp(line.Offset.X - e.Delta.Y * 120, 0, line.Extent.Width - line.Viewport.Width));
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+        return line;
     }
 
     private static DynamicResourceExtension Ground => new("SystemControlBackgroundBaseLowBrush");
@@ -166,7 +187,7 @@ internal sealed class ImagePicker : UserControl
         (_type, _index, _allOwn, _allOther) = (type, 0, false, false);
         _version++;
         _status.Text = "";
-        _offersScroll.Offset = default;
+        _own.Offset = _others.Offset = default;
         // Pictures that could not be had are tried again.
         foreach (var key in _seen.Where(s => s.Value is { IsCompletedSuccessfully: true, Result.Preview: null }).Select(s => s.Key).ToList())
             _seen.Remove(key);
@@ -227,6 +248,7 @@ internal sealed class ImagePicker : UserControl
         _turn.IsVisible = keys.Count > 1;
         _position.Text = $"{_index + 1} / {keys.Count}";
         _used.Source = null;
+        _usedRatio.Content = null;
         _sizes.Children.Clear();
         _message.Text = keys.Count == 0 ? "未选择" : "正在处理…";
         if (keys.Count == 0)
@@ -245,6 +267,7 @@ internal sealed class ImagePicker : UserControl
         if (made == null)
             return;
         _used.Source = made.Picture;
+        _usedRatio.Content = Badge(Ratios((double)made.Width / made.Height), HorizontalAlignment.Left, VerticalAlignment.Bottom);
         _used.Stretch = ImageSizes.Fills(type, Ratio, (double)made.Width / made.Height) ? Stretch.UniformToFill : Stretch.Uniform;
         _sizes.Children.Clear();
         foreach (var size in made.Sizes)
@@ -385,7 +408,7 @@ internal sealed class ImagePicker : UserControl
                 if (look == null)
                     return new Seen(null, null);
                 using var stream = new MemoryStream(bytes);
-                return new Seen(Bitmap.DecodeToHeight(stream, 200), look);
+                return new Seen(Bitmap.DecodeToHeight(stream, 240), look);
             });
         }
         catch (Exception e)
@@ -399,38 +422,38 @@ internal sealed class ImagePicker : UserControl
 
     private void ShowOffers()
     {
-        var offset = _offersScroll.Offset;
-        _offers.Children.Clear();
         var uploads = Uploads(_type).Where(IsOffered).ToList();
         var offered = _groups.Where(g => g.Members.Any(m => IsOffered(m.Picture.Key))).ToList();
         var mine = PictureGroup.Sort(offered.Where(g => g.Types.Contains(_type)), Ratio);
         var others = PictureGroup.Sort(offered.Where(g => !g.Types.Contains(_type)), Ratio);
-        Section((Chosen(_type).LastOrDefault(uploads.Contains) ?? uploads.LastOrDefault()) is { } upload ? [Tile(upload, [upload], "上传", null)] : [], mine, _allOwn, () => _allOwn = true);
-        if (others.Count > 0)
-        {
-            _offers.Children.Add(new TextBlock { Text = "其他分组", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0), [!TextBlock.ForegroundProperty] = Ui.Accent });
-            Section([], others, _allOther, () => _allOther = true);
-        }
-        _offersScroll.Offset = offset;
+        Fill(_own, (Chosen(_type).LastOrDefault(uploads.Contains) ?? uploads.LastOrDefault()) is { } upload ? [Tile(upload, [upload], "上传", null)] : [], mine, _allOwn, () => _allOwn = true);
+        Fill(_others, [], others, _allOther, () => _allOther = true);
 
-        void Section(List<Control> tiles, IReadOnlyList<PictureGroup> groups, bool all, Action showAll)
+        void Fill(ScrollViewer line, List<Control> tiles, IReadOnlyList<PictureGroup> groups, bool all, Action showAll)
         {
             tiles.AddRange(groups.Take(all ? int.MaxValue : FirstTiles).Select(g =>
                 Tile(g.Best, g.Members.Select(m => m.Picture.Key).ToList(), string.Join("、", g.Members.Select(m => m.Picture.Source).Distinct()), g)));
             if (tiles.Count == 0)
-                return;
-            var panel = new WrapPanel { ItemSpacing = 8, LineSpacing = 8 };
-            panel.Children.AddRange(tiles);
-            _offers.Children.Add(panel);
-            if (all || groups.Count <= FirstTiles)
-                return;
-            var more = Ui.Small($"全部 {groups.Count} 张", () =>
             {
-                showAll();
-                ShowOffers();
-            });
-            more.HorizontalAlignment = HorizontalAlignment.Left;
-            _offers.Children.Add(more);
+                line.Content = Centered(Ui.Gray("没有图片"));
+                return;
+            }
+            var offset = line.Offset;
+            // The scroll bar lies over the margin.
+            var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(10, 6, 10, 10) };
+            panel.Children.AddRange(tiles);
+            if (!all && groups.Count > FirstTiles)
+            {
+                var more = Ui.Small($"全部 {groups.Count} 张", () =>
+                {
+                    showAll();
+                    ShowOffers();
+                });
+                more.VerticalAlignment = VerticalAlignment.Center;
+                panel.Children.Add(more);
+            }
+            line.Content = panel;
+            line.Offset = offset;
         }
     }
 
@@ -441,10 +464,9 @@ internal sealed class ImagePicker : UserControl
         var types = group == null || group.Types.Contains(_type) ? [] : group.Types;
         var seen = _seen.GetValueOrDefault(key) is { IsCompletedSuccessfully: true } done ? done.Result : null;
         var ratio = seen?.Look?.Ratio ?? group?.Ratio ?? ImageSizes.Ratio(types.Count > 0 ? types[0] : _type, _poster);
-        var width = Math.Round(Math.Clamp(TileHeight * ratio, 80, 300));
         var image = new Image { Stretch = Stretch.Uniform };
         var failed = Centered(Ui.Gray());
-        var frame = new Panel { Width = width, Height = TileHeight, Children = { image, failed }, [!Panel.BackgroundProperty] = Ground };
+        var frame = new Panel { Children = { image, failed }, [!Panel.BackgroundProperty] = Ground };
         if (group is { Members.Count: > 1 })
             frame.Children.Add(Badge(group.Members.Count.ToString(), HorizontalAlignment.Left));
         if (types.Count > 0)
@@ -453,15 +475,17 @@ internal sealed class ImagePicker : UserControl
             names.Children.AddRange(types.Select(t => Badge(ItemKindNames.Of(t), HorizontalAlignment.Right)));
             frame.Children.Add(names);
         }
+        var ratios = new ContentControl { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
+        frame.Children.Add(ratios);
         var caption = new TextBlock
         {
-            FontSize = 11, MaxLines = 3, Width = width, TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, [!TextBlock.ForegroundProperty] = ChoiceBox.Gray,
+            FontSize = 11, MaxLines = 2, TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, [!TextBlock.ForegroundProperty] = ChoiceBox.Gray,
         };
         ToolTip.SetTip(caption, source);
         var tile = new Button
         {
             Padding = new Thickness(3), BorderThickness = new Thickness(2), Background = Brushes.Transparent, BorderBrush = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand),
-            Content = new StackPanel { Spacing = 3, Children = { frame, caption } },
+            VerticalAlignment = VerticalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, Content = new TilePanel(frame, caption, ratio),
         };
         if (same.Any(Chosen(_type).Contains))
             tile[!BorderBrushProperty] = Ui.Accent;
@@ -477,7 +501,8 @@ internal sealed class ImagePicker : UserControl
         {
             image.Source = now?.Preview;
             failed.Text = now is { Preview: null } ? "无法显示" : "";
-            caption.Text = $"{Pixels(group?.Members[0].Picture, now?.Look)}\n{(now?.Look?.Bytes is { } bytes ? Library.Size.Format(bytes) : " ")}\n{source}";
+            ratios.Content = now?.Look is { } look ? Badge(Ratios(look.Ratio), HorizontalAlignment.Left, VerticalAlignment.Bottom) : null;
+            caption.Text = $"{Pixels(group?.Members[0].Picture, now?.Look)}{(now?.Look?.Bytes is { } bytes ? " · " + Library.Size.Format(bytes) : "")}\n{source}";
         }
 
         async Task FillAsync()
@@ -524,10 +549,13 @@ internal sealed class ImagePicker : UserControl
         return new ScrollViewer { MaxHeight = 320, Content = list };
     }
 
-    private static Border Badge(string text, HorizontalAlignment side) => new()
+    /// <summary>That of the place in Jellyfin / that of the picture.</summary>
+    private string Ratios(double picture) => $"{ImageSizes.NameOf(Ratio)} / {ImageSizes.NameOf(picture)}";
+
+    private static Border Badge(string text, HorizontalAlignment side, VerticalAlignment edge = VerticalAlignment.Top) => new()
     {
-        Background = new SolidColorBrush(Color.Parse("#B3000000")), CornerRadius = new CornerRadius(8), Padding = new Thickness(6, 1), Margin = new Thickness(4, 4, 4, 0),
-        HorizontalAlignment = side, VerticalAlignment = VerticalAlignment.Top, Child = new TextBlock { Text = text, FontSize = 11, Foreground = Brushes.White },
+        Background = new SolidColorBrush(Color.Parse("#B3000000")), CornerRadius = new CornerRadius(8), Padding = new Thickness(6, 1), Margin = edge == VerticalAlignment.Top ? new Thickness(4, 4, 4, 0) : new Thickness(4, 0, 4, 4),
+        HorizontalAlignment = side, VerticalAlignment = edge, Child = new TextBlock { Text = text, FontSize = 11, Foreground = Brushes.White },
     };
 
     private static TextBlock Centered(TextBlock text)
@@ -614,6 +642,45 @@ internal sealed class ImagePicker : UserControl
             Choose(Chosen(type).Where(k => k != key).ToList());
             Fill();
         }
+    }
+}
+
+/// <summary>A picture over its caption. The picture is as high as there is room, and as wide as its ratio needs.</summary>
+internal sealed class TilePanel : Panel
+{
+    private const double UsualHeight = 130, LeastPicture = 88, LeastWidth = 116, Gap = 3;
+    private readonly Control _picture, _caption;
+    private readonly double _ratio;
+
+    public TilePanel(Control picture, Control caption, double ratio)
+    {
+        (_picture, _caption, _ratio) = (picture, caption, ratio);
+        Children.AddRange([picture, caption]);
+    }
+
+    private Size PictureSize(double height, double caption)
+    {
+        height = double.IsFinite(height) ? Math.Max(20, height - caption - Gap) : UsualHeight;
+        return new Size(Math.Round(Math.Clamp(height * _ratio, LeastPicture, Math.Max(LeastPicture, height * 3))), height);
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        _caption.Measure(new Size(LeastWidth, double.PositiveInfinity));
+        var size = PictureSize(availableSize.Height, _caption.DesiredSize.Height);
+        var width = Math.Max(size.Width, LeastWidth);
+        _caption.Measure(new Size(width, double.PositiveInfinity));
+        _picture.Measure(size);
+        return new Size(width, size.Height + Gap + _caption.DesiredSize.Height);
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        var caption = _caption.DesiredSize.Height;
+        var size = PictureSize(finalSize.Height, caption);
+        _picture.Arrange(new Rect((finalSize.Width - size.Width) / 2, 0, size.Width, size.Height));
+        _caption.Arrange(new Rect(0, size.Height + Gap, finalSize.Width, caption));
+        return finalSize;
     }
 }
 

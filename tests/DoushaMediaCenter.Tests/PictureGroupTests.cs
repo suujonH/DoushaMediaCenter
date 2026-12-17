@@ -72,4 +72,13 @@ public sealed class PictureGroupTests
         Assert.True(ImageSizes.Fills(ImageType.Primary, ImageSizes.Poster, 0.7));
         Assert.False(ImageSizes.Fills(ImageType.Primary, ImageSizes.Poster, 1.5));
     }
+
+    [Theory]
+    [InlineData(2.0 / 3, "2:3")]
+    [InlineData(853.0 / 1280, "2:3")]
+    [InlineData(16.0 / 9, "16:9")]
+    [InlineData(2.78, "2.78:1")]
+    [InlineData(1000.0 / 185, "5.41:1")]
+    [InlineData(0.69, "0.69:1")]
+    public void Ratios_are_named_as_usual(double ratio, string name) => Assert.Equal(name, ImageSizes.NameOf(ratio));
 }

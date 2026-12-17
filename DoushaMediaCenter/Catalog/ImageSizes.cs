@@ -37,6 +37,15 @@ public static class ImageSizes
 
     public const double Poster = 2.0 / 3, Episode = 16.0 / 9, Square = 1;
 
+    private static readonly (int Width, int Height)[] Usual = [(1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (5, 7), (7, 5), (9, 16), (16, 9), (16, 10), (21, 9)];
+
+    /// <summary>A ratio as it is usually written, such as 2:3, or else as 2.78:1.</summary>
+    public static string NameOf(double ratio)
+    {
+        var (width, height) = Usual.MinBy(u => Math.Abs(ratio * u.Height / u.Width - 1));
+        return Math.Abs(ratio * height / width - 1) <= 0.01 ? $"{width}:{height}" : FormattableString.Invariant($"{ratio:0.##}:1");
+    }
+
     /// <summary>Whether Jellyfin fills the place and cuts off the rest: always for backdrops, for cards only when little is lost.</summary>
     public static bool Fills(ImageType type, double ratio, double picture) => type switch
     {
