@@ -1,14 +1,17 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Threading;
+using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Tasks;
+using DoushaMediaCenter.Transcode;
 
 namespace DoushaMediaCenter.Views;
 
 /// <summary>
-/// 码率图 panel: the bit rate chart of the selected video's main stream. Files added before frame sizes were kept
+/// 码率图 panel: the bit rate chart of the selected video's main stream and of its whole-file encodes. Files added before frame sizes were kept
 /// have none; 统计 reads the whole file once (a task that goes on when another video is selected).
 /// </summary>
 public sealed class BitrateView : UserControl
@@ -23,6 +26,9 @@ public sealed class BitrateView : UserControl
     private string? _sha256;
     private string _fileName = "";
     private PacketSizesTask? _task;
+    /// <summary>By file: the curves unticked below the chart, until the program ends.</summary>
+    private static readonly Dictionary<string, HashSet<string>> Hidden = new(StringComparer.OrdinalIgnoreCase);
+    private int _curvesTurn;
     // Bumped on every new selection; older loads stop touching the view.
     private int _version;
 
@@ -59,10 +65,71 @@ public sealed class BitrateView : UserControl
         var version = ++_version;
         Detach();
         _count.IsVisible = false;
+        _panel.ShowCurves([], []);
         _panel.Show(null);
         _panel.Placeholder = sha256 == null ? "选择一个视频" : "正在读取…";
         if (sha256 != null)
+        {
             _ = LoadAsync(sha256, version);
+            _ = LoadCurvesAsync(sha256);
+        }
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        App.Current.Adoptions.Changed += OnAdoptionsChanged;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        App.Current.Adoptions.Changed -= OnAdoptionsChanged;
+    }
+
+    /// <summary>A whole-file encode may have been added.</summary>
+    private void OnAdoptionsChanged() => Dispatcher.UIThread.Post(() =>
+    {
+        if (_sha256 is { } sha)
+            _ = LoadCurvesAsync(sha);
+    });
+
+    /// <summary>The whole-file encodes of the file, best quality first.</summary>
+    private async Task LoadCurvesAsync(string sha)
+    {
+        var turn = ++_curvesTurn;
+        IReadOnlyList<ChartOverlay> curves;
+        try
+        {
+            curves = await Task.Run(() => Curves(QualityStore.Default.List(sha)));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning("Packets", $"Could not read the encodes of {_fileName}: {e.Message}");
+            return;
+        }
+        if (turn != _curvesTurn || sha != _sha256)
+            return;
+        if (!Hidden.TryGetValue(sha, out var hidden))
+            Hidden[sha] = hidden = [];
+        _panel.ShowCurves(curves, hidden);
+    }
+
+    internal static IReadOnlyList<ChartOverlay> Curves(IEnumerable<QualityRecord> records)
+    {
+        var names = new Dictionary<string, int>();
+        return records.Where(r => r.Scope == ProbeScope.Full)
+            .Select(r => (Record: r, Size: QualityProbe.SizeOf(r.Key.Quality)))
+            .OrderByDescending(x => x.Size.Height).ThenByDescending(x => x.Size.Codec, StringComparer.Ordinal)
+            .ThenBy(x => x.Record.Key.Crf).ThenBy(x => x.Record.Key.Encoder).ThenBy(x => x.Record.Created)
+            .Select((x, i) =>
+            {
+                var curve = ImportWindow.Overlay(x.Record, ImportWindow.Palette[i % ImportWindow.Palette.Length]);
+                var name = $"{x.Size.Name} {curve.Name}";
+                // The same but for the cap or the preset.
+                var same = names[name] = names.GetValueOrDefault(name) + 1;
+                return curve with { Name = same > 1 ? $"{name} ({same})" : name };
+            }).ToList();
     }
 
     private bool Current(int version) => version == _version;
