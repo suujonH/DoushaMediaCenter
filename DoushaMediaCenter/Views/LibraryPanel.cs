@@ -63,7 +63,18 @@ public sealed class LibraryPanel : UserControl
                 Edit(node);
         };
         _tree.ContextMenu = BuildContextMenu();
-        _tree.SelectionChanged += (_, _) => RaiseScope();
+        _tree.SelectionChanged += (_, _) =>
+        {
+            if (!_reloading && !_revealing)
+                Choose(Selected);
+        };
+        // A node selected from the list is chosen when it is clicked: the selection itself does not change then.
+        _tree.Tapped += (_, e) =>
+        {
+            if (_revealed && NodeAt(e.Source) is { } node && node == Selected
+                && (e.Source as Visual)?.FindAncestorOfType<Avalonia.Controls.Primitives.ToggleButton>(includeSelf: true) == null)
+                Choose(node);
+        };
         DragDrop.SetAllowDrop(_tree, true);
         _tree.AddHandler(PointerPressedEvent, OnPointerPressed, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
         _tree.AddHandler(PointerMovedEvent, OnPointerMoved, handledEventsToo: true);
@@ -124,21 +135,81 @@ public sealed class LibraryPanel : UserControl
     private LibraryNode? Selected => _tree.SelectedItem as LibraryNode;
 
     /// <summary>
-    /// The files of the selected library or item and everything under it, null when nothing is selected. Raised for a new
-    /// choice and when the tree changed under the same one.
+    /// What the transcode list shows: the files of the chosen library or item and everything under it, null = all. With a
+    /// video chosen, the files around it, and as second value the video's own file ("" when it has none). Raised for a
+    /// new choice and when the tree changed under the same one.
     /// </summary>
-    public event Action<LibraryScope?>? ScopeChanged;
+    public event Action<LibraryScope?, string?>? ScopeChanged;
 
     private bool _reloading;
+    // The selection is being set from the list, which must keep showing what it shows.
+    private bool _revealing;
+    // The selected node came from the list, not from a click here.
+    private bool _revealed;
+    private bool _raising;
+    // The node whose files the list shows: not always the selected one.
+    private string? _listKey;
 
-    private void RaiseScope()
+    /// <summary>The user chose a node (null = nothing): the list follows.</summary>
+    private void Choose(LibraryNode? node)
+    {
+        _revealed = false;
+        _listKey = node == null ? null : LibraryNode.ListLevel(LibraryNode.PathTo(_roots, n => n == node)).Key;
+        RaiseScope(node is { Item.IsContainer: false } ? node.File ?? "" : null);
+    }
+
+    /// <summary>Selects the video with this file and opens the way to it; the list keeps what it shows.</summary>
+    public void Reveal(string sha256)
+    {
+        // The list selects a file as part of following a choice made here.
+        if (_raising || Selected?.File == sha256)
+            return;
+        var shown = _listKey == null ? null : Flatten(_roots).FirstOrDefault(n => n.Key == _listKey);
+        IReadOnlyList<LibraryNode> path = [];
+        if (shown != null && Flatten([shown]).FirstOrDefault(n => n.File == sha256) is { } near)
+            path = LibraryNode.PathTo(_roots, n => n == near);
+        if (path.Count == 0)
+            path = LibraryNode.PathTo(_roots, n => n.File == sha256);
+        if (path.Count == 0)
+            return;
+        foreach (var parent in path.SkipLast(1))
+            parent.IsExpanded = true;
+        _revealing = true;
+        try
+        {
+            _tree.SelectedItem = path[^1];
+        }
+        finally
+        {
+            _revealing = false;
+        }
+        _revealed = true;
+        // Once the opened branches are laid out.
+        Dispatcher.UIThread.Post(() => _tree.TreeContainerFromItem(path[^1])?.BringIntoView(), DispatcherPriority.Background);
+    }
+
+    private void RaiseScope(string? file = null)
     {
         if (_reloading)
             return;
-        var node = Selected;
+        _raising = true;
+        try
+        {
+            RaiseScopeCore(file);
+        }
+        finally
+        {
+            _raising = false;
+        }
+    }
+
+    private void RaiseScopeCore(string? file)
+    {
+        var node = _listKey == null ? null : Flatten(_roots).FirstOrDefault(n => n.Key == _listKey);
         if (node == null)
         {
-            ScopeChanged?.Invoke(null);
+            _listKey = null;
+            ScopeChanged?.Invoke(null, file);
             return;
         }
         LibraryScope scope;
@@ -152,14 +223,20 @@ public sealed class LibraryPanel : UserControl
             Log.Error("Library", e.Message);
             return;
         }
-        ScopeChanged?.Invoke(scope);
+        ScopeChanged?.Invoke(scope, file);
     }
 
     /// <summary>The choice when the program opens.</summary>
     public void SelectUnsorted() => _tree.SelectedItem = _roots.FirstOrDefault(n => n.Item == null && n.Library?.Id == LibraryStore.UnsortedId);
 
     /// <summary>Selects nothing, which shows the files of all libraries.</summary>
-    public void ClearSelection() => _tree.SelectedItem = null;
+    public void ClearSelection()
+    {
+        if (_tree.SelectedItem != null)
+            _tree.SelectedItem = null;
+        else if (_listKey != null)
+            Choose(null);
+    }
 
     private static readonly IBrush GpuBrush = Brush.Parse("#D8C8F5"), CpuBrush = Brush.Parse("#A8DDB5"), StreamText = Brush.Parse("#202020");
 
@@ -277,6 +354,7 @@ public sealed class LibraryPanel : UserControl
             var node = new LibraryNode(null, item, detail)
             {
                 IsExpanded = _expanded.Contains(item.Id),
+                File = sources.GetValueOrDefault(item.Id),
                 Streams = sources.TryGetValue(item.Id, out var source) && streams.TryGetValue(source, out var stream) ? stream.Tags : [],
             };
             AddChildren(node, libraryId, item.Id, byParent, sources, streams);
@@ -689,10 +767,36 @@ public sealed class LibraryNode(LibraryRecord? library, ItemRecord? item, string
     public string Key => Library?.Id ?? Item!.Id;
     public string Title => Library?.Name ?? Item!.Name;
     public string? Detail { get; } = detail;
+    /// <summary>Hash of the file the item was made from; null when it has none.</summary>
+    public string? File { get; init; }
     /// <summary>What the file's current stream offers.</summary>
     public IReadOnlyList<StreamTag> Streams { get; init; } = [];
     public string Tag => Library?.Id == LibraryStore.UnsortedId ? "未分类" : Library != null ? CategoryChoice.All.First(c => c.Value == Library.Category).Name + "库" : ItemKindNames.Of(Item!.Kind);
     public ObservableCollection<LibraryNode> Children { get; } = [];
+
+    /// <summary>From a root down to the first node that fits; empty when there is none.</summary>
+    public static IReadOnlyList<LibraryNode> PathTo(IEnumerable<LibraryNode> nodes, Func<LibraryNode, bool> fits)
+    {
+        foreach (var node in nodes)
+        {
+            if (fits(node))
+                return [node];
+            if (PathTo(node.Children, fits) is { Count: > 0 } below)
+                return [node, .. below];
+        }
+        return [];
+    }
+
+    /// <summary>
+    /// The node whose files are listed when the last one of <paramref name="path"/> is chosen: a library, 媒体 or 分组
+    /// itself; for a video the nearest level above it that holds more than this one file, else its library.
+    /// </summary>
+    public static LibraryNode ListLevel(IReadOnlyList<LibraryNode> path) =>
+        path[^1] is { Item.IsContainer: false }
+            ? path.SkipLast(1).LastOrDefault(n => n.Files() > 1) ?? path[0]
+            : path[^1];
+
+    private int Files() => (File == null ? 0 : 1) + Children.Sum(c => c.Files());
 
     public bool IsExpanded
     {

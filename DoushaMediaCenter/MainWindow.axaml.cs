@@ -51,6 +51,12 @@ public partial class MainWindow : ChromeWindow
         var bitrateView = _bitrateView = new BitrateView();
         // Choosing in 媒体库 limits the transcode list to the files under that choice.
         libraryPanel.ScopeChanged += transcodePanel.ShowOnly;
+        // And a file picked in the list is selected in 媒体库, while the list stays as it is.
+        transcodePanel.JobSelected += job =>
+        {
+            if (job != null)
+                libraryPanel.Reveal(job.Sha256);
+        };
         transcodePanel.ShowAllRequested += libraryPanel.ClearSelection;
         libraryPanel.SelectUnsorted();
         var panels = new[]

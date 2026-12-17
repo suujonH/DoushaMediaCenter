@@ -6,6 +6,7 @@ using DoushaMediaCenter.MediaLibrary;
 using DoushaMediaCenter.Scraping;
 using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Transcode;
+using DoushaMediaCenter.Views;
 using Microsoft.Data.Sqlite;
 using SkiaSharp;
 
@@ -179,6 +180,32 @@ public sealed class LibraryTests : IDisposable
         Assert.Equal(3, First().Count);
         await service.AddSeriesAsync(library.Id, null, show, [new EpisodeFile(new MediaFile(_db.AddVideo(), "x.mkv", "video/x-matroska"), 1, 3)]);
         Assert.Equal(["集1", "集2", "集3", "集3"], First().Select(e => e.Name));
+    }
+
+    [Fact]
+    public void A_chosen_video_lists_the_level_that_has_more()
+    {
+        static LibraryNode Node(ItemKind kind, string name, string? file, params LibraryNode[] children)
+        {
+            var node = new LibraryNode(null, ItemRecord.New("lib", null, kind, name), null) { File = file };
+            foreach (var child in children)
+                node.Children.Add(child);
+            return node;
+        }
+        var season = Node(ItemKind.Session, "季", null, Node(ItemKind.Video, "集1", "a"), Node(ItemKind.Video, "集2", "b"), Node(ItemKind.Video, "集3", null));
+        var movie = Node(ItemKind.Collection, "电影", null, Node(ItemKind.Video, "片", "c"));
+        var alone = Node(ItemKind.Collection, "一集", null, Node(ItemKind.Session, "季", null, Node(ItemKind.Video, "集1", "d")));
+        var library = Node(ItemKind.Collection, "库", null, Node(ItemKind.Collection, "剧", null, season), movie, alone);
+        string Level(string name) => LibraryNode.ListLevel(LibraryNode.PathTo([library], n => n.Title == name)).Title;
+
+        Assert.Equal("季", Level("集1"));
+        Assert.Equal("季", Level("集3"));
+        // A movie is alone in its 媒体: the library is listed.
+        Assert.Equal("库", Level("片"));
+        Assert.Equal(["剧", "电影", "季"], new[] { "剧", "电影", "季" }.Select(Level));
+        Assert.Equal("库", LibraryNode.ListLevel(LibraryNode.PathTo([library], n => n.File == "d")).Title);
+        Assert.Equal(["库", "剧", "季", "集2"], LibraryNode.PathTo([library], n => n.File == "b").Select(n => n.Title));
+        Assert.Empty(LibraryNode.PathTo([library], n => n.File == "x"));
     }
 
     [Fact]

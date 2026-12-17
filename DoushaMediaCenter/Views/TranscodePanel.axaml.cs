@@ -103,6 +103,12 @@ public partial class TranscodePanel : UserControl
                 }
             });
         });
+        // The shown job clicked again: 媒体库 may have moved on to something else.
+        Jobs.AddHandler(TappedEvent, (_, e) =>
+        {
+            if (_shown != null && (e.Source as Avalonia.Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext == _shown)
+                JobSelected?.Invoke(_shown.Record);
+        });
         JobMenu.Opening += (_, _) =>
         {
             DeleteItem.IsEnabled = SelectedRows().Count > 0;
@@ -206,13 +212,27 @@ public partial class TranscodePanel : UserControl
         JobSelected?.Invoke(row?.Record);
     }
 
-    /// <summary>Lists only the jobs of these files (null = all), following the 媒体库 choice. A single one is selected too.</summary>
-    public void ShowOnly(LibraryScope? scope)
+    /// <summary>
+    /// Lists only the jobs of these files (null = all), following the 媒体库 choice. A single one is selected too, as is
+    /// <paramref name="file"/>, the video chosen there (nothing is, when it has no job).
+    /// </summary>
+    public void ShowOnly(LibraryScope? scope, string? file = null)
     {
         _scope = scope;
         ShowAllButton.IsVisible = scope != null;
         Reload();
-        if (scope is { AllBut: false, Files.Count: 1 } && _rows.Count == 1)
+        if (file != null)
+        {
+            if (_shown?.Record.Sha256 == file && SelectedRows().Count == 1)
+                return;
+            Jobs.SelectedItems?.Clear();
+            if (_rows.FirstOrDefault(r => r.Record.Sha256 == file) is { } chosen)
+            {
+                Jobs.SelectedItem = chosen;
+                Jobs.ScrollIntoView(chosen);
+            }
+        }
+        else if (scope is { AllBut: false, Files.Count: 1 } && _rows.Count == 1)
             Jobs.SelectedItem = _rows[0];
     }
 
