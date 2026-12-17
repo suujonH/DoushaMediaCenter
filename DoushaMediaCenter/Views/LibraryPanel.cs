@@ -50,6 +50,8 @@ public sealed class LibraryPanel : UserControl
     {
         _service = service;
         _tree = new TreeView { ItemsSource = _roots, Background = Brushes.Transparent, SelectionMode = SelectionMode.Single };
+        // Rows are as wide as the panel, so the tags can wrap.
+        ScrollViewer.SetHorizontalScrollBarVisibility(_tree, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
         _tree.ItemTemplate = new FuncTreeDataTemplate<LibraryNode>((node, _) => NodeView(node), node => node.Children);
         _tree.Styles.Add(new Style(x => x.OfType<TreeViewItem>())
         {
@@ -159,20 +161,47 @@ public sealed class LibraryPanel : UserControl
     /// <summary>Selects nothing, which shows the files of all libraries.</summary>
     public void ClearSelection() => _tree.SelectedItem = null;
 
+    private static readonly IBrush GpuBrush = Brush.Parse("#D8C8F5"), CpuBrush = Brush.Parse("#A8DDB5"), StreamText = Brush.Parse("#202020");
+
     private static Control NodeView(LibraryNode node)
     {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        // As wide as its text; in a narrow panel the title is cut, not the detail.
+        var line = new DockPanel { HorizontalSpacing = 6, HorizontalAlignment = HorizontalAlignment.Left };
         var tag = new Border
         {
             Padding = new Thickness(4, 0), CornerRadius = new CornerRadius(3), VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock { Text = node.Tag, FontSize = 10 },
         };
         tag.Bind(Border.BackgroundProperty, tag.GetResourceObservable("SystemControlBackgroundBaseLowBrush"));
-        panel.Children.Add(tag);
-        panel.Children.Add(new TextBlock { Text = node.Title, FontWeight = node.Library != null ? FontWeight.SemiBold : FontWeight.Normal });
+        line.Children.Add(tag);
         if (node.Detail != null)
-            panel.Children.Add(new TextBlock { Text = node.Detail, Opacity = 0.55, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
-        return panel;
+        {
+            var detail = new TextBlock { Text = node.Detail, Opacity = 0.55, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(detail, Avalonia.Controls.Dock.Right);
+            line.Children.Add(detail);
+        }
+        var title = new TextBlock
+        {
+            Text = node.Title, FontWeight = node.Library != null ? FontWeight.SemiBold : FontWeight.Normal, TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        ToolTip.SetTip(title, node.Title);
+        line.Children.Add(title);
+        if (node.Streams.Count == 0)
+            return line;
+
+        // Second line: the current stream, as in the transcode list (purple = GPU, green = CPU).
+        var streams = new WrapPanel { ItemSpacing = 4, LineSpacing = 4, Margin = new Thickness(0, 4, 0, 0) };
+        foreach (var stream in node.Streams)
+        {
+            var border = new Border
+            {
+                Background = stream.Gpu ? GpuBrush : CpuBrush, CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1),
+                Child = new TextBlock { Text = stream.Text, FontSize = 11, Foreground = StreamText },
+            };
+            ToolTip.SetTip(border, stream.Encoder);
+            streams.Children.Add(border);
+        }
+        return new StackPanel { Margin = new Thickness(0, 4), Children = { line, streams } };
     }
 
     /// <summary>Rebuilds the tree from the database, keeping expanded nodes and the selection.</summary>
@@ -182,12 +211,14 @@ public sealed class LibraryPanel : UserControl
         IReadOnlyList<ItemRecord> items;
         Dictionary<string, string> sources;
         HashSet<string> transcoded;
+        IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> streams;
         try
         {
             libraries = _service.Store.ListLibraries();
             items = _service.Store.ListAllItems();
             sources = _service.Store.ListFiles().Where(f => f.Role == LibraryStore.SourceRole).ToDictionary(f => f.ItemId, f => f.Sha256);
             transcoded = App.Current.Transcode.Store.ListOutputs().Select(o => o.Sha256).ToHashSet();
+            streams = App.Current.Transcode.Store.ListStreams();
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {
@@ -200,6 +231,7 @@ public sealed class LibraryPanel : UserControl
         {
             i.Id, i.LibraryId, i.ParentId, i.Kind, i.Name, i.SortName, i.SortOrder, i.Year, i.Number, i.StreamingStorageId, i.ArchiveFolder, i.DateModified,
             sources.GetValueOrDefault(i.Id), sources.TryGetValue(i.Id, out var file) && transcoded.Contains(file),
+            file != null && streams.TryGetValue(file, out var stream) ? stream.Tags : null,
         })));
         if (content == _shown)
             return;
@@ -222,7 +254,7 @@ public sealed class LibraryPanel : UserControl
         {
             var isNew = _knownLibraries.Add(library.Id);
             var node = new LibraryNode(library, null, null) { IsExpanded = _expanded.Contains(library.Id) || isNew };
-            AddChildren(node, library.Id, null, byParent, sources, transcoded);
+            AddChildren(node, library.Id, null, byParent, sources, transcoded, streams);
             _roots.Add(node);
         }
         _empty.IsVisible = _roots.Count == 0;
@@ -237,7 +269,7 @@ public sealed class LibraryPanel : UserControl
     }
 
     private void AddChildren(LibraryNode parent, string libraryId, string? parentId, ILookup<(string, string?), ItemRecord> byParent,
-        Dictionary<string, string> sources, HashSet<string> transcoded)
+        Dictionary<string, string> sources, HashSet<string> transcoded, IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> streams)
     {
         foreach (var item in byParent[(libraryId, parentId)])
         {
@@ -246,8 +278,12 @@ public sealed class LibraryPanel : UserControl
                 detail = !sources.TryGetValue(item.Id, out var sha) ? "无文件" : transcoded.Contains(sha) ? null : "未转码";
             if (item.Year is { } year && item.Kind is ItemKind.Collection or ItemKind.Video)
                 detail = detail == null ? year.ToString() : $"{year} · {detail}";
-            var node = new LibraryNode(null, item, detail) { IsExpanded = _expanded.Contains(item.Id) };
-            AddChildren(node, libraryId, item.Id, byParent, sources, transcoded);
+            var node = new LibraryNode(null, item, detail)
+            {
+                IsExpanded = _expanded.Contains(item.Id),
+                Streams = sources.TryGetValue(item.Id, out var source) && streams.TryGetValue(source, out var stream) ? stream.Tags : [],
+            };
+            AddChildren(node, libraryId, item.Id, byParent, sources, transcoded, streams);
             parent.Children.Add(node);
         }
     }
@@ -657,6 +693,8 @@ public sealed class LibraryNode(LibraryRecord? library, ItemRecord? item, string
     public string Key => Library?.Id ?? Item!.Id;
     public string Title => Library?.Name ?? Item!.Name;
     public string? Detail { get; } = detail;
+    /// <summary>What the file's current stream offers.</summary>
+    public IReadOnlyList<StreamTag> Streams { get; init; } = [];
     public string Tag => Library?.Id == LibraryStore.UnsortedId ? "未分类" : Library != null ? CategoryChoice.All.First(c => c.Value == Library.Category).Name + "库" : ItemKindNames.Of(Item!.Kind);
     public ObservableCollection<LibraryNode> Children { get; } = [];
 
