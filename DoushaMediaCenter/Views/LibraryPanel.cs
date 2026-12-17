@@ -405,8 +405,9 @@ public sealed class LibraryPanel : UserControl
         var addToLibrary = Item("添加媒体…", n => AddMedia(n, null));
         var properties = Item("属性…", n => _ = PropertiesAsync(n));
         // An item.
-        var add = Item("添加媒体到此处…", n => AddMedia(n, null));
-        var newSession = Item("新建分组…", n => _ = NewContainerAsync(n, ItemKind.Session));
+        var addSession = Item("添加分组…", n => AddMedia(n, null));
+        var addVideo = Item("添加视频…", n => AddMedia(n, null));
+        var file = Item("添加媒体…", n => AddMedia(null, null, FilesOf(n!)));
         var streaming = new MenuItem { Header = "流媒体存储" };
         menu.Items.Add(streaming);
         var episodes = Item("更新分集", n => _ = UpdateEpisodesAsync(n));
@@ -420,32 +421,34 @@ public sealed class LibraryPanel : UserControl
         var delete = Item("删除…", n => _ = DeleteAsync(n));
         Control[] blankItems = [newLibrary, blankLine, publish];
         Control[] libraryItems = [addToLibrary, properties];
-        Control[] itemItems = [add, newSession, episodes, streaming, archive, itemLine1, edit, delete];
-        menu.Opening += (_, _) =>
+        Control[] itemItems = [addSession, addVideo, file, episodes, streaming, archive, itemLine1, edit, delete];
+        menu.Opening += (_, e) =>
         {
             var n = Selected;
+            if (n is { Kind: LayoutKind.Unsorted })
+            {
+                e.Cancel = true;
+                return;
+            }
             foreach (var c in blankItems)
                 c.IsVisible = n == null;
             foreach (var c in libraryItems)
                 c.IsVisible = n?.Library != null;
             foreach (var c in itemItems)
                 c.IsVisible = n?.Item != null;
-            if (n == null)
+            if (n?.Item == null)
                 return;
             var unsorted = IsUnsorted(n);
-            if (n.Library != null)
-            {
-                // Nothing is added into 未分类 directly.
-                addToLibrary.IsEnabled = !unsorted;
-                return;
-            }
-            add.IsEnabled = n.Item!.IsContainer && !unsorted;
-            // A video at the top of a library becomes a media (movie) first.
-            newSession.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null } && !unsorted;
+            addSession.IsVisible = n.Item.Kind == ItemKind.Collection && !unsorted;
+            addVideo.IsVisible = n.Item.IsContainer;
+            // Its videos are filed.
+            file.IsVisible = unsorted;
+            file.IsEnabled = FilesOf(n).Count > 0;
+            streaming.IsVisible = !unsorted;
             // Streaming storage applies to a media (Collection) or a top-level Video.
             streaming.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null };
-            // A movie's media has a TMDb id too, but holds its video directly.
-            episodes.IsVisible = n.Item.Kind == ItemKind.Collection && n.Item.ProviderIds.ContainsKey("Tmdb")
+            // A movie's media has a TMDb id too, but holds its video directly. 未分类 has no 分组 for the seasons.
+            episodes.IsVisible = !unsorted && n.Item.Kind == ItemKind.Collection && n.Item.ProviderIds.ContainsKey("Tmdb")
                                  && n.Children.All(c => c.Item?.Kind != ItemKind.Video);
             episodes.IsEnabled = !_updatingEpisodes && !string.IsNullOrWhiteSpace(_service.Settings.TmdbApiKey);
             archive.IsEnabled = n.Item.ParentId == null && !unsorted && App.Current.Storages.Archive != null;
@@ -471,7 +474,7 @@ public sealed class LibraryPanel : UserControl
     /// <summary>属性 of a library: name, category, cover and locations; deleting an empty one is offered there too.</summary>
     private async Task PropertiesAsync(LibraryNode? node)
     {
-        if (node?.Library is not { } library || TopLevel.GetTopLevel(this) is not Window owner)
+        if (node?.Library is not { } library || IsUnsorted(node) || TopLevel.GetTopLevel(this) is not Window owner)
             return;
         var cover = _service.Store.GetLibraryImage(library.Id);
         var dialog = new LibraryPropertiesDialog(library, node.Children.Count > 0, App.Current.Storages.List(), App.Current.Storages.Defaults(),
@@ -481,18 +484,11 @@ public sealed class LibraryPanel : UserControl
             case LibraryPropertiesDialog.Outcome.Saved:
                 Run(() =>
                 {
-                    if (!IsUnsorted(node) && (dialog.NameText != library.Name || dialog.Category != library.Category))
+                    if (dialog.NameText != library.Name || dialog.Category != library.Category)
                         _service.Store.UpdateLibrary(library.Id, dialog.NameText, dialog.Category);
                     var locations = dialog.Locations;
-                    if (locations == library.Locations)
-                        return;
-                    SetStreaming(() =>
-                    {
-                        if (IsUnsorted(node))
-                            _service.Store.SetLibraryStreamingStorage(library.Id, locations.Streaming);
-                        else
-                            _service.Store.SetLocations(library.Id, locations);
-                    });
+                    if (locations != library.Locations)
+                        SetStreaming(() => _service.Store.SetLocations(library.Id, locations));
                 });
                 if (dialog.CoverChanged)
                     await SetCoverAsync(library.Id, dialog.Cover);
@@ -598,24 +594,6 @@ public sealed class LibraryPanel : UserControl
         });
     }
 
-    private async Task NewContainerAsync(LibraryNode? at, ItemKind kind)
-    {
-        if (at == null || TopLevel.GetTopLevel(this) is not Window owner)
-            return;
-        var dialog = new NamePromptDialog(kind == ItemKind.Collection ? "新建媒体" : "新建分组", kind == ItemKind.Collection ? "新媒体" : "新分组");
-        if (!await dialog.ShowDialog<bool>(owner))
-            return;
-        Run(() =>
-        {
-            var (libraryId, parentId) = Location(at);
-            // A group under a top-level video: the video becomes a media (movie) that holds the group too.
-            if (at.Item is { Kind: ItemKind.Video } video)
-                (libraryId, parentId) = (video.LibraryId, _service.WrapInMedia(video.Id).Id);
-            _expanded.Add(parentId ?? at.Key);
-            _service.Store.CreateItem(ItemRecord.New(libraryId, parentId, kind, dialog.NameText) with { SortOrder = -1 });
-        });
-    }
-
     private async Task DeleteAsync(LibraryNode? node)
     {
         if (node?.Item == null || TopLevel.GetTopLevel(this) is not Window owner)
@@ -630,8 +608,11 @@ public sealed class LibraryPanel : UserControl
     private static (string LibraryId, string? ParentId) Location(LibraryNode node) =>
         node.Library is { } library ? (library.Id, null) : (node.Item!.LibraryId, node.Item.Id);
 
+    /// <summary>The files of the node and of everything under it.</summary>
+    private static List<string> FilesOf(LibraryNode node) => Flatten([node]).Select(n => n.File).OfType<string>().Distinct().ToList();
+
     // Also covers the file-drop path in OnDrop, which calls this.
-    private async void AddMedia(LibraryNode? at, IReadOnlyList<string>? paths)
+    private async void AddMedia(LibraryNode? at, IReadOnlyList<string>? paths, IReadOnlyList<string>? files = null)
     {
         if (!await StorageRequiredDialog.CheckAsync(this))
             return;
@@ -639,8 +620,6 @@ public sealed class LibraryPanel : UserControl
             return;
         // Media goes into the selected container, or next to the selected item.
         string? libraryId = null, parentId = null;
-        if (at != null && IsUnsorted(at))
-            at = null; // nothing is added into 未分类 directly
         if (at != null)
         {
             if (at.Library != null || at.Item!.IsContainer)
@@ -648,7 +627,10 @@ public sealed class LibraryPanel : UserControl
             else
                 (libraryId, parentId) = (at.Item.LibraryId, at.Item.ParentId);
         }
-        await AddMediaChooser.StartAsync(owner, _service, libraryId, parentId, paths);
+        // Nothing is meant for the top of 未分类: the window asks where to.
+        if (libraryId == LibraryStore.UnsortedId && parentId == null)
+            libraryId = null;
+        await AddMediaChooser.StartAsync(owner, _service, libraryId, parentId, paths, files: files);
     }
 
     private void Edit(LibraryNode node)
@@ -725,13 +707,20 @@ public sealed class LibraryPanel : UserControl
         var y = header != null ? e.GetPosition(header).Y / Math.Max(1, header.Bounds.Height) : 0.5;
         if (dragged.Library != null)
             return target.Library != null && !IsUnsorted(dragged) && !IsUnsorted(target) ? (target, y < 0.5 ? DropPlace.Before : DropPlace.After) : null;
-        // Anything dropped in 未分类 lands at its top level, and only videos may go there.
-        if (IsUnsorted(target))
-            return dragged.Item!.Kind == ItemKind.Video ? (_roots.First(IsUnsorted), DropPlace.Into) : null;
         // Never into its own subtree.
         if (Flatten([dragged]).Contains(target))
             return null;
         var canHold = target.Library != null || target.Item!.IsContainer;
+        if (IsUnsorted(target))
+        {
+            // Videos, and 媒体 without 分组, which stay at its top.
+            var media = dragged.Item!.Kind == ItemKind.Collection;
+            if (!media && dragged.Item.Kind != ItemKind.Video || dragged.Children.Any(c => c.Item!.IsContainer))
+                return null;
+            if (media && target.Item?.ParentId != null)
+                return (_roots.First(IsUnsorted), DropPlace.Into);
+            canHold = target.Library != null || target.Item!.IsContainer && !media;
+        }
         if (canHold && (target.Library != null || y is > 0.25 and < 0.75))
             return (target, DropPlace.Into);
         return (target, y < 0.5 ? DropPlace.Before : DropPlace.After);

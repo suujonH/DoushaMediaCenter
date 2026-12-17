@@ -12,6 +12,7 @@ using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.MediaLibrary;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Transcode;
 
 namespace DoushaMediaCenter.Views;
@@ -75,6 +76,11 @@ public partial class TranscodePanel : UserControl
         });
         // Also tick now and then: "x 秒前" texts and worker names change without store writes.
         new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => Reload()).Start();
+        App.Current.Libraries.Store.Changed += () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_refresh.IsEnabled)
+                _refresh.Start();
+        });
         App.Current.Adoptions.Changed += () => Dispatcher.UIThread.Post(() =>
         {
             if (!_refresh.IsEnabled)
@@ -255,12 +261,14 @@ public partial class TranscodePanel : UserControl
         Dictionary<string, string> workers;
         IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<OutputVmaf> Vmaf)> vmaf;
         IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> streams;
+        IReadOnlySet<string> filed;
         try
         {
             _jobs = _service.Store.List();
             jobs = _scope is { } scope ? _jobs.Where(j => scope.Contains(j.Sha256)).ToList() : _jobs;
             vmaf = _service.Store.ListVmaf();
             streams = _service.Store.ListStreams();
+            filed = App.Current.Libraries.Store.FiledFiles();
             workers = App.Current.Workers.ListWorkers().ToDictionary(w => w.Id, w => w.Name);
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
@@ -275,6 +283,7 @@ public partial class TranscodePanel : UserControl
         for (var i = 0; i < jobs.Count; i++)
         {
             var job = jobs[i];
+            var waits = _service.WaitsForLibrary(job, filed);
             var measured = vmaf.TryGetValue(job.Id, out var v) ? v : default;
             IReadOnlyList<StreamTag> tags = [];
             IReadOnlyList<StreamBar> bars = [];
@@ -291,14 +300,14 @@ public partial class TranscodePanel : UserControl
             }
             if (byId.Remove(job.Id, out var row))
             {
-                row.Update(job, workers, measured, tags, bars, EncodeRate(job));
+                row.Update(job, workers, measured, tags, bars, EncodeRate(job), waits);
                 var index = _rows.IndexOf(row);
                 if (index != i)
                     _rows.Move(index, i);
             }
             else
             {
-                _rows.Insert(i, new JobRow(job, workers, measured, tags, bars, EncodeRate(job)));
+                _rows.Insert(i, new JobRow(job, workers, measured, tags, bars, EncodeRate(job), waits));
             }
         }
         foreach (var gone in byId.Values)
@@ -312,7 +321,7 @@ public partial class TranscodePanel : UserControl
         EmptyText.IsVisible = _rows.Count == 0;
         EmptyText.Text = _scope != null && _jobs.Count > 0 ? "这里没有视频" : "把视频文件拖到这里";
         if (!Summary.Text?.StartsWith("正在") ?? true)
-            Summary.Text = JobSummary.Of(jobs);
+            Summary.Text = JobSummary.Of(jobs, j => _service.WaitsForLibrary(j, filed));
     }
 
     /// <summary>How fast the job is encoded on this computer right now; null if it is not, or a worker does it (Running).</summary>
@@ -333,13 +342,16 @@ public sealed class JobRow : INotifyPropertyChanged
     private string? _worker;
     private (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) _output;
     private (double? Speed, double? Fps) _rate;
+    private bool _waits;
 
     /// <param name="rate">Realtime multiplier of the last second and converted frame rate, when encoded on this computer.</param>
+    /// <param name="waits">Goes on once the file is in a library.</param>
     public JobRow(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
         (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams, IReadOnlyList<StreamBar> bars,
-        (double? Speed, double? Fps) rate = default)
+        (double? Speed, double? Fps) rate = default, bool waits = false)
     {
         _rate = rate;
+        _waits = waits;
         _output = output;
         Streams = streams;
         Bars = bars;
@@ -374,6 +386,8 @@ public sealed class JobRow : INotifyPropertyChanged
         get
         {
             var parts = new List<string>();
+            if (_waits)
+                parts.Add(StreamingTarget.Waiting);
             // The bars, or archiving and uploading under the progress bar, show a size already.
             if (!HasBars && Active is not { Stage: not JobStage.Transcode, Total: not null })
                 parts.Add(Library.Size.Format(_record.SourceSize));
@@ -463,17 +477,21 @@ public sealed class JobRow : INotifyPropertyChanged
 
     private void SyncStages()
     {
+        var waiting = !_waits ? (JobStage?)null
+            : _record.Stage(JobStage.Transcode).State == StageState.Done ? JobStage.Process
+            : _record.Stage(JobStage.Bucket).State == StageState.Done ? JobStage.Transcode : JobStage.Bucket;
         if (StageItems.Count == 0)
             StageItems = Enum.GetValues<JobStage>().Select(s => new StageVm(s)).ToList();
         foreach (var item in StageItems)
-            item.Set(_record.Stages.FirstOrDefault(r => r.Stage == item.Stage));
+            item.Set(_record.Stages.FirstOrDefault(r => r.Stage == item.Stage), item.Stage == waiting);
     }
 
     public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
         (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams, IReadOnlyList<StreamBar> bars,
-        (double? Speed, double? Fps) rate = default)
+        (double? Speed, double? Fps) rate = default, bool waits = false)
     {
         _rate = rate;
+        _waits = waits;
         _output = output;
         Streams = streams;
         Bars = bars;
@@ -516,6 +534,7 @@ public sealed class JobRow : INotifyPropertyChanged
 public sealed class StageVm : INotifyPropertyChanged
 {
     private StageRecord? _record;
+    private bool _waits;
 
     public StageVm(JobStage stage) => Stage = stage;
 
@@ -544,7 +563,7 @@ public sealed class StageVm : INotifyPropertyChanged
                 StageState.Paused => "已暂停",
                 StageState.Done => "完成",
                 StageState.Failed => "失败",
-                _ => "未开始",
+                _ => _waits ? StreamingTarget.Waiting : "未开始",
             };
             var text = $"{StageName(Stage)}：{state}";
             if (_record is { State: StageState.Running or StageState.Paused, Phase: { } phase })
@@ -555,8 +574,10 @@ public sealed class StageVm : INotifyPropertyChanged
         }
     }
 
-    public void Set(StageRecord? record)
+    /// <param name="waits">Starts once the file is in a library.</param>
+    public void Set(StageRecord? record, bool waits = false)
     {
+        _waits = waits;
         _record = record;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
     }

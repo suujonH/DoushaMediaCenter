@@ -7,7 +7,7 @@ namespace DoushaMediaCenter.Tests;
 
 public sealed class ImagePublisherTests : IDisposable
 {
-    const string UnsortedLibrary = "00000000-0000-4000-8000-000000000001";
+    const string Library = "plain";
 
     readonly TestDatabase _db = new();
     readonly TestStorages _storages;
@@ -18,6 +18,7 @@ public sealed class ImagePublisherTests : IDisposable
     {
         _storages = new TestStorages(_db);
         _publisher = new ImagePublisher(_db.Database, _storages.Store, _storages.Create, sha => _cache.GetValueOrDefault(sha), Path.Combine(_db.Directory, "scaled"));
+        _db.Execute("INSERT INTO Library (Id, Name, Category, SortOrder) VALUES ($id, 'L', 'Video', 5)", ("$id", Library));
     }
 
     public void Dispose() => _db.Dispose();
@@ -40,7 +41,7 @@ public sealed class ImagePublisherTests : IDisposable
 
     void AddItem(string id, string kind) =>
         _db.Execute("INSERT INTO Item (Id, LibraryId, Kind, Name, DateCreated, DateModified) VALUES ($id, $lib, $kind, 'N', 0, 0)",
-            ("$id", id), ("$lib", UnsortedLibrary), ("$kind", kind));
+            ("$id", id), ("$lib", Library), ("$kind", kind));
 
     static SyncChange Change(string table, string op, JsonObject row, params string[] key) =>
         new(table, new JsonArray(key.Select(k => (JsonNode?)JsonValue.Create(k)).ToArray()), op, op == "D" ? null : row);
@@ -192,6 +193,24 @@ public sealed class ImagePublisherTests : IDisposable
     void ImageInfo(string sha) =>
         _db.Execute("INSERT OR IGNORE INTO ImageInfo (Sha256, Format, Width, Height, BitDepth, HasAlpha, FrameCount, Orientation) " +
                     "VALUES ($s, 'png', 3000, 2000, 8, 0, 1, 1)", ("$s", sha));
+
+    [Fact]
+    public async Task Pictures_of_unsorted_items_are_uploaded_once_the_item_is_in_a_library()
+    {
+        _storages.AddStreaming();
+        var store = new LibraryStore(_db.Database);
+        AddCached("aa");
+        var item = store.CreateItem(ItemRecord.New(LibraryStore.UnsortedId, null, ItemKind.Video, "A"));
+        AddItemImage(item.Id, "aa");
+        await _publisher.EnsureAllAsync(default);
+        Assert.Empty(_storages.Fake.Keys);
+
+        var reader = new ChangeReader(_db.Database);
+        var seen = reader.LastSeq();
+        store.MoveItem(item.Id, Library, null, 0);
+        await _publisher.EnsureForChangesAsync(reader.Read(seen).Changes, default);
+        Assert.Equal(["images/aa/1280"], _storages.Fake.Keys);
+    }
 
     static SyncChange LibraryChange(string id) => Change("Library", "U", new JsonObject { ["Id"] = id }, id);
 

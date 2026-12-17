@@ -4,15 +4,23 @@ using DoushaMediaCenter.Settings;
 
 namespace DoushaMediaCenter.Storages;
 
-/// <summary>Where files are uploaded to: a media's own streaming storage first, else its library's, else the default one.</summary>
+/// <summary>
+/// Where files are uploaded to: a media's own streaming storage first, else its library's, else the default one. What is in
+/// 未分类 or in no library is not uploaded.
+/// </summary>
 [SupportedOSPlatform("windows")]
 public static class StreamingTarget
 {
     public const string Missing = "未设置流媒体位置（媒体库 › 属性）";
 
-    /// <summary>The storage for this file's stream, or null when there is none to use. Files in no library count as 未分类.</summary>
+    /// <summary>Not a failure: the file's uploads start once it is in a library.</summary>
+    public const string Waiting = "待归入媒体库";
+
+    /// <summary>The storage for this file's stream, or null when it is in no library or there is none to use.</summary>
     public static StorageRecord? Resolve(StorageStore storages, LibraryStore library, string sha256)
     {
+        if (!library.IsFiled(sha256))
+            return null;
         if (library.StreamingStorageFor(sha256) is { } own && storages.Get(own) is { CanStream: true } preferred)
             return preferred;
         return ForLibrary(storages, library.LibraryOf(sha256), l => l.Streaming);

@@ -84,14 +84,15 @@ public sealed class AddMediaChooser : ChromeWindow
     }
 
     /// <summary>Asks 刮削 or 手动输入, then opens the input window for the given place, files and preselection.</summary>
+    /// <param name="files">SHA-256 of recorded files to add.</param>
     public static async Task StartAsync(Window owner, LibraryService service, string? libraryId, string? parentId,
-        IReadOnlyList<string>? paths = null, IReadOnlyCollection<string>? preselect = null)
+        IReadOnlyList<string>? paths = null, IReadOnlyCollection<string>? preselect = null, IReadOnlyList<string>? files = null)
     {
         var chooser = new AddMediaChooser(service);
         var result = await chooser.ShowDialog<Choice?>(owner);
         if (result == null)
             return;
-        new AddMediaWindow(service, libraryId, parentId, paths, preselect, result.Metadata, result.Provider).Show(owner);
+        new AddMediaWindow(service, libraryId, parentId, paths, files ?? preselect, result.Metadata, result.Provider).Show(owner);
     }
 
     private sealed record Choice(ScrapedMetadata? Metadata, IMetadataProvider? Provider);

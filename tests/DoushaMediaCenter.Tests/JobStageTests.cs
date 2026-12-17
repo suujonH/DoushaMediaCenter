@@ -113,6 +113,7 @@ public sealed class JobStageTests : IDisposable
     [Fact]
     public async Task Confirm_is_instant_and_the_job_is_queued_only_once_the_bucket_has_the_source()
     {
+        _db.AddToLibrary(_sha);
         _storages.Fake.Gate = new TaskCompletionSource();
         var id = Add();
         _service.Confirm(id);
@@ -147,6 +148,7 @@ public sealed class JobStageTests : IDisposable
     [Fact]
     public async Task Manual_upload_stages_the_source_in_the_default_streaming_storage()
     {
+        _db.AddToLibrary(_sha);
         var id = Add(confirm: true);
         await Eventually(() => StageOf(id, JobStage.Bucket).State == StageState.Done, "Bucket Done");
         Assert.Equal([StorageKeys.Source(_sha)], _storages.Fake.Keys);
@@ -157,6 +159,7 @@ public sealed class JobStageTests : IDisposable
     [Fact]
     public async Task Pausing_the_bucket_cancels_the_upload_and_resuming_restarts_it()
     {
+        _db.AddToLibrary(_sha);
         _storages.Fake.Gate = new TaskCompletionSource();
         var id = Add(confirm: true);
         await Eventually(() => _storages.Fake.Waiting, "upload started");
@@ -195,6 +198,8 @@ public sealed class JobStageTests : IDisposable
 
     private string QueueConfirmed()
     {
+        if (!new LibraryStore(_db.Database).IsFiled(_sha))
+            _db.AddToLibrary(_sha);
         var id = Add(confirm: true);
         Assert.True(SpinWait.SpinUntil(() => Store.Get(id)!.State == JobState.Queued, TimeSpan.FromSeconds(10)));
         return id;
@@ -322,6 +327,7 @@ public sealed class JobStageTests : IDisposable
     [Fact]
     public async Task Cancel_stops_everything_and_leaves_stages_not_started()
     {
+        _db.AddToLibrary(_sha);
         _storages.Fake.Gate = new TaskCompletionSource();
         var id = Add(confirm: true);
         await Eventually(() => _storages.Fake.Waiting, "upload started");
@@ -335,6 +341,7 @@ public sealed class JobStageTests : IDisposable
     [Fact]
     public async Task The_original_is_never_deleted_but_a_working_copy_goes_once_archive_and_bucket_have_it()
     {
+        _db.AddToLibrary(_sha);
         var work = Path.Combine(_pipeline.Storage.WorkingDirectory!, "片段.mkv");
         Directory.CreateDirectory(_pipeline.Storage.WorkingDirectory!);
         File.Copy(_original, work);
@@ -419,6 +426,7 @@ public sealed class JobStageTests : IDisposable
         });
         Assert.True(_storages.Store.Get(s3Archive.Id)!.IsArchive);
 
+        _db.AddToLibrary(_sha);
         var id = Add(confirm: true);
         await Eventually(() => Store.Get(id)!.State == JobState.Queued, "Queued");
         var uid = new FileStore(_db.Database).GetUid(_sha)!;
@@ -440,6 +448,7 @@ public sealed class JobStageTests : IDisposable
     [Fact]
     public async Task Without_a_streaming_storage_the_bucket_stage_fails_for_a_local_archive()
     {
+        _db.AddToLibrary(_sha);
         _storages.Store.Delete(_streaming.Id);
         Assert.Null(_storages.Store.ImageStorage);
         var id = Add(confirm: true);
@@ -549,6 +558,33 @@ public sealed class JobStageTests : IDisposable
         var claimed = _dispatch.Claim(Worker(), new ClaimRequest(1))!;
         Assert.Equal("media", claimed.Output.Bucket);
         Assert.Equal(_streaming.Id, Store.Get(id)!.OutputStorageId);
+    }
+
+    [Fact]
+    public async Task A_file_in_no_library_stays_local_and_goes_on_once_it_is_in_one()
+    {
+        var id = Add(confirm: true);
+        await Eventually(() => StageOf(id, JobStage.Archive).State == StageState.Done, "the local archive");
+        _service.StartPendingWork();
+        Assert.Equal((JobState.Archiving, null, StageState.NotStarted), (Store.Get(id)!.State, Store.Get(id)!.Error, StageOf(id, JobStage.Bucket).State));
+        Assert.Empty(_storages.Fake.Keys);
+        var library = new LibraryStore(_db.Database);
+        Assert.True(_service.WaitsForLibrary(Store.Get(id)!, library.FiledFiles()));
+        // It can be filed from 未分类.
+        var item = library.PrimaryItemOf(_sha)!;
+        Assert.Equal(LibraryStore.UnsortedId, item.LibraryId);
+        var target = library.CreateLibrary("电影", LibraryCategory.Video);
+        library.MoveItem(item.Id, target.Id, null, 0);
+        _service.StartFiled();
+        await Eventually(() => Store.Get(id)!.State == JobState.Queued, "Queued");
+        Assert.False(_service.WaitsForLibrary(Store.Get(id)!, library.FiledFiles()));
+
+        // Back before a worker took it: it waits again, and that is no error.
+        library.MoveItem(item.Id, LibraryStore.UnsortedId, null, 0);
+        Assert.Null(_dispatch.Claim(Worker(), new ClaimRequest(1)));
+        Assert.Equal((JobState.Queued, null), (Store.Get(id)!.State, Store.Get(id)!.Error));
+        library.MoveItem(item.Id, target.Id, null, 0);
+        Assert.Equal(id, _dispatch.Claim(_workers.ListWorkers()[0], new ClaimRequest(1))!.Id);
     }
 
     [Fact]

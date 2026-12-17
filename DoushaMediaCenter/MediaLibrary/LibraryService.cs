@@ -208,7 +208,7 @@ public sealed class LibraryService
         var rows = new List<(ItemRecord, string?)>();
         ItemRecord root;
         // At the top of a library every work is a media; one holding a video directly is a movie.
-        var bare = parentId != null || libraryId == LibraryStore.UnsortedId || files[0].Kind != ItemKind.Video;
+        var bare = parentId != null || files[0].Kind != ItemKind.Video;
         if (shape == WorkShape.Auto && files.Count == 1 && !bare)
         {
             root = Apply(ItemRecord.New(libraryId, parentId, ItemKind.Collection, metadata.Title), metadata) with { SortOrder = -1 };
@@ -248,6 +248,8 @@ public sealed class LibraryService
         IProgress<string>? progress = null, CancellationToken cancellationToken = default, IReadOnlyList<FetchedSource>? sources = null,
         IReadOnlyList<ScrapedImage>? images = null)
     {
+        if (libraryId == LibraryStore.UnsortedId)
+            throw new InvalidOperationException("「未分类」里不能有分组");
         // Only a collection that already holds seasons (or nothing) is a series; TMDb movie and TV ids overlap.
         var collection = FindExisting(libraryId, series.ProviderIdMap, ItemKind.Collection, null,
             c => Store.ListChildren(libraryId, c.Id).All(child => child.Kind != ItemKind.Video));
@@ -467,8 +469,8 @@ public sealed class LibraryService
     }
 
     /// <summary>
-    /// After a transcode completes: the 未分类 video made for the file (TranscodeStore.Complete adopts files that are in no
-    /// item) gets its default poster like any video added to a library. Best effort; never throws.
+    /// The 未分类 video made for a file that is in no item (added, or its transcode completed) gets its default poster like
+    /// any video added to a library. Best effort; never throws.
     /// </summary>
     public async Task AddUnsortedImagesAsync(string sha256)
     {

@@ -65,6 +65,9 @@ internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord reco
     protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
     {
         var sha = record.Sha256;
+        // Moved back to 未分类 while queued: the next check starts over.
+        if (owner.TargetOf(sha) == null)
+            return;
         // Replaced, already uploading or superseded meanwhile: nothing to do.
         if (!owner.Store.SetState(sha, record.Id, AdoptionState.Ready, AdoptionState.Uploading))
             return;

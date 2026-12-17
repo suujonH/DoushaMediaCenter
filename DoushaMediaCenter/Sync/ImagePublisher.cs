@@ -118,6 +118,8 @@ public sealed class ImagePublisher(ResourceDatabase database, StorageStore stora
 
     private async Task UploadAsync(HashSet<Need> needs, CancellationToken ct)
     {
+        // What is in 未分类 stays local; moving the item to a library changes its row, which brings its pictures here again.
+        needs.RemoveWhere(n => n.Library == LibraryStore.UnsortedId);
         if (needs.Count == 0)
             return;
         var targets = needs.Select(n => n.Library).Distinct()

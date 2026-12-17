@@ -180,6 +180,9 @@ public sealed class LibraryStore(ResourceDatabase database)
     /// <summary>The library a file belongs to; a file in no library counts as 未分类.</summary>
     public LibraryRecord? LibraryOf(string sha256) => GetLibrary(PrimaryItemOf(sha256)?.LibraryId ?? UnsortedId);
 
+    /// <summary>The file is in a library; 未分类 is none (see <see cref="FiledFiles"/>).</summary>
+    public bool IsFiled(string sha256) => PrimaryItemOf(sha256) is { LibraryId: not UnsortedId };
+
     /// <summary>Deletes an empty library; one with items is refused.</summary>
     public void DeleteLibrary(string id)
     {
@@ -238,8 +241,8 @@ public sealed class LibraryStore(ResourceDatabase database)
     }
 
     /// <summary>
-    /// Inserts several items (parents before children) and their source files in one transaction. A file adopted into
-    /// a real library leaves 未分类: its 未分类 items are removed in the same transaction.
+    /// Inserts several items (parents before children) and their source files in one transaction. A file that goes
+    /// into a library, or into a 媒体 of 未分类, leaves the items it had in 未分类 in the same transaction.
     /// </summary>
     public IReadOnlyList<ItemRecord> CreateItems(IReadOnlyList<(ItemRecord Item, string? SourceSha256)> items)
     {
@@ -251,7 +254,7 @@ public sealed class LibraryStore(ResourceDatabase database)
             var row = Insert(connection, item);
             if (source != null)
             {
-                if (item.LibraryId != UnsortedId)
+                if (item.LibraryId != UnsortedId || item.ParentId != null)
                     Run(connection, "DELETE FROM Item WHERE LibraryId = $unsorted AND Id IN (SELECT ItemId FROM ItemFile WHERE Sha256 = $sha)",
                         ("$unsorted", UnsortedId), ("$sha", source));
                 SetFile(connection, row.Id, SourceRole, source);
@@ -378,9 +381,15 @@ public sealed class LibraryStore(ResourceDatabase database)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction();
-        if (libraryId == UnsortedId &&
-            (parentId != null || Scalar(connection, "SELECT Kind FROM Item WHERE Id = $id", ("$id", id)) as string != nameof(ItemKind.Video)))
-            throw new InvalidOperationException("「未分类」里只能放视频");
+        if (libraryId == UnsortedId)
+        {
+            var kind = Scalar(connection, "SELECT Kind FROM Item WHERE Id = $id", ("$id", id)) as string;
+            if (kind is not (nameof(ItemKind.Video) or nameof(ItemKind.Collection)))
+                throw new InvalidOperationException("「未分类」里只能放媒体和视频");
+            if (Scalar(connection, "SELECT 1 FROM Item WHERE ParentId = $id AND Kind IN ('Collection', 'Session') LIMIT 1", ("$id", id)) != null)
+                throw new InvalidOperationException("有分组的媒体不能放进「未分类」");
+            RequireFitsUnsorted(connection, kind, parentId);
+        }
         // Refuse to move an item into itself or one of its descendants.
         for (var p = parentId; p != null; p = Scalar(connection, "SELECT ParentId FROM Item WHERE Id = $id", ("$id", p)) as string)
         {
@@ -591,6 +600,8 @@ public sealed class LibraryStore(ResourceDatabase database)
 
     private static ItemRecord Insert(SqliteConnection connection, ItemRecord item)
     {
+        if (item.LibraryId == UnsortedId)
+            RequireFitsUnsorted(connection, item.Kind.ToString(), item.ParentId);
         var order = item.SortOrder;
         if (order < 0)
             order = Convert.ToInt32(Scalar(connection, "SELECT coalesce(max(SortOrder) + 1, 0) FROM Item WHERE LibraryId = $library AND ParentId IS $parent",
@@ -613,6 +624,17 @@ public sealed class LibraryStore(ResourceDatabase database)
     {
         if (libraryId == UnsortedId)
             throw new InvalidOperationException("「未分类」不能修改或删除");
+    }
+
+    /// <summary>未分类 has no 分组: it holds videos, and 媒体 with their videos directly in them.</summary>
+    private static void RequireFitsUnsorted(SqliteConnection connection, string kind, string? parentId)
+    {
+        if (kind == nameof(ItemKind.Session))
+            throw new InvalidOperationException("「未分类」里不能有分组");
+        if (parentId != null && (kind == nameof(ItemKind.Collection) ||
+                                 Scalar(connection, "SELECT 1 FROM Item WHERE Id = $id AND LibraryId = $unsorted AND Kind = 'Collection'",
+                                     ("$id", parentId), ("$unsorted", UnsortedId)) == null))
+            throw new InvalidOperationException("「未分类」的媒体里只能直接放视频");
     }
 
     private static string Prefixed(string alias) => string.Join(", ", ItemColumns.Split(", ").Select(c => $"{alias}.{c}"));

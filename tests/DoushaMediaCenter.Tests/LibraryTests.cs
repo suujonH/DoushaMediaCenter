@@ -404,7 +404,7 @@ public sealed class LibraryTests : IDisposable
     }
 
     [Fact]
-    public void Only_top_level_videos_can_be_moved_into_the_unsorted_library_and_anything_can_leave_it()
+    public void The_unsorted_library_takes_videos_and_media_without_groups_and_anything_can_leave_it()
     {
         var store = new LibraryStore(_db.Database);
         var lib = store.CreateLibrary("电影", LibraryCategory.Video);
@@ -412,8 +412,24 @@ public sealed class LibraryTests : IDisposable
         var video = store.CreateItem(ItemRecord.New(lib.Id, box.Id, ItemKind.Video, "片") with { SortOrder = -1 });
         var inner = store.CreateItem(ItemRecord.New(lib.Id, null, ItemKind.Video, "另一部") with { SortOrder = -1 });
 
-        Assert.Throws<InvalidOperationException>(() => store.MoveItem(box.Id, LibraryStore.UnsortedId, null, 0));       // not a video
-        Assert.Throws<InvalidOperationException>(() => store.MoveItem(video.Id, LibraryStore.UnsortedId, box.Id, 0));    // not top level
+        var season = store.CreateItem(ItemRecord.New(lib.Id, box.Id, ItemKind.Session, "季") with { SortOrder = -1 });
+        Assert.Throws<InvalidOperationException>(() => store.MoveItem(box.Id, LibraryStore.UnsortedId, null, 0));       // has a group
+        Assert.Throws<InvalidOperationException>(() => store.MoveItem(season.Id, LibraryStore.UnsortedId, null, 0));
+        Assert.Throws<InvalidOperationException>(() => store.MoveItem(video.Id, LibraryStore.UnsortedId, box.Id, 0));    // a media of another library
+        Assert.Empty(Unsorted(store));
+        store.DeleteItem(season.Id);
+
+        // A media takes its videos along, both ways, and stays at the top.
+        store.MoveItem(box.Id, LibraryStore.UnsortedId, null, 0);
+        Assert.Equal(new[] { box.Id, video.Id }.Order(), Unsorted(store).Select(i => i.Id).Order());
+        var other = store.CreateItem(ItemRecord.New(LibraryStore.UnsortedId, null, ItemKind.Collection, "又一个") with { SortOrder = -1 });
+        Assert.Throws<InvalidOperationException>(() => store.MoveItem(other.Id, LibraryStore.UnsortedId, box.Id, 0));
+        store.MoveItem(inner.Id, LibraryStore.UnsortedId, other.Id, 0);
+        Assert.Equal(other.Id, store.GetItem(inner.Id)!.ParentId);
+        store.MoveItem(inner.Id, lib.Id, null, 0);
+        store.DeleteItem(other.Id);
+        store.MoveItem(box.Id, lib.Id, null, 0);
+        Assert.Equal((lib.Id, box.Id), (store.GetItem(video.Id)!.LibraryId, store.GetItem(video.Id)!.ParentId));
         Assert.Empty(Unsorted(store));
 
         store.MoveItem(video.Id, LibraryStore.UnsortedId, null, 0);
@@ -424,6 +440,25 @@ public sealed class LibraryTests : IDisposable
         Assert.Empty(Unsorted(store));
         store.MoveItem(inner.Id, lib.Id, box.Id, 1);
         Assert.Equal(box.Id, store.GetItem(inner.Id)!.ParentId);
+    }
+
+    [Fact]
+    public async Task Unsorted_videos_are_put_into_a_media_there_but_never_into_a_group()
+    {
+        var (service, _) = Service();
+        var store = service.Store;
+        var sha = _db.AddVideo();
+        store.EnsureUnsorted(sha, "片.mkv");
+        MediaFile[] files = [new(sha, "片.mkv", "video/x-matroska")];
+
+        var added = await service.AddWorkAsync(LibraryStore.UnsortedId, null, new ScrapedMetadata("", "媒体"), files);
+        Assert.Equal([(ItemKind.Collection, (string?)null), (ItemKind.Video, added.Root.Id)], Unsorted(store).OrderBy(i => i.Kind).Select(i => (i.Kind, i.ParentId)));
+
+        Assert.Throws<InvalidOperationException>(() => store.CreateItem(ItemRecord.New(LibraryStore.UnsortedId, added.Root.Id, ItemKind.Session, "季")));
+        Assert.Throws<InvalidOperationException>(() => store.CreateItem(ItemRecord.New(LibraryStore.UnsortedId, null, ItemKind.Session, "季")));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.AddSeriesAsync(LibraryStore.UnsortedId, null, new ScrapedMetadata("", "剧"),
+            [new EpisodeFile(files[0], 1, 1)]));
+        Assert.Equal(2, Unsorted(store).Count);
     }
 
     [Fact]
