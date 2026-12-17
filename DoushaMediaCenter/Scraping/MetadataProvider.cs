@@ -69,6 +69,16 @@ public interface IMetadataProvider
     Task<ScrapedMetadata> GetByIdAsync(string id, CancellationToken cancellationToken = default);
 }
 
+/// <summary>A site that describes people. The ids are those in <see cref="PersonInfo.Ids"/> under the record's Provider.</summary>
+public interface IPersonProvider
+{
+    /// <summary>
+    /// Null when the site does not know the person. Values: Biography, Birthday, Deathday, BirthPlace, Aliases, Gender, ImageUrl,
+    /// Homepage, ProviderIds, Profession; in the form of <see cref="MetaFields"/>.
+    /// </summary>
+    Task<PersonRecord?> GetPersonAsync(string id, CancellationToken cancellationToken = default);
+}
+
 /// <summary>"手动": no remote source; search finds nothing and an id gives empty metadata to fill in.</summary>
 public sealed class ManualProvider : IMetadataProvider
 {
