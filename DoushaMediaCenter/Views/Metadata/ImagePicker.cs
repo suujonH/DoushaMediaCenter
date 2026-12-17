@@ -24,7 +24,7 @@ public sealed class ImagePicker : UserControl
 {
     private const string FilePrefix = "file:";
 
-    // Shown before 全部 is pressed.
+    // Of the type itself, shown before 全部 is pressed.
     private const int FirstTiles = 12;
 
     private readonly StackPanel _panel = new() { Spacing = 16 };
@@ -57,6 +57,10 @@ public sealed class ImagePicker : UserControl
             Source = string.Join("、", g.Select(c => c.Source).Distinct()),
         }).ToList();
 
+    /// <summary>What a type can be chosen from: its own pictures first, then those of the other types, each once.</summary>
+    internal static List<ImageCandidate> Offered(ImageType type, IReadOnlyList<ImageCandidate> candidates) =>
+        candidates.OrderBy(c => c.Type == type ? 0 : 1).DistinctBy(c => c.Key).ToList();
+
     /// <summary>What is chosen after a click: a backdrop is added or taken away, any other replaces the one there.</summary>
     internal static List<string> Pick(ImageType type, IReadOnlyList<string> chosen, string key) =>
         type != ImageType.Backdrop ? [key] : chosen.Contains(key) ? chosen.Where(k => k != key).ToList() : [.. chosen, key];
@@ -77,7 +81,7 @@ public sealed class ImagePicker : UserControl
             {
                 var remove = Small("移除");
                 remove.Click += (_, _) => Choose(Chosen(type).Where(k => k != key).ToList());
-                var candidate = _candidates.FirstOrDefault(c => c.Type == type && c.Key == key) ??
+                var candidate = Offered(type, _candidates).FirstOrDefault(c => c.Key == key) ??
                                 (key.StartsWith(FilePrefix)
                                     ? OfFile(type, key[FilePrefix.Length..], null)
                                     : new ImageCandidate(key, type, "", () => Task.FromResult<IImage?>(null), null, null));
@@ -116,8 +120,9 @@ public sealed class ImagePicker : UserControl
             status.Text = bad.Count == 0 ? "" : "不是可识别的图片：" + string.Join("、", bad);
         };
 
-        var all = _candidates.Where(c => c.Type == type).ToList();
-        foreach (var candidate in all.Take(FirstTiles))
+        var all = Offered(type, _candidates);
+        var first = Math.Min(FirstTiles, all.Count(c => c.Type == type));
+        foreach (var candidate in all.Take(first))
             tiles.Children.Add(Tile(candidate));
         ShowChosen();
 
@@ -142,13 +147,13 @@ public sealed class ImagePicker : UserControl
                 previews, tiles,
             },
         };
-        if (all.Count > FirstTiles)
+        if (all.Count > first)
         {
             var more = Small($"全部 {all.Count} 张");
             more.Click += (_, _) =>
             {
                 section.Children.Remove(more);
-                foreach (var candidate in all.Skip(FirstTiles))
+                foreach (var candidate in all.Skip(first))
                     tiles.Children.Add(Tile(candidate));
                 ShowChosen();
             };

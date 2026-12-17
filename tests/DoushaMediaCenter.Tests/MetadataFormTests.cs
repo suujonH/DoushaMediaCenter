@@ -127,6 +127,12 @@ public class MetadataFormTests
         Assert.Equal(["A、B", "B", "B"], merged.Select(c => c.Source));
         Assert.Equal(500, merged[0].Width);
 
+        // Every type offers all pictures once, its own first.
+        merged = ImagePicker.Merge([.. merged, Of("z", ImageType.Thumb, "A")]);
+        Assert.Equal([("x", ImageType.Thumb), ("z", ImageType.Thumb), ("y", ImageType.Primary)],
+            ImagePicker.Offered(ImageType.Thumb, merged).Select(c => (c.Key, c.Type)));
+        Assert.Equal(["x", "y", "z"], ImagePicker.Offered(ImageType.Logo, merged).Select(c => c.Key));
+
         Assert.Equal(["b"], ImagePicker.Pick(ImageType.Primary, ["a"], "b"));
         Assert.Equal(["a", "b"], ImagePicker.Pick(ImageType.Backdrop, ["a"], "b"));
         Assert.Equal(["b"], ImagePicker.Pick(ImageType.Backdrop, ["a", "b"], "a"));
