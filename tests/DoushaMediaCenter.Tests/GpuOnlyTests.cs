@@ -282,6 +282,27 @@ public sealed class GpuOnlyTests : IDisposable
     }
 
     [Fact]
+    public async Task The_panel_shows_where_the_file_is()
+    {
+        IReadOnlyList<(string, string, string?)> Places() => _service.DescribeFile(_sha, "clip.mkv", _source)
+            .Where(r => r.Name.EndsWith("位置")).Select(r => (r.Name, r.Value, r.FilePath)).ToList();
+
+        var id = Add(confirm: false);
+        Assert.Equal([("文件位置", _source, _source)], Places());
+
+        _service.Confirm(id);
+        await Eventually(() => _service.Archives.Find(_sha) != null, "the archive");
+        var archived = _service.Archives.LocalPath(_sha)!;
+        Assert.Equal([("归档位置", archived, archived), ("文件位置", _source, _source)], Places());
+        Assert.Equal($"/select,\"{archived}\"", ShellOpen.RevealArguments(archived));
+
+        // The local file is gone: only the archive is left, and Explorer would open the folder that still exists.
+        File.Delete(_source);
+        Assert.Equal([("归档位置", archived, archived)], Places());
+        Assert.Equal($"\"{Path.GetDirectoryName(_source)}\"", ShellOpen.RevealArguments(_source));
+    }
+
+    [Fact]
     public void The_window_opens_with_the_quality_the_file_was_made_with()
     {
         QualityRecord Record(string quality, double crf, ProbeScope scope, int day) => new()

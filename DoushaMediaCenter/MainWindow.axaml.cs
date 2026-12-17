@@ -216,7 +216,7 @@ public partial class MainWindow : ChromeWindow
         _shownJob = job;
         _bitrateView.Show(job.Sha256, job.FileName);
         // View only; output settings are edited in 转码设置 (list menu).
-        _metadataPanel.ShowFile(job.Sha256, () => App.Current.Transcode.DescribeFile(job.Sha256, job.FileName), () => DeleteTagsAsync(job),
+        _metadataPanel.ShowFile(job.Sha256, () => App.Current.Transcode.DescribeFile(job.Sha256, job.FileName, job.SourcePath), () => DeleteTagsAsync(job),
             _playerPanel.ShowAt, _player.SelectTracks);
         // The files next to it in the list are prepared in the background (nearest first, the one below before the
         // one above), so selecting one of them is instant.
@@ -225,7 +225,7 @@ public partial class MainWindow : ChromeWindow
         _metadataPanel.Prepare(jobs.Select((j, i) => (Job: j, Distance: i > at ? 2 * (i - at) - 1 : 2 * (at - i)))
             .OrderBy(x => x.Distance).Select(x => x.Job)
             .Where(j => j.Sha256 != job.Sha256).DistinctBy(j => j.Sha256)
-            .Select(j => (j.Sha256, (Func<IReadOnlyList<Playback.MetadataEntry>>)(() => App.Current.Transcode.DescribeFile(j.Sha256, j.FileName)),
+            .Select(j => (j.Sha256, (Func<IReadOnlyList<Playback.MetadataEntry>>)(() => App.Current.Transcode.DescribeFile(j.Sha256, j.FileName, j.SourcePath)),
                 (Func<Task>)(() => DeleteTagsAsync(j)))));
         _playerPanel.CueVideo(job.Sha256, job.FileName, () => App.Current.Transcode.LocateSource(job),
             App.Current.Transcode.PreviewFrameAsync(job), App.Current.Transcode.RecordedDuration(job.Sha256));

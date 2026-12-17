@@ -118,6 +118,10 @@ public partial class MetadataPanel : UserControl
                 ToggleKind(kind);
             else if (e.Source is Button { Name: "PinButton", DataContext: MetadataEntry { CanPin: true } pinned })
                 TogglePin(pinned);
+            else if (e.Source is Button { Name: "RevealButton", DataContext: MetadataEntry { FilePath: { } shown } })
+                _ = Library.ShellOpen.RevealAsync(shown);
+            else if (e.Source is Button { Name: "OpenButton", DataContext: MetadataEntry { FilePath: { } opened } })
+                _ = Library.ShellOpen.OpenAsync(opened);
             else if (e.Source is Button { Name: "ActiveButton" or "AllButton", DataContext: MetadataEntry { ShowTrackFilter: true } title } filter)
                 SetActiveOnly(title.Name == "字幕", filter.Name == "ActiveButton");
             else if (e.Source is Button { Name: "ClearButton" })
@@ -418,6 +422,7 @@ public partial class MetadataPanel : UserControl
             { IsAddRow: true } => Template("AddRow"),
             { IsEditable: true } or { CanDrop: true } or { Removable: true } => Template("FieldRow"),
             { IsTrackChoice: true } => Template("TrackRow"),
+            { FilePath: not null } => Template("PathRow"),
             { CanPin: true } => Template("PinRow"),
             _ => Template("ViewRow"),
         }).Build(entry);

@@ -159,8 +159,10 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     public string? LocateSource(string sha256) => LocateSource(sha256, null);
 
     private string? LocateSource(string sha256, string? sourcePath) =>
-        new[] { sourcePath, Library.LocalPaths.Find(sha256) }.FirstOrDefault(p => p != null && File.Exists(p))
-        ?? Archives.LocalPath(sha256);
+        LocalCopy(sha256, sourcePath) ?? Archives.LocalPath(sha256);
+
+    private static string? LocalCopy(string sha256, string? sourcePath) =>
+        new[] { sourcePath, Library.LocalPaths.Find(sha256) }.FirstOrDefault(p => p != null && File.Exists(p));
 
     /// <summary>Like <see cref="LocateSource(TranscodeJobRecord)"/>, but downloads the archived copy from an object storage if needed.</summary>
     public async Task<string?> LocateOrFetchAsync(TranscodeJobRecord job, IProgress<double>? progress, CancellationToken ct) =>
@@ -175,8 +177,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         _media.LoadSource(sha256)?.BitRate is > 0 and var b ? b : null;
 
     /// <summary>The file as it is (metadata panel, view only).</summary>
-    public IReadOnlyList<Playback.MetadataEntry> DescribeFile(string sha256, string? fileName) =>
-        WithArchive(_media.Describe(sha256, fileName, DescribeMode.Metadata), sha256, fileName);
+    public IReadOnlyList<Playback.MetadataEntry> DescribeFile(string sha256, string? fileName, string? sourcePath = null) =>
+        WithPlaces(_media.Describe(sha256, fileName, DescribeMode.Metadata), sha256, sourcePath);
 
     /// <summary>What 删除属性和个人信息 removes: the file's descriptive tags as ffprobe reads them (name shown, value).</summary>
     public IReadOnlyList<(string Key, string Name, string Value)> FileTagsToDelete(string sha256) =>
@@ -189,16 +191,22 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             CancellationToken.None, progress);
 
     public IReadOnlyList<Playback.MetadataEntry> Describe(string sha256, string? fileName = null, bool preview = false) =>
-        WithArchive(_media.Describe(sha256, fileName, preview), sha256, fileName);
+        WithPlaces(_media.Describe(sha256, fileName, preview), sha256, null);
 
-    /// <summary>First row under 文件: where the file is kept in the archive storage.</summary>
-    private IReadOnlyList<Playback.MetadataEntry> WithArchive(IReadOnlyList<Playback.MetadataEntry> rows, string sha256, string? fileName)
+    /// <summary>First rows under 文件: where the file is kept in the archive storage, and the local file while it is still there.</summary>
+    private IReadOnlyList<Playback.MetadataEntry> WithPlaces(IReadOnlyList<Playback.MetadataEntry> rows, string sha256, string? sourcePath)
     {
         var header = rows.ToList().FindIndex(e => e.IsHeader && e.Name == "文件");
-        if (Archives.Describe(sha256) is not { } where || header < 0)
+        if (header < 0)
             return rows;
         var list = rows.ToList();
-        list.Insert(header + 1, new Playback.MetadataEntry("归档位置", where, Section: list[header].Section));
+        var archived = Archives.LocalPath(sha256);
+        // The file may be used from the archive itself: then it has one place only.
+        if (LocalCopy(sha256, sourcePath) is { } local
+            && (archived == null || !string.Equals(Path.GetFullPath(local), Path.GetFullPath(archived), StringComparison.OrdinalIgnoreCase)))
+            list.Insert(header + 1, new Playback.MetadataEntry("文件位置", local, Section: list[header].Section, FilePath: local));
+        if (Archives.Describe(sha256) is { } where)
+            list.Insert(header + 1, new Playback.MetadataEntry("归档位置", where, Section: list[header].Section, FilePath: archived));
         return list;
     }
 
