@@ -129,6 +129,16 @@ public sealed class FileStore(ResourceDatabase database)
     }
 
     /// <summary>Marks an already recorded file as added by the user.</summary>
+    /// <summary>The user added it, as opposed to a file the app downloaded or made.</summary>
+    public bool IsImported(string sha256)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT 1 FROM File WHERE Sha256 = $sha256 AND Imported = 1";
+        command.Parameters.AddWithValue("$sha256", sha256);
+        return command.ExecuteScalar() is not null;
+    }
+
     public void MarkImported(string sha256)
     {
         using var connection = database.Open();

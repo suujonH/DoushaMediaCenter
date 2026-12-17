@@ -56,6 +56,9 @@ public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings>
         {
             if (r.Str("id") is not { } id || (r.Str("provider") ?? provider) is not { } site)
                 continue;
+            if (Seen.Count > 5000)
+                Seen.Clear();
+            Seen[(Configured, site, id)] = r;
             var title = r.Str("title");
             list.Add(new MetaTubeHit(site, new ScrapeSearchResult(id, FormatTitle(r, site) ?? id,
                 ScrapeJson.ParseDate(r.Str("release_date"))?.Year, ImageUrl("primary", site, id), title, Url: r.Str("homepage"), Number: r.Str("number"))));
@@ -78,8 +81,32 @@ public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings>
 
     private static IEnumerable<JsonElement> Array(JsonElement data) => data.ValueKind == JsonValueKind.Array ? data.EnumerateArray() : [];
 
-    public Task<JsonElement> GetInfoAsync(string provider, string id, CancellationToken ct) =>
-        GetAsync($"/v1/movies/{Uri.EscapeDataString(provider)}/{Uri.EscapeDataString(id)}?lazy=true", ct);
+    // Search results as the server sent them, of every client: searching and fetching have one each.
+    private static readonly ConcurrentDictionary<(string? Server, string Site, string Id), JsonElement> Seen = new();
+
+    /// <summary>
+    /// The work. The server refuses one without a cover ("incomplete metadata") though it found the rest: then what its search
+    /// says of the work.
+    /// </summary>
+    /// <param name="Partial">From the search.</param>
+    public async Task<(JsonElement Work, bool Partial)> GetInfoAsync(string provider, string id, CancellationToken ct)
+    {
+        try
+        {
+            return (await GetAsync($"/v1/movies/{Uri.EscapeDataString(provider)}/{Uri.EscapeDataString(id)}?lazy=true", ct).ConfigureAwait(false), false);
+        }
+        catch (InvalidOperationException e) when (e.Message.Contains("incomplete metadata", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Seen.TryGetValue((Configured, provider, id), out var found))
+            {
+                Hits(await SearchAsync(provider, id, ct).ConfigureAwait(false), provider);
+                if (!Seen.TryGetValue((Configured, provider, id), out found))
+                    throw;
+            }
+            Log.Info("Scrape", $"MetaTube {provider} has no cover for {id}: taken from its search result");
+            return (found, true);
+        }
+    }
 
     /// <summary>kind: primary, thumb or backdrop.</summary>
     public string ImageUrl(string kind, string provider, string id) =>
@@ -196,7 +223,7 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
                 ?? throw new InvalidOperationException("网址里没有找到作品");
         }
         var (prov, mid) = MetaTubeClient.SplitId(provider, id);
-        var m = await client.GetInfoAsync(prov, mid, cancellationToken).ConfigureAwait(false);
+        var (m, partial) = await client.GetInfoAsync(prov, mid, cancellationToken).ConfigureAwait(false);
         var actual = m.Str("provider") ?? prov;
         var realId = m.Str("id") ?? mid;
         var date = ScrapeJson.ParseDate(m.Str("release_date"));
@@ -221,7 +248,7 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
             m.Str("maker") is { } maker ? [maker] : [],
             people,
             null,
-            Images(m, actual, realId),
+            Images(m, actual, realId, partial),
             Extra: ScrapeJson.Extra(
                 (MetaFields.Number, m.Str("number")),
                 (MetaFields.Runtime, m.Int("runtime") is > 0 and var runtime ? MetaFields.OfNumber(runtime) : null),
@@ -256,9 +283,10 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
     }
 
     /// <summary>The server's three versions of the cover, then the site's own small cover and the previews as they are.</summary>
-    private List<ScrapedImage> Images(JsonElement m, string site, string id)
+    /// <param name="partial">The server has no cover to make versions of.</param>
+    private List<ScrapedImage> Images(JsonElement m, string site, string id, bool partial)
     {
-        var images = new List<ScrapedImage>
+        var images = partial ? [] : new List<ScrapedImage>
         {
             new(ImageType.Primary, client.ImageUrl("primary", site, id)),
             new(ImageType.Backdrop, client.ImageUrl("backdrop", site, id)),
@@ -267,6 +295,8 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
         Add(ImageType.Primary, m.Str("big_thumb_url") ?? m.Str("thumb_url"));
         foreach (var preview in m.Strings("preview_images").Distinct())
             Add(ImageType.Backdrop, preview);
+        if (partial)
+            Add(ImageType.Thumb, m.Str("cover_url"));
         return images;
 
         void Add(ImageType type, string? url)
@@ -275,5 +305,4 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
                 images.Add(new ScrapedImage(type, client.ImageUrl(site, id, picture)));
         }
     }
-
 }

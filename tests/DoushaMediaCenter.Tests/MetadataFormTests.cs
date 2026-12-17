@@ -169,22 +169,10 @@ public class MetadataFormTests
     }
 
     [Fact]
-    public void Pictures_are_listed_once_and_only_backdrops_add_up()
+    public void Only_backdrops_add_up()
     {
-        static ImageCandidate Of(string key, ImageType type, string source, int? size = null) =>
-            new(key, type, source, () => Task.FromResult<Avalonia.Media.IImage?>(null), size, size);
-
-        var merged = ImagePicker.Merge([Of("x", ImageType.Primary, "A"), Of("x", ImageType.Primary, "B", 500), Of("x", ImageType.Thumb, "B"), Of("y", ImageType.Primary, "B")]);
-        Assert.Equal(["A、B", "B", "B"], merged.Select(c => c.Source));
-        Assert.Equal(500, merged[0].Width);
-
-        // Every type offers all pictures once, its own first.
-        merged = ImagePicker.Merge([.. merged, Of("z", ImageType.Thumb, "A")]);
-        Assert.Equal([("x", ImageType.Thumb), ("z", ImageType.Thumb), ("y", ImageType.Primary)],
-            ImagePicker.Offered(ImageType.Thumb, merged).Select(c => (c.Key, c.Type)));
-        Assert.Equal(["x", "y", "z"], ImagePicker.Offered(ImageType.Logo, merged).Select(c => c.Key));
-
         Assert.Equal(["b"], ImagePicker.Pick(ImageType.Primary, ["a"], "b"));
+        Assert.Empty(ImagePicker.Pick(ImageType.Primary, ["a"], "a"));
         Assert.Equal(["a", "b"], ImagePicker.Pick(ImageType.Backdrop, ["a"], "b"));
         Assert.Equal(["b"], ImagePicker.Pick(ImageType.Backdrop, ["a", "b"], "a"));
     }

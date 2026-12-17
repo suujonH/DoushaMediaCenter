@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.MediaLibrary;
 using DoushaMediaCenter.Scraping;
@@ -6,27 +7,30 @@ using DoushaMediaCenter.Views.Metadata;
 namespace DoushaMediaCenter.Views.Scrape;
 
 /// <summary>
-/// The pictures an item can have, for <see cref="ImagePicker"/>: one downloaded already goes by its hash, so the same picture of
+/// The pictures an item can have, for <see cref="ImagePicker"/>: one downloaded already goes by its hash, so the same file of
 /// two sources is one; what is saved goes by its address again (<see cref="LibraryService.SetImagesAsync"/>).
 /// </summary>
 internal sealed class ItemPictures(LibraryService service, CancellationToken ct)
 {
-    // The picker shows them by height: an upright one needs less width.
-    private static int PreviewWidth(int? width, int? height, ImageType type) => (width is > 0 && height is > 0 ? width < height : type == ImageType.Primary) ? 240 : 400;
+    private const string TmdbOriginal = "/t/p/original/";
 
-    private readonly Dictionary<string, string> _addresses = [];
+    private readonly ConcurrentDictionary<string, string> _addresses = [];
 
-    /// <param name="itemId">The item, when there is one: its own pictures come first.</param>
+    /// <param name="itemId">The item, when there is one: its own pictures are offered, too.</param>
     /// <param name="videoSha">Offers the pictures in this video.</param>
-    public IReadOnlyList<ImageCandidate> Offer(IReadOnlyList<ItemScrape> sources, string? itemId, string? videoSha)
+    /// <param name="extras">The user's uploads are not offered again.</param>
+    public IReadOnlyList<ImageCandidate> Offer(IReadOnlyList<ItemScrape> sources, string? itemId, string? videoSha, ImageExtras? extras = null)
     {
-        var offered = new List<ImageCandidate>();
-        if (itemId != null)
-            offered.AddRange(service.Store.ListImages(itemId).Select(i => Recorded(i.Sha256, i.Type, "当前")));
-        foreach (var source in sources)
-            offered.AddRange(source.Images.DistinctBy(i => (i.Type, i.Url)).Select(i => Scraped(i, SourceNames.Of(service, source.Provider))));
+        var offered = sources.SelectMany(source => source.Images.DistinctBy(i => (i.Type, i.Url))
+            .Select(i => new ImageCandidate(KeyOf(i.Url), i.Type, SourceNames.Of(service, source.Provider), i.Width, i.Height, i.Language))).ToList();
         if (videoSha != null)
             offered.AddRange(service.PicturesIn(videoSha).Select(sha => Recorded(sha, ImageType.Primary, "视频内")));
+        if (itemId != null)
+        {
+            // From a source that is gone, or made from the video.
+            var known = offered.Select(o => o.Key).Concat(extras?.Uploads.Values.SelectMany(u => u) ?? []).ToHashSet();
+            offered.AddRange(service.Store.ListImages(itemId).Where(i => !known.Contains(i.Sha256)).Select(i => Recorded(i.Sha256, i.Type, "当前")));
+        }
         return offered;
     }
 
@@ -34,13 +38,19 @@ internal sealed class ItemPictures(LibraryService service, CancellationToken ct)
     public IReadOnlyDictionary<ImageType, IReadOnlyList<string>> Shown(IReadOnlyDictionary<ImageType, IReadOnlyList<string>> chosen) =>
         chosen.ToDictionary(c => c.Key, c => (IReadOnlyList<string>)c.Value.Select(KeyOf).Distinct().ToList());
 
+    public ImageExtras Shown(ImageExtras extras) => extras.Map(KeyOf);
+
     /// <summary>The picker's answer as it is kept and saved.</summary>
     public IReadOnlyDictionary<ImageType, IReadOnlyList<string>> Kept(IReadOnlyDictionary<ImageType, IReadOnlyList<string>> read) =>
-        read.ToDictionary(c => c.Key, c => (IReadOnlyList<string>)c.Value.Select(k => _addresses.GetValueOrDefault(k) ?? k).ToList());
+        read.ToDictionary(c => c.Key, c => (IReadOnlyList<string>)c.Value.Select(AddressOf).ToList());
+
+    public ImageExtras Kept(ImageExtras extras) => extras.Map(AddressOf);
+
+    private string AddressOf(string key) => _addresses.GetValueOrDefault(key) ?? key;
 
     private string KeyOf(string address)
     {
-        if (!address.Contains(':') || address.StartsWith(LibraryService.FilePrefix, StringComparison.Ordinal) || service.Scrapes.GetImage(address) is not { } known)
+        if (!IsWeb(address) || service.Scrapes.GetImage(address) is not { } known)
             return address;
         // Already a file of the library: nothing to look up when it is saved.
         if (service.Files.Get(known.Sha256) == null)
@@ -48,22 +58,46 @@ internal sealed class ItemPictures(LibraryService service, CancellationToken ct)
         return known.Sha256;
     }
 
-    private ImageCandidate Scraped(ScrapedImage image, string source) => new(KeyOf(image.Url), image.Type, source, async () =>
+    private static bool IsWeb(string key) => key.Contains(':') && !key.StartsWith(LibraryService.FilePrefix, StringComparison.Ordinal);
+
+    /// <summary>The file of a picture of the picker, downloaded if needed.</summary>
+    public Task<string?> FileAsync(string key) => Task.Run(async () =>
     {
-        // The whole picture is kept; only the preview is small.
-        var path = await Task.Run(async () =>
+        if (key.StartsWith(LibraryService.FilePrefix, StringComparison.Ordinal))
+            return key[LibraryService.FilePrefix.Length..];
+        var address = AddressOf(key);
+        if (!IsWeb(address))
+            return service.Images.PathOf(key);
+        await service.ScrapedImages.GetAsync(address, ct);
+        return service.ScrapedImages.PathOf(address);
+    }, ct);
+
+    /// <summary>
+    /// TMDb has hundreds of pictures per film in full size, but each in small sizes, too. Null when there is none, or when the
+    /// picture is here already.
+    /// </summary>
+    public Task<SmallPicture?> SmallAsync(string key, ImageType type) => Task.Run(async () =>
+    {
+        var address = AddressOf(key);
+        if (!IsWeb(address) || !address.Contains(TmdbOriginal, StringComparison.Ordinal) || service.ScrapedImages.PathOf(address) != null)
+            return null;
+        try
         {
-            await service.ScrapedImages.GetAsync(image.Url, ct);
-            return service.ScrapedImages.PathOf(image.Url);
-        }, ct);
-        return await Thumbnails.FromFileAsync(path, PreviewWidth(image.Width, image.Height, image.Type));
-    }, image.Width, image.Height, () => service.ScrapedImages.PathOf(image.Url));
+            var length = service.Images.LengthAsync(address, ct);
+            var bytes = service.Images.FetchAsync(address.Replace(TmdbOriginal, type == ImageType.Primary ? "/t/p/w342/" : "/t/p/w300/"), ct);
+            await Task.WhenAll(length, bytes);
+            return new SmallPicture(await bytes, await length);
+        }
+        catch (Exception e) when (e is HttpRequestException or InvalidOperationException)
+        {
+            return null;
+        }
+    }, ct);
 
     private ImageCandidate Recorded(string sha, ImageType type, string source)
     {
         var size = service.ImageSize(sha);
-        return new ImageCandidate(sha, type, source, async () => await Thumbnails.FromFileAsync(service.Images.PathOf(sha), PreviewWidth(size?.Width, size?.Height, type)), size?.Width, size?.Height,
-            () => service.Images.PathOf(sha));
+        return new ImageCandidate(sha, type, source, size?.Width, size?.Height);
     }
 }
 

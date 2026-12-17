@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using DoushaMediaCenter.Controls;
+using DoushaMediaCenter.Catalog;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.MediaLibrary;
@@ -160,17 +161,23 @@ public sealed class ItemEditorWindow : ChromeWindow
         _sourcesChanged = _imagesChanged = false;
         _judged = null;
         Show(_service.Scrapes.ListFields(_itemId), _service.Store.ListImages(_itemId).GroupBy(i => i.Type)
-            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.OrderBy(i => i.Ordinal).Select(i => i.Sha256).ToList()));
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.OrderBy(i => i.Ordinal).Select(i => i.Sha256).ToList()), _service.ExtrasOf(_itemId));
     }
 
-    private void Show(IReadOnlyDictionary<string, ItemFieldRecord> fields, IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images)
+    private void Show(IReadOnlyDictionary<string, ItemFieldRecord> fields, IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images, ImageExtras extras)
     {
         var level = MetaFields.LevelOf(_item.Kind);
         fields = _metadata.Defaults(level, _sources, fields, _item);
         if (fields.GetValueOrDefault(MetaFields.Title)?.Value == null)
             // The only source that had a name was removed.
             fields = new Dictionary<string, ItemFieldRecord>(fields) { [MetaFields.Title] = new(MetaFields.Title, _item.Name, null) };
-        _pane.Load(level, _sources, fields, () => _pictures.Offer(_sources, _itemId, _item.Kind == ItemKind.Video ? _service.Store.GetSource(_itemId) : null), images, _judged);
+        _pane.Load(level, _sources, fields, () => _pictures.Offer(_sources, _itemId, _item.Kind == ItemKind.Video ? _service.Store.GetSource(_itemId) : null, extras), images, _judged, extras,
+            _item.Kind switch
+            {
+                ItemKind.Audio => ImageSizes.Square,
+                ItemKind.Video when _item.ParentId is { } parent && _service.Store.GetItem(parent)?.Kind == ItemKind.Session => ImageSizes.Episode,
+                _ => ImageSizes.Poster,
+            });
         ShowSources();
     }
 
@@ -179,7 +186,7 @@ public sealed class ItemEditorWindow : ChromeWindow
     {
         var known = _sources.Select(s => s.SourceKey).ToHashSet();
         _imagesChanged |= _pane.ImagesChanged;
-        var (fields, images) = (_pane.Fields, _pane.Images);
+        var (fields, images, extras) = (_pane.Fields, _pane.Images, _pane.Extras);
         // Pages of new sources join a list that was edited by hand, too.
         if (fields.GetValueOrDefault(MetaFields.SourceUrls) is { Source: ScrapeStore.Manual, Removed: false } urls)
             fields = new Dictionary<string, ItemFieldRecord>(fields)
@@ -189,7 +196,7 @@ public sealed class ItemEditorWindow : ChromeWindow
             };
         _sources = sources;
         _sourcesChanged = true;
-        Show(fields, images);
+        Show(fields, images, extras);
     }
 
     /// <summary>Saves what was changed; false (with the reason shown) when something could not be.</summary>
@@ -203,12 +210,12 @@ public sealed class ItemEditorWindow : ChromeWindow
             SetStatus("名称不能为空", problem: true);
             return false;
         }
-        var (sources, progress) = (_sources, Progress());
+        var (sources, extras, progress) = (_sources, _pane.Extras, Progress());
         var warnings = await Task.Run(async () =>
         {
             if (fields != null)
                 _metadata.Save(_itemId, sources, fields);
-            return images == null ? [] : await _service.SetImagesAsync(_itemId, images, progress, CancellationToken.None);
+            return images == null ? [] : await _service.SetImagesAsync(_itemId, images, progress, CancellationToken.None, extras);
         });
         (_sourcesChanged, _imagesChanged) = (false, false);
         if (warnings.Count > 0)

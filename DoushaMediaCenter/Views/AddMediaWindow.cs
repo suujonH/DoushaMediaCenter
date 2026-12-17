@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using DoushaMediaCenter.Controls;
+using DoushaMediaCenter.Catalog;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.MediaLibrary;
@@ -166,7 +167,7 @@ public sealed class AddMediaWindow : ChromeWindow
         if (_pane.FieldsChanged)
             _node.SetFields(_pane.Fields);
         if (_pane.ImagesChanged)
-            _node.SetImages(_pane.Images);
+            _node.SetImages(_pane.Images, _pane.Extras);
         if (_node == _plan.MediaNode)
             _plan.CarryDecisions();
     }
@@ -287,7 +288,9 @@ public sealed class AddMediaWindow : ChromeWindow
             return;
         _version = node.Version;
         _pane.Load(node.Level, node.Sources, node.Fields,
-            () => _pictures.Offer(node.Sources, node.WaitingId, node.File is { Kind: ItemKind.Video } file ? file.Sha256 : null), node.Images, node.Judged);
+            () => _pictures.Offer(node.Sources, node.WaitingId, node.File is { Kind: ItemKind.Video } file ? file.Sha256 : null, node.Extras), node.Images, node.Judged, node.Extras,
+            node.Level != MetaLevel.Video ? ImageSizes.Poster : node.File?.Kind == ItemKind.Audio ? ImageSizes.Square : _plan.HasEpisodes ? ImageSizes.Episode : ImageSizes.Poster,
+            node.ImagesChosen ? null : () => node.Suggest(_pane.Images));
     }
 
     private void SetStatus(string text, bool problem = false)

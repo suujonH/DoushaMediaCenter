@@ -50,8 +50,9 @@ public sealed record AddResult(ItemRecord Root, IReadOnlyList<ItemRecord> Create
 /// <summary>What an item to be made gets, as shown to the user, instead of the sources' defaults.</summary>
 /// <param name="Images">See <see cref="LibraryService.SetImagesAsync"/>.</param>
 /// <param name="Edited">Changed by the user: an episode that only waited for its file takes it too.</param>
+/// <param name="Extras">See <see cref="LibraryService.SetImagesAsync"/>.</param>
 public sealed record ItemChoice(IReadOnlyList<ItemScrape> Sources, IReadOnlyDictionary<string, ItemFieldRecord> Fields,
-    IReadOnlyDictionary<ImageType, IReadOnlyList<string>> Images, bool Edited = false);
+    IReadOnlyDictionary<ImageType, IReadOnlyList<string>> Images, bool Edited = false, ImageExtras? Extras = null);
 
 /// <summary>
 /// Libraries and scraping: the metadata providers, and turning scraped (or hand-entered) metadata plus files into
@@ -288,7 +289,7 @@ public sealed class LibraryService
     internal async Task<ItemRecord> TakeAsync(ItemRecord item, ItemChoice choice, List<string> warnings, IProgress<string>? progress, CancellationToken cancellationToken)
     {
         new ItemMetadataService(this).Save(item.Id, choice.Sources, choice.Fields);
-        warnings.AddRange(await SetImagesAsync(item.Id, choice.Images, progress, cancellationToken));
+        warnings.AddRange(await SetImagesAsync(item.Id, choice.Images, progress, cancellationToken, choice.Extras));
         return Store.GetItem(item.Id) ?? item;
     }
 
@@ -579,42 +580,70 @@ public sealed class LibraryService
     /// The item has exactly these pictures. Each is named by its address (downloaded if needed), by "file:" and a path, or by
     /// the SHA-256 of a recorded one. Returns one line per picture that could not be had.
     /// </summary>
+    /// <param name="extras">Null leaves the item's uploads, and the sizes of pictures it keeps, as they are.</param>
     public async Task<IReadOnlyList<string>> SetImagesAsync(string itemId, IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images,
-        IProgress<string>? progress = null, CancellationToken cancellationToken = default)
+        IProgress<string>? progress = null, CancellationToken cancellationToken = default, ImageExtras? extras = null)
     {
         var warnings = new List<string>();
         var now = Store.ListImages(itemId).ToLookup(i => i.Type);
         foreach (var type in Enum.GetValues<ImageType>())
         {
-            var wanted = new List<string>();
+            var wanted = new List<(string Sha256, int? Side)>();
+            var old = now[type].OrderBy(i => i.Ordinal).ToList();
             foreach (var key in images.GetValueOrDefault(type) ?? [])
             {
-                try
-                {
-                    if (await RecordImageAsync(key, progress, cancellationToken) is var sha && !wanted.Contains(sha))
-                        wanted.Add(sha);
-                }
-                catch (Exception e) when (e is HttpRequestException or InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException
-                                              || e is OperationCanceledException && !cancellationToken.IsCancellationRequested)
-                {
-                    warnings.Add($"图片没有保存：{key}（{e.Message}）");
-                    Log.Warning("Scrape", $"Image {key} not saved: {e.Message}");
-                }
+                if (await RecordAsync(key) is { } sha && wanted.All(w => w.Sha256 != sha))
+                    wanted.Add((sha, extras == null ? old.FirstOrDefault(o => o.Sha256 == sha)?.Side : extras.Sides.TryGetValue((type, key), out var side) ? side : null));
             }
-            var old = now[type].OrderBy(i => i.Ordinal).ToList();
             // A picture that failed does not take away the one there.
             if (wanted.Count == 0 && images.GetValueOrDefault(type) is { Count: > 0 })
                 continue;
-            if (old.Select(i => i.Sha256).SequenceEqual(wanted))
+            if (old.Select(i => (i.Sha256, i.Side)).SequenceEqual(wanted))
                 continue;
             // Gaps in the numbering: start over.
             var keep = old.Select((image, i) => image.Ordinal == i).All(ok => ok) ? wanted.Count : 0;
             foreach (var image in old.Skip(keep).Reverse())
                 Store.RemoveImage(itemId, type, image.Ordinal);
             for (var i = 0; i < wanted.Count; i++)
-                Store.SetImage(itemId, type, i, wanted[i]);
+                Store.SetImage(itemId, type, i, wanted[i].Sha256, wanted[i].Side);
+        }
+        if (extras != null)
+        {
+            var uploads = new List<(ImageType, string)>();
+            foreach (var (type, keys) in extras.Uploads)
+                foreach (var key in keys)
+                    if (await RecordAsync(key) is { } sha)
+                        uploads.Add((type, sha));
+            Store.SetUploads(itemId, uploads);
         }
         return warnings;
+
+        async Task<string?> RecordAsync(string key)
+        {
+            try
+            {
+                return await RecordImageAsync(key, progress, cancellationToken);
+            }
+            catch (Exception e) when (e is HttpRequestException or InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException
+                                          || e is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                var warning = $"图片没有保存：{key}（{e.Message}）";
+                if (!warnings.Contains(warning))
+                    warnings.Add(warning);
+                Log.Warning("Scrape", $"Image {key} not saved: {e.Message}");
+                return null;
+            }
+        }
+    }
+
+    /// <summary>The sizes and uploads of an item as they are stored. A picture of the user's own that is in use counts as uploaded.</summary>
+    internal ImageExtras ExtrasOf(string itemId)
+    {
+        var images = Store.ListImages(itemId);
+        var own = VideoPictures(itemId);
+        return new ImageExtras(images.Where(i => i.Side != null).DistinctBy(i => (i.Type, i.Sha256)).ToDictionary(i => (i.Type, i.Sha256), i => i.Side!.Value),
+            Store.ListUploads(itemId).Concat(images.Where(i => Files.IsImported(i.Sha256) && !own.Contains(i.Sha256)).Select(i => (i.Type, i.Sha256))).Distinct()
+                .GroupBy(u => u.Item1).ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.Select(u => u.Item2).ToList()));
     }
 
     private async Task<string> RecordImageAsync(string key, IProgress<string>? progress, CancellationToken cancellationToken)

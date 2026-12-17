@@ -97,7 +97,7 @@ internal sealed class LibraryWriter(SqliteConnection connection, IReadOnlyList<C
         var images = source.Images.Where(i => i.ItemId == item.Id).ToList();
         foreach (var image in images.OrderBy(i => i.Type).ThenBy(i => i.Ordinal))
         {
-            if (ImageId(image.Sha256, ImageScaler.ItemImageSide) is { } id)
+            if (ImageId(image.Sha256, ImageSizes.SideOf(image.Type, image.Side)) is { } id)
                 LinkImage(item.Id, image.Type, image.Ordinal, id);
         }
         // A picture item shows itself unless a poster was chosen for it.

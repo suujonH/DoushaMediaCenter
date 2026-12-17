@@ -22,6 +22,14 @@ public sealed class ImageImporter(ResourceDatabase database, HttpClient http)
         return await response.Content.ReadAsByteArrayAsync(cancellationToken);
     }
 
+    /// <summary>The size of the file behind an address without downloading it; null when the site does not say.</summary>
+    internal async Task<long?> LengthAsync(string url, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Head, url);
+        using var response = await http.SendAsync(request, cancellationToken);
+        return response.IsSuccessStatusCode ? response.Content.Headers.ContentLength : null;
+    }
+
     /// <summary>Records a picture file the user chose (counts as added by the user).</summary>
     public async Task<string> ImportFileAsync(string path, CancellationToken cancellationToken = default)
     {

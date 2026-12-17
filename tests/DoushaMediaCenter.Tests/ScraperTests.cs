@@ -607,6 +607,18 @@ public sealed class ScraperTests
     }
 
     [Fact]
+    public async Task MetaTubeWorkWithoutCoverIsTakenFromTheSearch()
+    {
+        var (http, _) = Fake(r => Path_(r) == "/base/v1/movies/search"
+            ? """{"data":[{"id":"sky-209","number":"SKY-209","title":"作品","provider":"JAV321","homepage":"https://site.test/sky","thumb_url":"","cover_url":"","score":4,"actors":[],"release_date":"2021-03-05T00:00:00Z"}]}"""
+            : """{"error":{"code":500,"message":"incomplete metadata"}}""");
+        var m = await new MetaTubeProvider(http, () => Meta(), "JAV321").GetByIdAsync("sky-209");
+        Assert.Equal(("SKY-209 作品", 2021, 8.0, "https://site.test/sky"), (m.Title, m.Year!.Value, m.CommunityRating!.Value, m.Url));
+        Assert.Empty(m.ImageList);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new MetaTubeProvider(http, () => Meta(), "JAV321").GetByIdAsync("other"));
+    }
+
+    [Fact]
     public async Task MetaTubeMissingServerThrows()
     {
         var (http, _) = Fake(MetaFixture);

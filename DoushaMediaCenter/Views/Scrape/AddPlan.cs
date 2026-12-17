@@ -15,7 +15,7 @@ internal enum AddStep
 /// <param name="Fields">Typed and chosen ones; what merely follows a source is worked out again.</param>
 /// <param name="ImagesChosen">Its pictures go before those of new sources.</param>
 internal sealed record Waiting(string Key, string ItemId, IReadOnlyList<ItemScrape> Sources, IReadOnlyList<ItemFieldRecord> Fields,
-    IReadOnlyDictionary<ImageType, IReadOnlyList<string>> Images, bool ImagesChosen)
+    IReadOnlyDictionary<ImageType, IReadOnlyList<string>> Images, bool ImagesChosen, ImageExtras Extras)
 {
     public static Waiting Of(LibraryService service, ItemRecord item, string? fileName)
     {
@@ -29,7 +29,7 @@ internal sealed record Waiting(string Key, string ItemId, IReadOnlyList<ItemScra
         var images = service.Store.ListImages(item.Id);
         return new Waiting($"{item.Id} {item.DateModified.Ticks} {string.Join(' ', images.Select(i => i.Sha256))}", item.Id, sources, fields,
             images.GroupBy(i => i.Type).ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.OrderBy(i => i.Ordinal).Select(i => i.Sha256).ToList()),
-            sources.Count > 0 || stored.Count > 0);
+            sources.Count > 0 || stored.Count > 0, service.ExtrasOf(item.Id));
     }
 }
 
@@ -46,7 +46,8 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
     private IReadOnlyList<ItemScrape>? _sources;
     private IReadOnlyDictionary<string, ItemFieldRecord>? _fields;
     private IReadOnlyDictionary<string, ItemFieldRecord>? _edited;
-    private IReadOnlyDictionary<ImageType, IReadOnlyList<string>>? _images;
+    private IReadOnlyDictionary<ImageType, IReadOnlyList<string>>? _images, _suggested;
+    private ImageExtras? _extras;
 
     private readonly Dictionary<string, ItemFieldRecord> _carried = [];
     private bool _carriedImages;
@@ -105,8 +106,8 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
     {
         get
         {
-            if (_images != null)
-                return _images;
+            if ((_images ?? _suggested) is { } known)
+                return known;
             var images = LibraryService.DefaultImages(Sources.SelectMany(s => s.Images).ToList()).ToDictionary(i => i.Type, i => (IReadOnlyList<string>)[i.Url]);
             foreach (var (type, own) in _waiting?.Images ?? new Dictionary<ImageType, IReadOnlyList<string>>())
                 if (_waiting!.ImagesChosen || !images.ContainsKey(type))
@@ -117,7 +118,15 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
 
     public void SetFields(IReadOnlyDictionary<string, ItemFieldRecord> fields) => _fields = _edited = fields;
 
-    public void SetImages(IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images) => _images = images;
+    public void SetImages(IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images, ImageExtras? extras = null) => (_images, _extras) = (images, extras ?? _extras);
+
+    /// <summary>Better versions of the pictures it gets when nobody chooses.</summary>
+    public void Suggest(IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images) => _suggested = images;
+
+    public bool ImagesChosen => _images != null || _waiting is { ImagesChosen: true };
+
+    /// <summary>The sizes and uploads that go with <see cref="Images"/>.</summary>
+    public ImageExtras Extras => _extras ?? _waiting?.Extras ?? ImageExtras.None;
 
     /// <summary>Takes over what was decided about the same sources for another item, except what was decided here.</summary>
     public void Carry(AddNode from)
@@ -143,11 +152,12 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
             Judged[ItemPane.PicturesKey] = pictures;
             _carriedImages = true;
             if (from._images != null)
-                _images = from._images;
+                (_images, _extras) = (from._images, from._extras);
+            _suggested ??= from._suggested;
         }
     }
 
-    public ItemChoice Choice => new(Sources, Fields, Images, IsEdited || _waiting is { } w && (w.ImagesChosen || w.Fields.Count > 0));
+    public ItemChoice Choice => new(Sources, Fields, Images, IsEdited || _waiting is { } w && (w.ImagesChosen || w.Fields.Count > 0), Extras);
 
     /// <param name="key">Says whether anything is different from last time.</param>
     /// <param name="own">Values for what no source says (no Source), or instead of it (Manual).</param>
@@ -156,7 +166,7 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
         key += "\n" + waiting?.Key + "\n" + string.Join("\n", own);
         if (key == _key)
             return;
-        (_key, _find, _own, _waiting, _sources, _fields) = (key, find, own, waiting, null, null);
+        (_key, _find, _own, _waiting, _sources, _fields, _suggested) = (key, find, own, waiting, null, null, null);
         Version++;
     }
 }

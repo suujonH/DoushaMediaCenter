@@ -16,6 +16,7 @@ namespace DoushaMediaCenter.Views.Metadata;
 /// <summary>
 /// Edits the metadata of a media, group or video: the fields some source or the user has a value for, by category. The other
 /// sources' values are gray beside each; a field can be removed (hover its name) and added again (添加, at the bottom).
+/// The list at the left goes to a category or field. A category all sources agree about starts folded.
 /// </summary>
 public sealed class MetadataForm : UserControl
 {
@@ -23,6 +24,15 @@ public sealed class MetadataForm : UserControl
     private readonly Dictionary<FormField, ChoiceBox> _boxes = [];
     private MetadataFormModel _model = new(MetaLevel.Media, [], new Dictionary<string, ItemFieldRecord>());
     private Control? _adding;
+    private readonly StackPanel _list = new() { Margin = new Thickness(4, 8) };
+    private readonly ScrollViewer _scroll;
+    private readonly Dictionary<string, Category> _categories = [];
+
+    // Kept while the item is shown: deciding the last field of a category does not fold it.
+    private readonly Dictionary<string, bool> _open = [];
+
+    /// <summary>A category here and in the list, with what only shows while it is unfolded.</summary>
+    private sealed record Category(IReadOnlyList<FormField> Fields, Control Header, IReadOnlyList<Control> Bodies, IReadOnlyList<PathIcon> Arrows, PathIcon Check, Dictionary<FormField, PathIcon> Checks);
 
     public MetadataForm()
     {
@@ -48,7 +58,18 @@ public sealed class MetadataForm : UserControl
         {
             Setters = { new Setter(ForegroundProperty, new DynamicResourceExtension("SystemControlForegroundBaseHighBrush")) },
         });
-        Content = _panel;
+        _scroll = new ScrollViewer { Content = new Border { Child = _panel, Padding = new Thickness(12, 10, 20, 16) } };
+        Content = new DockPanel
+        {
+            Children =
+            {
+                new Border
+                {
+                    Width = 160, BorderThickness = new Thickness(0, 0, 1, 0), [!Border.BorderBrushProperty] = Ui.Line, Child = new ScrollViewer { Content = _list },
+                }.Left(),
+                _scroll,
+            },
+        };
         Build();
     }
 
@@ -59,6 +80,8 @@ public sealed class MetadataForm : UserControl
         Dictionary<string, string>? judged = null)
     {
         _model = new MetadataFormModel(level, sources, fields, judged);
+        _open.Clear();
+        _scroll.Offset = default;
         Build();
     }
 
@@ -72,6 +95,7 @@ public sealed class MetadataForm : UserControl
     {
         if (_boxes.GetValueOrDefault(field) is not { } box)
             return;
+        Fold(field.Field.Category, open: true);
         UpdateLayout();
         ((Control)box.Parent!).BringIntoView();
         UpdateLayout();
@@ -85,22 +109,90 @@ public sealed class MetadataForm : UserControl
     {
         _panel.Children.Clear();
         _boxes.Clear();
+        _list.Children.Clear();
+        _categories.Clear();
         _adding = null;
         var fields = _model.Shown;
         // One layout for every row, so the boxes line up; no room for hints when no source can say anything.
         var hints = fields.Any(f => f.Hints && f.Choices.Count > 0);
         foreach (var category in fields.GroupBy(f => f.Field.Category))
-        {
-            _panel.Children.Add(new TextBlock
-            {
-                Text = category.Key, FontWeight = FontWeight.SemiBold, FontSize = 15, Margin = new Thickness(0, _panel.Children.Count == 0 ? 0 : 10, 0, 2),
-                [!TextBlock.ForegroundProperty] = new DynamicResourceExtension("SystemControlForegroundAccentBrush"),
-            });
-            foreach (var field in category)
-                _panel.Children.Add(Row(field, hints));
-        }
+            AddCategory(category.Key, category.ToList(), hints);
         if (_model.Hidden.Count > 0)
             _panel.Children.Add(AddButton());
+    }
+
+    private void AddCategory(string name, IReadOnlyList<FormField> fields, bool hints)
+    {
+        _open.TryAdd(name, !fields.All(f => f.Agreed));
+        var (arrow, listArrow) = (Arrow(), Arrow());
+        var header = new Button
+        {
+            Background = Brushes.Transparent, Padding = new Thickness(0, 4), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, IsTabStop = false,
+            Margin = new Thickness(0, _panel.Children.Count == 0 ? 0 : 6, 0, 0),
+            Content = Ui.Row(arrow, new TextBlock { Text = name, FontWeight = FontWeight.SemiBold, FontSize = 15, [!TextBlock.ForegroundProperty] = Ui.Accent }),
+        };
+        header.Click += (_, _) => Fold(name, !_open[name]);
+        var rows = new StackPanel { Spacing = 6 };
+        rows.Children.AddRange(fields.Select(f => Row(f, hints)));
+        _panel.Children.Add(header);
+        _panel.Children.Add(rows);
+
+        var check = Check();
+        var fold = new Button { Background = Brushes.Transparent, Padding = new Thickness(6, 8), IsTabStop = false, Content = listArrow };
+        fold.Click += (_, _) => Fold(name, !_open[name]);
+        var checks = fields.ToDictionary(f => f, _ => Check());
+        var entries = new StackPanel();
+        entries.Children.AddRange(fields.Select(f => Entry(f.Field.Name, checks[f], 28, () => GoTo(name, f))));
+        _list.Children.Add(new DockPanel { Children = { fold.Left(), Entry(name, check, 2, () => GoTo(name), FontWeight.SemiBold) } });
+        _list.Children.Add(entries);
+
+        _categories[name] = new Category(fields, header, [rows, entries], [arrow, listArrow], check, checks);
+        Fold(name, _open[name]);
+        ShowChecks(name);
+
+        static PathIcon Arrow() => new() { Width = 10, Height = 10, VerticalAlignment = VerticalAlignment.Center, [!ForegroundProperty] = ChoiceBox.Gray };
+        static PathIcon Check() => new() { Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Green, Data = Geometry.Parse(Ui.CheckPath) };
+    }
+
+    private static Button Entry(string text, PathIcon check, double indent, Action go, FontWeight weight = FontWeight.Normal)
+    {
+        var button = new Button
+        {
+            Background = Brushes.Transparent, Padding = new Thickness(indent, 5, 8, 5), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false,
+            Content = new DockPanel { HorizontalSpacing = 6, Children = { check.Right(), new TextBlock { Text = text, FontWeight = weight, TextTrimming = TextTrimming.CharacterEllipsis } } },
+        };
+        button.Click += (_, _) => go();
+        return button;
+    }
+
+    private void Fold(string name, bool open)
+    {
+        _open[name] = open;
+        var category = _categories[name];
+        foreach (var body in category.Bodies)
+            body.IsVisible = open;
+        foreach (var arrow in category.Arrows)
+            arrow.Data = Geometry.Parse(open ? "M5,8 L6.4,6.6 L12,12.2 L17.6,6.6 L19,8 L12,15 Z" : "M8,5 L15,12 L8,19 L6.6,17.6 L12.2,12 L6.6,6.4 Z");
+    }
+
+    private void ShowChecks(string name)
+    {
+        if (_categories.GetValueOrDefault(name) is not { } category)
+            return;
+        foreach (var (field, check) in category.Checks)
+            check.IsVisible = field.Agreed;
+        category.Check.IsVisible = category.Fields.All(f => f.Agreed);
+    }
+
+    /// <summary>Unfolds the category and brings it, or the field, to the top.</summary>
+    private void GoTo(string name, FormField? field = null)
+    {
+        Fold(name, open: true);
+        UpdateLayout();
+        var category = _categories[name];
+        var target = field == null ? category.Header : ((StackPanel)category.Bodies[0]).Children[category.Fields.ToList().IndexOf(field)];
+        if (target.TranslatePoint(default, _panel) is { } at)
+            _scroll.Offset = new Vector(0, Math.Min(at.Y, Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height)));
     }
 
     private Control Row(FormField field, bool hints)
@@ -154,6 +246,7 @@ public sealed class MetadataForm : UserControl
             var others = field.Others;
             hint.IsVisible = others.Count > 0;
             agreed.IsVisible = field.Agreed;
+            ShowChecks(field.Field.Category);
             hint.Text = string.Join(" · ", others.Select(c => $"{Sources(c)}：{Short(field.Field, c.Value, 60)}"));
             ToolTip.SetTip(hint, new TextBlock
             {
@@ -226,6 +319,7 @@ public sealed class MetadataForm : UserControl
         {
             field.SetText(string.Join("\n", urls.Distinct()));
             Show();
+            ShowChecks(field.Field.Category);
         }
 
         void Show()
@@ -319,6 +413,7 @@ public sealed class MetadataForm : UserControl
             if (field == null)
                 return;
             var added = _model.Add(field);
+            _open[field.Category] = true;
             Build();
             // Its row is up in its category.
             Dispatcher.UIThread.Post(() =>

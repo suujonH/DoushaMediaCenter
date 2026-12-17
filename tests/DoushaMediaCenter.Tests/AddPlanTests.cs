@@ -372,6 +372,31 @@ public sealed class AddPlanTests : IDisposable
     }
 
     [Fact]
+    public async Task Sizes_and_uploads_are_kept_with_the_pictures()
+    {
+        var item = _service.Store.CreateItem(ItemRecord.New(_library.Id, null, ItemKind.Collection, "名"));
+        var (one, two) = (Path.Combine(_db.Directory, "1.png"), Path.Combine(_db.Directory, "2.png"));
+        System.IO.File.WriteAllBytes(one, LibraryTests.Png(7, 7));
+        System.IO.File.WriteAllBytes(two, LibraryTests.Png(8, 8));
+        var images = new Dictionary<ImageType, IReadOnlyList<string>> { [ImageType.Backdrop] = ["https://x.test/a.png", "file:" + two] };
+        Assert.Empty(await _service.SetImagesAsync(item.Id, images, extras: new ImageExtras(
+            new Dictionary<(ImageType, string), int> { [(ImageType.Backdrop, "file:" + two)] = 1920 },
+            new Dictionary<ImageType, IReadOnlyList<string>> { [ImageType.Backdrop] = ["file:" + one, "file:" + two] })));
+        var stored = _service.Store.ListImages(item.Id);
+        Assert.Equal([null, 1920], stored.Select(i => i.Side));
+        var extras = _service.ExtrasOf(item.Id);
+        Assert.Equal(2, extras.Uploads[ImageType.Backdrop].Count);
+        Assert.Equal(stored[1].Sha256, extras.Uploads[ImageType.Backdrop][1]);
+
+        // The first one goes, the size stays with its picture; without extras nothing else changes.
+        await _service.SetImagesAsync(item.Id, new Dictionary<ImageType, IReadOnlyList<string>> { [ImageType.Backdrop] = [stored[1].Sha256] });
+        Assert.Equal((0, 1920), (_service.Store.ListImages(item.Id).Single().Ordinal, _service.Store.ListImages(item.Id).Single().Side));
+        Assert.True(extras.Same(_service.ExtrasOf(item.Id)));
+        await _service.SetImagesAsync(item.Id, new Dictionary<ImageType, IReadOnlyList<string>>(), extras: ImageExtras.None);
+        Assert.True(ImageExtras.None.Same(_service.ExtrasOf(item.Id)));
+    }
+
+    [Fact]
     public void A_source_added_to_a_part_of_a_series_is_that_part()
     {
         var media = _service.Store.CreateItem(ItemRecord.New(_library.Id, null, ItemKind.Collection, "剧"));

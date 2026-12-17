@@ -58,11 +58,11 @@
 | 库 | 所在 | 内容 |
 | --- | --- | --- |
 | `app.db`（MediaCenter 库，与媒体无关） | MediaCenter 运行目录 | `Setting`（pipeline / app / mcp 三份设置的 JSON，密钥为 `dpapi:` 前缀的 DPAPI 字符串）、`Storage`（存储表，含外部访问配置，见 §5）、`Worker`（转码 Worker 注册表）、`Log`（每次运行的全部日志，界面只显示本次）。窗口与界面状态（`ui.json`、`layout.json`）仍是文件 |
-| `resource.db`（媒体资源库，本地权威） | MediaCenter 运行目录 | 同步的表（见下）+ 本地专用表：`TranscodeJob`、`JobStage`（转码任务与阶段，按文件 sha 关联，替换时随文件改键）、`ChangeLog`、`SyncState`、`PendingPurge`（待清理的对象 / 前缀，带到期时间）、`ImageUpload`（已上传到流媒体存储的图片记录，v15）、`AdoptedEncode`（导入窗口「设置」的本机整片转码：质量、CRF、CPU/GPU、本地包、上传后的产物，v16）、`OutputVmaf`（每个产物各画质的 VMAF，v18）；另有 FileDerivation、每秒码率、原图缩略图、VMAF 等只供管理用的数据 |
+| `resource.db`（媒体资源库，本地权威） | MediaCenter 运行目录 | 同步的表（见下）+ 本地专用表：`TranscodeJob`、`JobStage`（转码任务与阶段，按文件 sha 关联，替换时随文件改键）、`ChangeLog`、`SyncState`、`PendingPurge`（待清理的对象 / 前缀，带到期时间）、`ImageUpload`（已上传到流媒体存储的图片记录，v15）、`AdoptedEncode`（导入窗口「设置」的本机整片转码：质量、CRF、CPU/GPU、本地包、上传后的产物，v16）、`OutputVmaf`（每个产物各画质的 VMAF，v18）、`ItemUpload`（用户给条目上传的图片，不论是否在用，v21）；另有 FileDerivation、每秒码率、原图缩略图、VMAF 等只供管理用的数据 |
 | 远端（D1 或 SQLite，Backend 持有） | Cloudflare Worker / Node 进程 | 12 个同步表，列与 `resource.db` 相同（本地专用列为 NULL），**无类型、无外键、无触发器**（每表 `WITHOUT ROWID`，主键同本地）；另有同列无主键的暂存表 `Snap_<表>`（快照用）、`SyncMeta`（`AppliedSeq`、`SchemaVersion`、`CatalogVersion`、`LastSyncAt` 等）、`SyncLease`、`RemoteChange`（远端报告等待 MediaCenter 拉取），以及 Jellyfin 用的 `User`、`Token`、`UserData`、`DisplayPreferences`。只接受 1 个 MediaCenter（租约），见 §10 |
 | `catalog.db`（**遗留**，旧 C# Backend 用） | MediaCenter 曾生成并上传 | 结构见 §6；新后端不使用，旧版是否退役待用户决定 |
 
-**同步的表与主键**：`File(Sha256)`、`MediaInfo(Sha256)`、`AudioInfo(Sha256, TrackIndex)`、`SubtitleInfo(Sha256, TrackIndex)`、`ImageInfo(Sha256)`、`Chapter(Sha256, ChapterIndex)`、`MediaEdit(Sha256, Stream, TrackIndex, Field)`、`Library(Id)`、`Item(Id)`、`ItemFile(ItemId, Role)`、`ItemImage(ItemId, Type, Ordinal)`、`TranscodeOutput(Id)`。本地专用列（不推送）：`File.LocalPath`、`File.Imported`、`File.ArchiveStorageId`、`File.ArchivePath`。每个同步表有 insert / update / delete 三个触发器写入 `ChangeLog(Seq, TableName, RowKey, Op)`（File 的 update 触发器只监视 Uid、Size、Mime、OutputId）。
+**同步的表与主键**：`File(Sha256)`、`MediaInfo(Sha256)`、`AudioInfo(Sha256, TrackIndex)`、`SubtitleInfo(Sha256, TrackIndex)`、`ImageInfo(Sha256)`、`Chapter(Sha256, ChapterIndex)`、`MediaEdit(Sha256, Stream, TrackIndex, Field)`、`Library(Id)`、`Item(Id)`、`ItemFile(ItemId, Role)`、`ItemImage(ItemId, Type, Ordinal)`、`TranscodeOutput(Id)`。本地专用列（不推送）：`File.LocalPath`、`File.Imported`、`File.ArchiveStorageId`、`File.ArchivePath`、`ItemImage.Side`。每个同步表有 insert / update / delete 三个触发器写入 `ChangeLog(Seq, TableName, RowKey, Op)`（File 的 update 触发器只监视 Uid、Size、Mime、OutputId）。
 
 **关键列**：
 - `File`：`Uid`（随机、唯一，替换后不变，用于未分类归档命名与稳定标识）、`ArchiveStorageId / ArchivePath`（归档位置，只信 DB）、`OutputId`（当前播放用的产物，指向 `TranscodeOutput.Id`）。
@@ -299,7 +299,7 @@ CREATE TABLE Trickplay (                           -- 进度条缩略图（拼�
 ### MediaCenter 发布规则（图片尺寸、默认海报、Item.Extra 等规则同样适用于同步到新后端的数据）
 - 只发布可播放内容：Video/Audio 需源文件已完成转码，Image 需原图在缓存中；没有可发布子项的 Collection/Session 不写入。
 - 「未分类」库为空时不发布。从媒体库删除的视频不再退回「未分类」，也不再发布；文件和转码产物保留。
-- 图片按最长边缩放：海报等条目图片 1280，Image 条目本身的图片 2560；已是 JPEG/PNG/WebP 且够小则原样。输出 JPEG（透明时 WebP），图片 id = 输出字节的 SHA-256。旧 catalog.db 把字节存进 `Image` 表；新方式上传到图片存储 `images/<sha256>/1280|2560`（§5），后端不在服务端缩放。
+- 图片按最长边缩放：海报等条目图片 1280（可在编辑里改选 960/640；背景默认 2560，可选 1920/1280，记在本地列 `ItemImage.Side`，空 = 最高；选了别的尺寸时另外上传 `images/<sha256>/<尺寸>`，1280 始终有），Image 条目本身的图片 2560；已是 JPEG/PNG/WebP 且够小则原样。输出 JPEG（透明时 WebP），图片 id = 输出字节的 SHA-256。旧 catalog.db 把字节存进 `Image` 表；新方式上传到图片存储 `images/<sha256>/1280|2560`（§5），后端不在服务端缩放。
 - 没有 Primary 图片的视频条目，入库时自动设默认海报：视频内嵌封面，没有则截取第一帧（去隔行、方形像素）。之后可在条目编辑里改选：引用视频内的图片（封面或其他内嵌图片，直接引用同一文件），或上传图片（视频外的图片或视频截图都按上传处理，不与视频建立关联）。MediaCenter 转码列表的预览图同样是「封面，否则第一帧」，缓存在 cache/frames。
 - 剧集/季的 SortOrder 默认等于集号/季号，用户可重排。
 - ProviderIds：TMDb 电影与剧集都用 `"Tmdb"`；MetaTube 为 `"MetaTube": "provider:id"`。

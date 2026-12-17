@@ -60,6 +60,9 @@ public sealed class ImagePublisher(ResourceDatabase database, StorageStore stora
             case "ItemImage":
                 if (Text(row, "Sha256") is { } image)
                     needs.Add(new(image, ImageScaler.ItemImageSide, LibraryOf(Text(row, "ItemId"))));
+                // The size it is wanted in stays on this computer, so the row does not have it.
+                if (Text(row, "ItemId") is { } owner)
+                    InUse(needs, "i.Id = $id", owner);
                 break;
             case "ItemFile":
                 if (Text(row, "Role") == LibraryStore.SourceRole && Text(row, "Sha256") is { } sha && Text(row, "ItemId") is { } itemId
@@ -84,6 +87,13 @@ public sealed class ImagePublisher(ResourceDatabase database, StorageStore stora
         using var connection = database.Open();
         foreach (var (sha, library) in Pairs(connection, $"SELECT m.Sha256, i.LibraryId FROM ItemImage m JOIN Item i ON i.Id = m.ItemId WHERE {items}", id))
             needs.Add(new(sha, ImageScaler.ItemImageSide, library));
+        // In the size chosen for it, unless that is the same picture again.
+        foreach (var type in Enum.GetValues<ImageType>())
+            foreach (var side in ImageSizes.Of(type).Where(s => s != ImageScaler.ItemImageSide))
+                foreach (var (sha, library) in Pairs(connection,
+                             "SELECT m.Sha256, i.LibraryId FROM ItemImage m JOIN Item i ON i.Id = m.ItemId JOIN ImageInfo f ON f.Sha256 = m.Sha256 " +
+                             $"WHERE m.Type = '{type}' AND coalesce(m.Side, {ImageSizes.Of(type)[0]}) = {side} AND max(f.Width, f.Height) > {Math.Min(side, ImageScaler.ItemImageSide)} AND {items}", id))
+                    needs.Add(new(sha, side, library));
         foreach (var (sha, library) in Pairs(connection,
                      "SELECT f.Sha256, i.LibraryId FROM ItemFile f JOIN Item i ON i.Id = f.ItemId " +
                      $"WHERE f.Role = 'Source' AND i.Kind = 'Image' AND {items}", id))

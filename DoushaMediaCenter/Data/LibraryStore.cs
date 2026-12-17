@@ -67,7 +67,8 @@ public sealed record ItemRecord(
 /// <summary>A file an item is made of; <see cref="LibraryStore.SourceRole"/> is the media itself.</summary>
 public sealed record ItemFileRecord(string ItemId, string Role, string Sha256);
 
-public sealed record ItemImageRecord(string ItemId, ImageType Type, int Ordinal, string Sha256);
+/// <param name="Side">The longest side it is scaled to; null: the highest there is.</param>
+public sealed record ItemImageRecord(string ItemId, ImageType Type, int Ordinal, string Sha256, int? Side = null);
 
 /// <summary>
 /// Rows of Library, Item, ItemFile and ItemImage in resource.db: the media libraries that catalog.db is built from.
@@ -552,20 +553,44 @@ public sealed class LibraryStore(ResourceDatabase database)
     {
         using var connection = database.Open();
         using var command = Command(connection,
-            "SELECT ItemId, Type, Ordinal, Sha256 FROM ItemImage" + (itemId != null ? " WHERE ItemId = $id" : "") +
+            "SELECT ItemId, Type, Ordinal, Sha256, Side FROM ItemImage" + (itemId != null ? " WHERE ItemId = $id" : "") +
             " ORDER BY ItemId, Type, Ordinal", ("$id", itemId));
         using var reader = command.ExecuteReader();
         var list = new List<ItemImageRecord>();
         while (reader.Read())
-            list.Add(new ItemImageRecord(reader.GetString(0), Enum.Parse<ImageType>(reader.GetString(1)), reader.GetInt32(2), reader.GetString(3)));
+            list.Add(new ItemImageRecord(reader.GetString(0), Enum.Parse<ImageType>(reader.GetString(1)), reader.GetInt32(2), reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetInt32(4)));
         return list;
     }
 
     /// <summary>Sets (or replaces) the image at this type and ordinal. The image must have an ImageInfo row.</summary>
-    public void SetImage(string itemId, ImageType type, int ordinal, string sha256) =>
-        Execute("INSERT INTO ItemImage (ItemId, Type, Ordinal, Sha256) VALUES ($id, $type, $ordinal, $sha) " +
-                "ON CONFLICT (ItemId, Type, Ordinal) DO UPDATE SET Sha256 = excluded.Sha256",
-            ("$id", itemId), ("$type", type.ToString()), ("$ordinal", ordinal), ("$sha", sha256));
+    public void SetImage(string itemId, ImageType type, int ordinal, string sha256, int? side = null) =>
+        Execute("INSERT INTO ItemImage (ItemId, Type, Ordinal, Sha256, Side) VALUES ($id, $type, $ordinal, $sha, $side) " +
+                "ON CONFLICT (ItemId, Type, Ordinal) DO UPDATE SET Sha256 = excluded.Sha256, Side = excluded.Side",
+            ("$id", itemId), ("$type", type.ToString()), ("$ordinal", ordinal), ("$sha", sha256), ("$side", side));
+
+    /// <summary>The pictures the user uploaded for the item, used or not, the newest last.</summary>
+    public IReadOnlyList<(ImageType Type, string Sha256)> ListUploads(string itemId)
+    {
+        using var connection = database.Open();
+        using var command = Command(connection, "SELECT Type, Sha256 FROM ItemUpload WHERE ItemId = $id ORDER BY Type, Ordinal", ("$id", itemId));
+        using var reader = command.ExecuteReader();
+        var list = new List<(ImageType, string)>();
+        while (reader.Read())
+            list.Add((Enum.Parse<ImageType>(reader.GetString(0)), reader.GetString(1)));
+        return list;
+    }
+
+    public void SetUploads(string itemId, IReadOnlyList<(ImageType Type, string Sha256)> uploads)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction();
+        Run(connection, "DELETE FROM ItemUpload WHERE ItemId = $id", ("$id", itemId));
+        for (var i = 0; i < uploads.Count; i++)
+            Run(connection, "INSERT OR IGNORE INTO ItemUpload (ItemId, Type, Sha256, Ordinal) VALUES ($id, $type, $sha, $ordinal)",
+                ("$id", itemId), ("$type", uploads[i].Type.ToString()), ("$sha", uploads[i].Sha256), ("$ordinal", i));
+        transaction.Commit();
+    }
 
     /// <summary>Adds an image after the existing ones of its type; returns its ordinal.</summary>
     public int AddImage(string itemId, ImageType type, string sha256)
@@ -586,12 +611,13 @@ public sealed class LibraryStore(ResourceDatabase database)
         using var transaction = connection.BeginTransaction();
         Run(connection, "DELETE FROM ItemImage WHERE ItemId = $id AND Type = $type AND Ordinal = $ordinal",
             ("$id", itemId), ("$type", type.ToString()), ("$ordinal", ordinal));
-        var rest = Strings(connection, "SELECT Sha256 FROM ItemImage WHERE ItemId = $id AND Type = $type ORDER BY Ordinal",
+        // One at a time, the lowest first: each moves into a free place.
+        var rest = Strings(connection, "SELECT CAST(Ordinal AS TEXT) FROM ItemImage WHERE ItemId = $id AND Type = $type ORDER BY Ordinal",
             ("$id", itemId), ("$type", type.ToString()));
-        Run(connection, "DELETE FROM ItemImage WHERE ItemId = $id AND Type = $type", ("$id", itemId), ("$type", type.ToString()));
         for (var i = 0; i < rest.Count; i++)
-            Run(connection, "INSERT INTO ItemImage (ItemId, Type, Ordinal, Sha256) VALUES ($id, $type, $ordinal, $sha)",
-                ("$id", itemId), ("$type", type.ToString()), ("$ordinal", i), ("$sha", rest[i]));
+            if (rest[i] != i.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                Run(connection, "UPDATE ItemImage SET Ordinal = $new WHERE ItemId = $id AND Type = $type AND Ordinal = $old",
+                    ("$id", itemId), ("$type", type.ToString()), ("$new", i), ("$old", int.Parse(rest[i], System.Globalization.CultureInfo.InvariantCulture)));
         transaction.Commit();
         Changed?.Invoke();
     }

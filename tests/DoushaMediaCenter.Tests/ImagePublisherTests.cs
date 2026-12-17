@@ -237,7 +237,15 @@ public sealed class ImagePublisherTests : IDisposable
         var uploads = new ImageUploadStore(_db.Database);
         Assert.Equal([(true, true), (false, true)],
             new[] { "aa", "bb" }.Select(s => (uploads.Has(s, 1280, first.Id), uploads.Has(s, 1280, second.Id))));
-        Assert.Equal(3, _storages.Fake.CallCount("PutBytesAsync"));
+        // A backdrop in its highest size, too, until a lower one is chosen.
+        Assert.True(uploads.Has("aa", 2560, second.Id));
+        Assert.Equal(4, _storages.Fake.CallCount("PutBytesAsync"));
+        var reader = new ChangeReader(_db.Database);
+        var seen = reader.LastSeq();
+        store.SetImage(own.Id, ImageType.Backdrop, 0, "aa", 1920);
+        await _publisher.EnsureForChangesAsync(reader.Read(seen).Changes, default);
+        Assert.True(uploads.Has("aa", 1920, second.Id));
+        Assert.Equal(5, _storages.Fake.CallCount("PutBytesAsync"));
     }
 
     [Fact]
