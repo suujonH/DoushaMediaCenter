@@ -96,6 +96,9 @@ internal sealed class FilePane : UserControl
 
     public event Action? Changed;
 
+    /// <summary>These files were added.</summary>
+    public event Action<IReadOnlyList<AddFile>>? Reading;
+
     /// <summary>The user selected a video.</summary>
     public event Action<AddNode>? Selected;
 
@@ -116,7 +119,7 @@ internal sealed class FilePane : UserControl
             _service.Store.GetLibrary(_plan.LibraryId)?.Name, _plan.Media?.Name, _plan.Parent is { } parent && parent.Id != _plan.Media?.Id ? parent.Name : null,
         }.OfType<string>());
         ToolTip.SetTip(_place, _place.Text);
-        _grouped.IsVisible = _plan is { IsScraped: false, CanGroup: true };
+        _grouped.IsVisible = _plan is { IsScraped: false, CanGroup: true, Add: null };
         _grouped.IsChecked = _plan.IsGrouped;
 
         var wanted = _plan.Videos.ToHashSet();
@@ -193,8 +196,10 @@ internal sealed class FilePane : UserControl
 
     private static NumericUpDown Number(int value, int maximum) => new NumericUpDown
     {
-        Minimum = 0, Maximum = maximum, Value = value, FormatString = "0", ShowButtonSpinner = false, Width = 48, MinWidth = 0, MinHeight = 26, Height = 26,
-        Padding = new Thickness(6, 2), FontSize = 12,
+        Minimum = 0, Maximum = maximum, Value = value, FormatString = "0", ShowButtonSpinner = false, Width = 48, MinWidth = 0, MinHeight = 26,
+        Padding = new Thickness(6, 4, 6, 3), FontSize = 12,
+        // The text box inside has the theme's heights, whatever this one is told.
+        Resources = { ["TextControlThemeMinHeight"] = 24.0, ["TextControlThemeMinWidth"] = 0.0 },
     }.CapWhileTyping();
 
     // Files
@@ -210,8 +215,10 @@ internal sealed class FilePane : UserControl
     private async Task AddPathsAsync(IReadOnlyList<string> paths)
     {
         var files = await AddMediaChooser.OpenAsync(paths);
-        if (files.Count > 0)
-            Change(() => _plan.AddFiles(files));
+        if (files.Count == 0)
+            return;
+        Change(() => _plan.AddFiles(files));
+        Reading?.Invoke(files);
     }
 
     private async Task PickRecordedAsync()

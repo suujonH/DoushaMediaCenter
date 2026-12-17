@@ -19,7 +19,7 @@ namespace DoushaMediaCenter.Views.Scrape;
 /// </summary>
 internal sealed class ScrapeView : UserControl
 {
-    private const double CardWidth = 150, PosterHeight = 218;
+    private const double CardWidth = 138, PosterHeight = 202;
     private const int MaxTags = 30;
 
     private readonly ScrapeSearcher _searcher;

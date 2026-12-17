@@ -169,13 +169,14 @@ public sealed class ItemEditorWindow : ChromeWindow
     /// <summary>Saves what was changed; false (with the reason shown) when something could not be.</summary>
     private async Task<bool> SaveAsync()
     {
-        var fields = _sourcesChanged || _pane.FieldsChanged ? _pane.Fields : null;
+        var images = _imagesChanged || _pane.ImagesChanged ? _pane.Images : null;
+        // With chosen pictures too: an item with recorded fields is one the user has seen to.
+        var fields = images != null || _sourcesChanged || _pane.FieldsChanged ? _pane.Fields : null;
         if (fields != null && string.IsNullOrWhiteSpace(fields.GetValueOrDefault(MetaFields.Title)?.Value))
         {
             SetStatus("名称不能为空", problem: true);
             return false;
         }
-        var images = _imagesChanged || _pane.ImagesChanged ? _pane.Images : null;
         var (sources, progress) = (_sources, Progress());
         var warnings = await Task.Run(async () =>
         {

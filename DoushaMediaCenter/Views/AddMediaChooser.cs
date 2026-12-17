@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using DoushaMediaCenter.Controls;
+using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Library;
 using DoushaMediaCenter.MediaLibrary;
 using DoushaMediaCenter.Scraping;
@@ -46,14 +47,15 @@ public sealed class AddMediaChooser : ChromeWindow
     /// <param name="libraryId">Null when no place was chosen.</param>
     /// <param name="parentId">The 媒体 or 分组 to add to; null at the top of the library.</param>
     /// <param name="files">SHA-256 of recorded files to add.</param>
+    /// <param name="add">分组 or 视频 to begin with that one in a 媒体; null for what the place allows.</param>
     public static async Task StartAsync(Window owner, LibraryService service, string? libraryId, string? parentId,
-        IReadOnlyList<string>? paths = null, IReadOnlyList<string>? files = null)
+        IReadOnlyList<string>? paths = null, IReadOnlyList<string>? files = null, ItemKind? add = null)
     {
         if (await new AddMediaChooser().ShowDialog<bool?>(owner) is not { } scrape)
             return;
         var added = (await OpenAsync(paths ?? [])).Concat(Recorded(service, files ?? [])).ToList();
         var tags = added.Count == 0 ? [] : NameTags.Of(added.Select(f => f.Path ?? f.Name).ToList(), AddFile.RootOf(paths ?? []));
-        new AddMediaWindow(service, libraryId, parentId, scrape, added, tags).Show(owner);
+        new AddMediaWindow(service, libraryId, parentId, scrape, added, tags, add).Show(owner);
     }
 
     /// <summary>The media files at these places; hashing them goes on while they are shown.</summary>

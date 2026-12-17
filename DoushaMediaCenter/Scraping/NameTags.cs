@@ -43,6 +43,10 @@ public static partial class NameTags
         + @"|第\s*(?:\d+|[一二三四五六七八九十百零两]+)\s*[集话話回季期]", Opts)]
     private static partial Regex Marks();
 
+    /// <summary>A year alone finds nothing, however often it occurs; a film may be called one.</summary>
+    [GeneratedRegex(@"^(?:19|20)\d{2}$")]
+    private static partial Regex Year();
+
     private static readonly char[] Separators =
         [' ', '　', '[', ']', '(', ')', '{', '}', '【', '】', '（', '）', '「', '」', '『', '』', '《', '》', '〈', '〉', '〔', '〕', '［', '］', '｜', '@', '+', ',', '，', '、', ';', '；'];
 
@@ -50,7 +54,7 @@ public static partial class NameTags
 
     /// <param name="paths">The files to add; one alone brings every folder below <paramref name="root"/>, several bring up to two each.</param>
     /// <param name="root">The folder that was dropped or chosen; its own name does not count.</param>
-    /// <returns>Without repeats: what occurs most first, then what is in a file's own name.</returns>
+    /// <returns>Without repeats: what occurs most first, then what is in a file's own name; years last.</returns>
     public static IReadOnlyList<string> Of(IReadOnlyList<string> paths, string? root = null)
     {
         var tags = new Dictionary<string, Tag>();
@@ -62,7 +66,7 @@ public static partial class NameTags
             foreach (var folder in folders)
                 Add(folder, fromFile: false);
         }
-        var ranked = tags.Values.OrderByDescending(t => t.Count).ThenByDescending(t => t.FromFile).ThenBy(t => t.Rank).ThenBy(t => t.Order)
+        var ranked = tags.Values.OrderBy(t => t.Rank > 1 && Year().IsMatch(t.Text)).ThenByDescending(t => t.Count).ThenByDescending(t => t.FromFile).ThenBy(t => t.Rank).ThenBy(t => t.Order)
             .Select(t => t.Text).ToList();
         return ranked.Count > 0 ? ranked : fallback.Distinct().ToList();
 

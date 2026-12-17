@@ -57,6 +57,10 @@ public sealed class NameTagsTests
         Assert.DoesNotContain("Season 1", tags);
         Assert.DoesNotContain("S01E03", tags);
 
+        // The year is in both names, but is nobody's search word.
+        tags = NameTags.Of([@"D:\dl\夜航 (2021)\Night.Voyage.2021.1080p.mkv"], @"D:\dl");
+        Assert.Equal(("Night Voyage", "2021"), (tags[0], tags[^1]));
+
         // Equally often: from a file's own name first. Spelling differences are one tag.
         tags = NameTags.Of([@"D:\dl\合集\SSIS-001.mp4", @"D:\dl\合集\ssis-001-cd2.mp4"], @"D:\dl");
         Assert.Equal(["SSIS-001", "合集"], tags.Take(2));

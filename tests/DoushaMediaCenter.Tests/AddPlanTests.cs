@@ -174,6 +174,90 @@ public sealed class AddPlanTests : IDisposable
     }
 
     [Fact]
+    public async Task Filing_takes_along_what_the_video_had_in_unsorted()
+    {
+        const string unsorted = LibraryStore.UnsortedId;
+        var metadata = new ItemMetadataService(_service);
+        var (bare, typed) = (File("甲.mkv"), File("乙.mkv"));
+        _service.Store.EnsureUnsorted(bare.Sha256!, bare.Name);
+        _service.Store.EnsureUnsorted(typed.Sha256!, typed.Name);
+        var waiting = _service.Store.FindByFile(typed.Sha256!)[0];
+        metadata.Save(waiting.Id, [Film("5", "旧来源").Scrape], metadata.Defaults(MetaLevel.Video, [Film("5", "旧来源").Scrape],
+            new Dictionary<string, ItemFieldRecord> { [MetaFields.Overview] = new(MetaFields.Overview, "写过的", ScrapeStore.Manual) }, waiting));
+        await _service.SetImagesAsync(waiting.Id, new Dictionary<ImageType, IReadOnlyList<string>> { [ImageType.Primary] = ["https://x.test/own.png"] });
+        var own = _service.Store.ListImages(waiting.Id)[0].Sha256;
+
+        // The name a bare one has is only its file's.
+        var first = Scraped(false, sources: [Film("1", "片一", "a")]);
+        first.AddFiles([bare]);
+        Assert.Equal(("片一", "片一"), (first.MediaNode!.Title, first.Videos[0].Title));
+        await first.SaveAsync(null, default);
+
+        var plan = Scraped(false, sources: [Film("2", "片二", "a")]);
+        plan.AddFiles([typed]);
+        Assert.Equal([own], plan.Videos[0].Images[ImageType.Primary]);
+        await plan.SaveAsync(null, default);
+        Assert.Empty(Children(null, unsorted));
+        var media = Children(null)[1];
+        var video = Assert.Single(Children(media.Id));
+        Assert.Equal(("片二", "写过的", "写过的"), (media.Name, media.Overview, video.Overview));
+        Assert.Equal(["2", "5"], _service.Scrapes.ListScrapes(video.Id).Select(s => s.ProviderId));
+        Assert.Equal(own, Assert.Single(_service.Store.ListImages(video.Id)).Sha256);
+    }
+
+    [Fact]
+    public async Task A_media_of_unsorted_is_filed_whole_and_leaves_nothing()
+    {
+        const string unsorted = LibraryStore.UnsortedId;
+        var plan = new AddPlan(_service, unsorted, null, scraped: false);
+        plan.AddFiles([File("甲.mkv"), File("乙.mkv")]);
+        plan.MediaNode!.SetFields(With(plan.MediaNode, MetaFields.Title, "合辑"));
+        await plan.SaveAsync(null, default);
+        Assert.Single(Children(null, unsorted));
+        var filing = new AddPlan(_service, _library.Id, null, scraped: false);
+        filing.AddFiles(plan.Files);
+        Assert.Equal("合辑", filing.MediaNode!.Title);
+        await filing.SaveAsync(null, default);
+        Assert.Empty(_service.Store.ListItems(unsorted));
+        Assert.Equal(["甲", "乙"], Children(Assert.Single(Children(null)).Id).Select(v => v.Name));
+    }
+
+    [Fact]
+    public async Task In_a_media_a_group_or_videos_can_be_asked_for()
+    {
+        var media = _service.Store.CreateItem(ItemRecord.New(_library.Id, null, ItemKind.Collection, "剧"));
+        _service.Store.CreateItem(ItemRecord.New(_library.Id, media.Id, ItemKind.Session, "第 1 季") with { Number = 1 });
+        AddPlan Plan(ItemKind add, bool scraped = false) => new(_service, _library.Id, media.Id, scraped, add: add);
+
+        var group = Plan(ItemKind.Session);
+        Assert.Equal([AddStep.Groups], group.Steps);
+        group.AddFiles([File("花絮.mkv")]);
+        Assert.Equal([AddStep.Groups, AddStep.Videos], group.Steps);
+        Assert.Equal((AddStep.Groups, 2), (group.FirstStep, group.Groups[0].Season));
+
+        var videos = Plan(ItemKind.Video);
+        videos.AddFiles([File("剧.S01E05.mkv")]);
+        Assert.Equal([AddStep.Videos], videos.Steps);
+        await videos.SaveAsync(null, default);
+        Assert.Equal(ItemKind.Video, Children(media.Id)[1].Kind);
+
+        // Episodes of a season that is not there yet need it, but the videos come first.
+        var series = Plan(ItemKind.Video, scraped: true);
+        series.SetSources([Show("7", (3, 1))], true);
+        series.AddFiles([File("剧.S03E01.mkv")]);
+        Assert.Equal([AddStep.Groups, AddStep.Videos], series.Steps);
+        Assert.Equal(AddStep.Videos, series.FirstStep);
+
+        var film = Plan(ItemKind.Session, scraped: true);
+        film.SetSources([Film("1", "剧场版")], false);
+        film.AddFiles([File("剧场版.mkv")]);
+        await film.SaveAsync(null, default);
+        var made = Children(media.Id).Single(i => i.Name == "剧场版");
+        Assert.Equal((ItemKind.Session, 2), (made.Kind, made.Number));
+        Assert.Equal("剧场版", Assert.Single(Children(made.Id)).Name);
+    }
+
+    [Fact]
     public async Task By_hand_a_media_then_a_group_then_videos()
     {
         var plan = new AddPlan(_service, _library.Id, null, scraped: false);

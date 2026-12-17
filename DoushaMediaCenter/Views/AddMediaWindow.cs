@@ -37,7 +37,7 @@ public sealed class AddMediaWindow : ChromeWindow
     private int _version;
     private bool _saving, _done;
 
-    internal AddMediaWindow(LibraryService service, string? libraryId, string? parentId, bool scrape, IReadOnlyList<AddFile> files, IReadOnlyList<string> tags)
+    internal AddMediaWindow(LibraryService service, string? libraryId, string? parentId, bool scrape, IReadOnlyList<AddFile> files, IReadOnlyList<string> tags, ItemKind? add = null)
     {
         Title = "添加媒体";
         Width = 1180;
@@ -47,7 +47,7 @@ public sealed class AddMediaWindow : ChromeWindow
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         _plan = new AddPlan(service, libraryId ?? service.Store.ListLibraries().FirstOrDefault(l => l.Id != LibraryStore.UnsortedId)?.Id ?? LibraryStore.UnsortedId,
-            parentId, scrape, tags.FirstOrDefault() ?? "");
+            parentId, scrape, tags.FirstOrDefault() ?? "", add);
         _plan.AddFiles(files);
         _pictures = new ItemPictures(service, _closed.Token);
         _pane = new ItemPane(service, _pictures);
@@ -63,9 +63,8 @@ public sealed class AddMediaWindow : ChromeWindow
             if (_step == AddStep.Videos && node != _node)
                 Go(AddStep.Videos, node);
         };
-        // The pictures in a video are known once it is read.
-        foreach (var file in files.Where(f => !f.Recorded.IsCompleted))
-            _ = RefreshWhenReadAsync(file);
+        _files.Reading += RefreshWhenRead;
+        RefreshWhenRead(files);
 
         _back = Ui.Button("上一步", GoBack);
         _next = Ui.Button("下一步", GoNext);
@@ -93,7 +92,7 @@ public sealed class AddMediaWindow : ChromeWindow
                 Store();
                 _plan.SetSources(sources, series);
                 Content = _stepsPage;
-                _step = _plan.Steps[0];
+                _step = _plan.FirstStep;
                 ShowSteps();
                 SetStatus(string.Join("；", failures), problem: true);
             };
@@ -102,7 +101,7 @@ public sealed class AddMediaWindow : ChromeWindow
         else
         {
             Content = _stepsPage;
-            _step = _plan.Steps[0];
+            _step = _plan.FirstStep;
             ShowSteps();
         }
 
@@ -139,11 +138,22 @@ public sealed class AddMediaWindow : ChromeWindow
         }
     }
 
-    private async Task RefreshWhenReadAsync(AddFile file)
+    /// <summary>Once a file is read, the pictures in it are known, and what it has in 未分类.</summary>
+    private async void RefreshWhenRead(IReadOnlyList<AddFile> files)
     {
-        await file.Recorded;
-        if (_node?.File == file && !_closed.IsCancellationRequested && !_pane.FieldsChanged && !_pane.ImagesChanged)
-            LoadPane();
+        foreach (var file in files.Where(f => !f.Recorded.IsCompleted))
+        {
+            await file.Recorded;
+            if (_closed.IsCancellationRequested || _saving || !_plan.Files.Contains(file))
+                continue;
+            Store();
+            _plan.Refresh();
+            var same = _node?.File == file && _node.Version == _version;
+            if (Content == _stepsPage)
+                ShowSteps();
+            if (same)
+                LoadPane();
+        }
     }
 
     // Steps
@@ -261,7 +271,7 @@ public sealed class AddMediaWindow : ChromeWindow
             return;
         _version = node.Version;
         _pane.Load(node.Level, node.Sources, node.Fields,
-            () => _pictures.Offer(node.Sources, null, node.File is { Kind: ItemKind.Video } file ? file.Sha256 : null), node.Images);
+            () => _pictures.Offer(node.Sources, node.WaitingId, node.File is { Kind: ItemKind.Video } file ? file.Sha256 : null), node.Images);
     }
 
     private void SetStatus(string text, bool problem = false)

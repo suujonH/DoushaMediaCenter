@@ -11,6 +11,28 @@ internal enum AddStep
     Videos,
 }
 
+/// <summary>What an item of 未分类 that is being filed has already; the item made instead of it takes it along.</summary>
+/// <param name="Fields">Typed and chosen ones; what merely follows a source is worked out again.</param>
+/// <param name="ImagesChosen">Its pictures go before those of new sources.</param>
+internal sealed record Waiting(string Key, string ItemId, IReadOnlyList<ItemScrape> Sources, IReadOnlyList<ItemFieldRecord> Fields,
+    IReadOnlyDictionary<ImageType, IReadOnlyList<string>> Images, bool ImagesChosen)
+{
+    public static Waiting Of(LibraryService service, ItemRecord item, string? fileName)
+    {
+        var (level, sources, stored) = (MetaFields.LevelOf(item.Kind), service.Scrapes.ListScrapes(item.Id), service.Scrapes.ListFields(item.Id));
+        var metadata = new ItemMetadataService(service);
+        var follows = metadata.Defaults(level, sources, null, null);
+        // Until somebody names it, it is called like its file.
+        var bare = stored.Count == 0 && (item.Name == fileName || item.Name == Path.GetFileNameWithoutExtension(fileName));
+        var fields = metadata.Defaults(level, sources, stored, item).Values
+            .Where(f => follows.GetValueOrDefault(f.Field) != f && (f.Source != null || f.Removed) && !(bare && f.Field == MetaFields.Title)).ToList();
+        var images = service.Store.ListImages(item.Id);
+        return new Waiting($"{item.Id} {item.DateModified.Ticks} {string.Join(' ', images.Select(i => i.Sha256))}", item.Id, sources, fields,
+            images.GroupBy(i => i.Type).ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.OrderBy(i => i.Ordinal).Select(i => i.Sha256).ToList()),
+            sources.Count > 0 || stored.Count > 0);
+    }
+}
+
 /// <summary>
 /// One item 添加媒体 makes: what the sources say about it and the fields and pictures it gets. Both are worked out when first
 /// asked for; a series may have a thousand episodes.
@@ -20,6 +42,7 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
     private string? _key;
     private Func<IReadOnlyList<ItemScrape>> _find = () => [];
     private IReadOnlyList<ItemFieldRecord> _own = [];
+    private Waiting? _waiting;
     private IReadOnlyList<ItemScrape>? _sources;
     private IReadOnlyDictionary<string, ItemFieldRecord>? _fields;
     private IReadOnlyDictionary<string, ItemFieldRecord>? _edited;
@@ -39,7 +62,10 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
 
     public bool IsEdited => _edited != null || _images != null;
 
-    public IReadOnlyList<ItemScrape> Sources => _sources ??= _find();
+    /// <summary>The item of 未分类 this one replaces.</summary>
+    public string? WaitingId => _waiting?.ItemId;
+
+    public IReadOnlyList<ItemScrape> Sources => _sources ??= _find().Concat(_waiting?.Sources ?? []).DistinctBy(s => s.SourceKey).ToList();
 
     public string Title => Fields.GetValueOrDefault(MetaFields.Title)?.Value ?? "";
 
@@ -50,11 +76,14 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
             if (_fields != null)
                 return _fields;
             // Without a source: a makeshift value, which the next sources or file may replace.
-            var kept = _edited?.Where(f => f.Value.Source != null || f.Value.Removed).ToDictionary(f => f.Key, f => f.Value);
+            var kept = (_waiting?.Fields ?? []).Where(f => MetaFields.Find(f.Field) is { } known && (known.Levels & Level) != 0).ToDictionary(f => f.Field);
+            foreach (var (key, edited) in _edited ?? new Dictionary<string, ItemFieldRecord>())
+                if (edited.Source != null || edited.Removed)
+                    kept[key] = edited;
             var fields = new ItemMetadataService(service).Defaults(Level, Sources, kept, null).ToDictionary();
             foreach (var own in _own)
             {
-                if (own.Source == ScrapeStore.Manual && _edited == null)
+                if (own.Source == ScrapeStore.Manual && !kept.ContainsKey(own.Field))
                     fields[own.Field] = own;
                 else
                     fields.TryAdd(own.Field, own);
@@ -64,24 +93,34 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
     }
 
     /// <summary>Addresses, "file:" paths or hashes; the first picture of each type until others are chosen.</summary>
-    public IReadOnlyDictionary<ImageType, IReadOnlyList<string>> Images =>
-        _images ?? LibraryService.DefaultImages(Sources.SelectMany(s => s.Images).ToList())
-            .ToDictionary(i => i.Type, i => (IReadOnlyList<string>)[i.Url]);
+    public IReadOnlyDictionary<ImageType, IReadOnlyList<string>> Images
+    {
+        get
+        {
+            if (_images != null)
+                return _images;
+            var images = LibraryService.DefaultImages(Sources.SelectMany(s => s.Images).ToList()).ToDictionary(i => i.Type, i => (IReadOnlyList<string>)[i.Url]);
+            foreach (var (type, own) in _waiting?.Images ?? new Dictionary<ImageType, IReadOnlyList<string>>())
+                if (_waiting!.ImagesChosen || !images.ContainsKey(type))
+                    images[type] = own;
+            return images;
+        }
+    }
 
     public void SetFields(IReadOnlyDictionary<string, ItemFieldRecord> fields) => _fields = _edited = fields;
 
     public void SetImages(IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images) => _images = images;
 
-    public ItemChoice Choice => new(Sources, Fields, Images, IsEdited);
+    public ItemChoice Choice => new(Sources, Fields, Images, IsEdited || _waiting is { } w && (w.ImagesChosen || w.Fields.Count > 0));
 
     /// <param name="key">Says whether anything is different from last time.</param>
     /// <param name="own">Values for what no source says (no Source), or instead of it (Manual).</param>
-    internal void Update(string key, Func<IReadOnlyList<ItemScrape>> find, IReadOnlyList<ItemFieldRecord> own)
+    internal void Update(string key, Func<IReadOnlyList<ItemScrape>> find, IReadOnlyList<ItemFieldRecord> own, Waiting? waiting = null)
     {
-        key += "\n" + string.Join("\n", own);
+        key += "\n" + waiting?.Key + "\n" + string.Join("\n", own);
         if (key == _key)
             return;
-        (_key, _find, _own, _sources, _fields) = (key, find, own, null, null);
+        (_key, _find, _own, _waiting, _sources, _fields) = (key, find, own, waiting, null, null);
         Version++;
     }
 }
@@ -101,19 +140,24 @@ internal sealed class AddPlan
     private int _sourcesVersion;
     private bool _userGrouped;
     private bool? _groupedChoice;
+    private readonly Dictionary<string, (Waiting Item, string? MediaId)?> _waiting = [];
 
+    /// <param name="add">分组: the videos go into groups, a new one unless their names say otherwise. 视频: right into the place. Null: by the files.</param>
     /// <param name="guess">The likeliest search word, a name for a media when its first file has none.</param>
-    public AddPlan(LibraryService service, string libraryId, string? parentId, bool scraped, string guess = "")
+    public AddPlan(LibraryService service, string libraryId, string? parentId, bool scraped, string guess = "", ItemKind? add = null)
     {
         _service = service;
         IsScraped = scraped;
         Guess = guess;
+        Add = add;
         SetTarget(libraryId, parentId);
     }
 
     public bool IsScraped { get; }
 
-    public string Guess { get; set; }
+    public string Guess { get; }
+
+    public ItemKind? Add { get; }
 
     public IReadOnlyList<FetchedSource> Sources { get; private set; } = [];
 
@@ -139,7 +183,7 @@ internal sealed class AddPlan
     public bool CanGroup => !IsUnsorted && Parent?.Kind != ItemKind.Session;
 
     /// <summary>The videos are put into groups by season: always for a series, otherwise as the user wants.</summary>
-    public bool IsGrouped => CanGroup && (IsScraped ? IsSeries : _userGrouped);
+    public bool IsGrouped => CanGroup && (Add == ItemKind.Session || (IsScraped ? IsSeries : _userGrouped));
 
     /// <summary>Season and episode of the files matter.</summary>
     public bool HasEpisodes => IsGrouped || IsScraped && IsSeries;
@@ -185,7 +229,7 @@ internal sealed class AddPlan
     {
         var added = files.Where(f => _files.All(o => f.Path == null ? o.Sha256 != f.Sha256 : !string.Equals(o.Path, f.Path, StringComparison.OrdinalIgnoreCase))).ToList();
         foreach (var file in added)
-            file.Season = file.Parsed.Season ?? (Parent is { Kind: ItemKind.Session, Number: { } number } ? number : 1);
+            file.Season = file.Parsed.Season ?? (Parent is { Kind: ItemKind.Session, Number: { } number } ? number : Add == ItemKind.Session ? NextSeason : 1);
         // Files without an episode follow the highest one of their season.
         foreach (var season in added.GroupBy(f => f.Season))
         {
@@ -224,17 +268,23 @@ internal sealed class AddPlan
     /// <summary>Why it cannot be saved yet.</summary>
     public string? Problem =>
         _files.FirstOrDefault(f => f.IsUnreadable) is { } bad ? "无法读取：" + bad.Name
-        : _files.Count == 0 && !(IsScraped ? IsGrouped && _released.Count > 0 : MediaNode != null || Groups.Count > 0) ? "请添加文件"
+        : _files.Count == 0 && !(IsSeries ? IsGrouped && _released.Count > 0 : !IsScraped && MediaNode != null || Groups.Count > 0) ? "请添加文件"
         : null;
 
     public bool IsEdited => _nodes.Values.Any(n => n.IsEdited);
 
+    /// <summary>The first step; 添加视频 does not begin with the groups its episodes may need.</summary>
+    public AddStep FirstStep => Add == ItemKind.Video && Steps.Contains(AddStep.Videos) ? AddStep.Videos : Steps[0];
+
+    private int NextSeason => Media == null ? 1 : _service.Store.ListChildren(LibraryId, Media.Id).Where(i => i.Kind == ItemKind.Session).Max(i => i.Number) + 1 ?? 1;
+
     public AddNode? WithoutTitle => new[] { MediaNode }.Concat(Groups).Concat(Videos).OfType<AddNode>()
         .FirstOrDefault(n => (n.File != null || n.IsEdited || n.Level != MetaLevel.Video) && string.IsNullOrWhiteSpace(n.Title));
 
-    private void Refresh()
+    /// <summary>Works everything out again; also to be called when a file has been read.</summary>
+    public void Refresh()
     {
-        _userGrouped = _groupedChoice ?? _files.Any(f => f is { Kind: ItemKind.Video, Parsed: { Season: not null } or { Episode: not null } });
+        _userGrouped = _groupedChoice ?? Add != ItemKind.Video && _files.Any(f => f is { Kind: ItemKind.Video, Parsed: { Season: not null } or { Episode: not null } });
         Media = Parent switch
         {
             { Kind: ItemKind.Session, ParentId: { } media } => _service.Store.GetItem(media),
@@ -245,24 +295,24 @@ internal sealed class AddPlan
         var scraped = (_series.Seasons ?? []).ToDictionary(s => s.Number);
         _present = IsGrouped ? Present(siblings, scraped) : [];
 
+        var videos = _files.Where(f => f.Kind == ItemKind.Video).ToList();
         var first = _files.FirstOrDefault(f => f.Kind == ItemKind.Video) ?? _files.FirstOrDefault();
         MediaNode = null;
         if (Media == null && Parent == null)
         {
             MediaNode = Node(MetaLevel.Media, 0, null, null);
             MediaNode.Update($"{_sourcesVersion}", () => Sources.Select(s => s.Scrape).ToList(), IsScraped || first == null ? Own(Guess)
-                : [.. Own(NameOf(first)), .. first.Parsed.Year is { } year ? [Number(MetaFields.Year, year)] : Array.Empty<ItemFieldRecord>()]);
+                : [.. Own(NameOf(first)), .. first.Parsed.Year is { } year ? [Number(MetaFields.Year, year)] : Array.Empty<ItemFieldRecord>()], WaitingMedia(videos));
         }
 
-        var videos = _files.Where(f => f.Kind == ItemKind.Video).ToList();
         var seasons = !IsGrouped ? []
             : videos.Select(f => f.Season).Concat(IsScraped ? _released.Select(e => e.Season) : []).Distinct().Order().ToList();
-        if (IsGrouped && !IsScraped && seasons.Count == 0)
-            seasons.Add(siblings.Where(i => i.Kind == ItemKind.Session).Max(i => i.Number) + 1 ?? 1);
+        if (IsGrouped && !IsSeries && seasons.Count == 0)
+            seasons.Add(NextSeason);
         Groups = seasons.Where(s => LibraryService.FindSeason(siblings, s, scraped.GetValueOrDefault(s)) == null).Select(season =>
         {
             var node = Node(MetaLevel.Group, season, null, null);
-            node.Update($"{_sourcesVersion}", () => Sources.Select(s => ScrapeSearcher.SeasonOf(s, season)).OfType<ItemScrape>().ToList(),
+            node.Update($"{_sourcesVersion}", () => Sources.Select(s => IsSeries ? ScrapeSearcher.SeasonOf(s, season) : s.Scrape).OfType<ItemScrape>().ToList(),
                 [.. Own(LibraryService.SeasonName(season)), Number(MetaFields.SeasonNumber, season)]);
             return node;
         }).ToList();
@@ -278,25 +328,55 @@ internal sealed class AddPlan
         AddNode FileNode(AddFile file)
         {
             var node = Node(MetaLevel.Video, 0, null, file);
+            var waiting = WaitingOf(file)?.Item;
             if (file.Kind != ItemKind.Video)
-                node.Update("", () => [], Own(Path.GetFileNameWithoutExtension(file.Name)));
-            else if (HasEpisodes)
-                EpisodeNode(node, file.Season, file.Episode);
+                node.Update("", () => [], Own(Path.GetFileNameWithoutExtension(file.Name)), waiting);
+            else if (HasEpisodes && (IsSeries || !IsScraped))
+                EpisodeNode(node, file.Season, file.Episode, waiting);
             else if (IsScraped)
                 // Several files of one film: the name is what tells them apart.
                 node.Update($"{_sourcesVersion}", () => Sources.Select(s => s.Scrape).ToList(), videos.Count == 1 ? Own(Guess)
-                    : [new ItemFieldRecord(MetaFields.Title, Path.GetFileNameWithoutExtension(file.Name), ScrapeStore.Manual)]);
+                    : [new ItemFieldRecord(MetaFields.Title, Path.GetFileNameWithoutExtension(file.Name), ScrapeStore.Manual)], waiting);
             else
-                node.Update("", () => [], Own(videos.Count == 1 ? NameOf(file) : Path.GetFileNameWithoutExtension(file.Name)));
+                node.Update("", () => [], Own(videos.Count == 1 ? NameOf(file) : Path.GetFileNameWithoutExtension(file.Name)), waiting);
             return node;
         }
 
-        AddNode EpisodeNode(AddNode node, int season, int episode)
+        AddNode EpisodeNode(AddNode node, int season, int episode, Waiting? waiting = null)
         {
             node.Update($"{_sourcesVersion} {season} {episode}", () => Sources.Select(s => ScrapeSearcher.EpisodeOf(s, season, episode)).OfType<ItemScrape>().ToList(),
-                [.. Own($"第 {episode} 集"), Number(MetaFields.SeasonNumber, season), Number(MetaFields.EpisodeNumber, episode)]);
+                [.. Own($"第 {episode} 集"), Number(MetaFields.SeasonNumber, season), Number(MetaFields.EpisodeNumber, episode)], waiting);
             return node;
         }
+    }
+
+    /// <summary>The file's video in 未分类 and the media there it is in.</summary>
+    private (Waiting Item, string? MediaId)? WaitingOf(AddFile file)
+    {
+        if (file.Sha256 is not { } sha)
+            return null;
+        if (!_waiting.TryGetValue(sha, out var found))
+        {
+            var item = _service.Store.FindByFile(sha).FirstOrDefault(i => i.LibraryId == LibraryStore.UnsortedId && _service.Store.GetSource(i.Id) == sha);
+            _waiting[sha] = found = item == null ? null : (Waiting.Of(_service, item, file.Name), item.ParentId);
+        }
+        return found;
+    }
+
+    /// <summary>What the new media takes along: the media of 未分类 all videos are in, else the only video's data.</summary>
+    private Waiting? WaitingMedia(IReadOnlyList<AddFile> videos)
+    {
+        var found = videos.Select(WaitingOf).ToList();
+        if (found.Count == 0 || found.Contains(null))
+            return null;
+        if (found.Select(f => f!.Value.MediaId).Distinct().ToList() is [{ } id])
+        {
+            if (!_waiting.TryGetValue(id, out var media))
+                _waiting[id] = media = _service.Store.GetItem(id) is { } item ? (Waiting.Of(_service, item, null), null) : null;
+            return media?.Item;
+        }
+        // An episode's data says nothing about the series.
+        return found.Count == 1 && !HasEpisodes ? found[0]!.Value.Item : null;
     }
 
     private AddNode Node(MetaLevel level, int season, int? episode, AddFile? file)
@@ -346,18 +426,33 @@ internal sealed class AddPlan
     public async Task<AddResult> SaveAsync(IProgress<string>? progress, CancellationToken ct)
     {
         var files = new List<(AddNode Node, MediaFile File)>();
+        foreach (var file in _files.Where(f => !f.Recorded.IsCompleted))
+        {
+            progress?.Report($"正在读取 {file.Name}…");
+            await file.Recorded.WaitAsync(ct);
+        }
+        // What is in 未分类 now.
+        _waiting.Clear();
+        Refresh();
+        if (Problem is { } problem)
+            throw new InvalidOperationException(problem);
         foreach (var node in Videos.Where(n => n.File != null))
         {
-            if (!node.File!.Recorded.IsCompleted)
-                progress?.Report($"正在读取 {node.File.Name}…");
-            var sha = await node.File.Recorded.WaitAsync(ct) ?? throw new InvalidOperationException("无法读取：" + node.File.Name);
+            var sha = node.File!.Sha256!;
             // Two copies of one file are one video.
             if (files.All(f => f.File.Sha256 != sha))
                 files.Add((node, new MediaFile(sha, node.File.Name, node.File.Mime)));
         }
-        if (Problem is { } problem)
-            throw new InvalidOperationException(problem);
 
+        var left = _waiting.Values.Select(w => w?.MediaId).OfType<string>().Distinct().ToList();
+        var result = await MakeAsync(files, progress, ct);
+        foreach (var id in left.Where(id => id != Media?.Id && _service.Store.ListChildren(LibraryStore.UnsortedId, id).Count == 0))
+            _service.Store.DeleteItem(id);
+        return result;
+    }
+
+    private async Task<AddResult> MakeAsync(List<(AddNode Node, MediaFile File)> files, IProgress<string>? progress, CancellationToken ct)
+    {
         var created = new List<ItemRecord>();
         var warnings = new List<string>();
         var media = Media;
@@ -373,7 +468,7 @@ internal sealed class AddPlan
             var bySha = files.ToDictionary(f => f.File.Sha256, f => f.Node);
             var result = await _service.AddEpisodesAsync(media ?? into, _series, files.Select(f => new EpisodeFile(f.File, f.Node.Season, f.Node.Episode ?? 0)).ToList(),
                 created, warnings, progress, ct, Sources, Choose, IsGrouped ? null : into);
-            if (IsGrouped && files.All(f => f.File.Kind != ItemKind.Video) && !IsScraped)
+            if (IsGrouped && files.All(f => f.File.Kind != ItemKind.Video) && !IsSeries)
                 foreach (var group in Groups)
                     created.Add(await _service.TakeAsync(_service.Store.CreateItem(ItemRecord.New(LibraryId, media!.Id, ItemKind.Session, group.Title)
                         with { SortOrder = -1, Number = group.Season }), group.Choice, warnings, progress, ct));
