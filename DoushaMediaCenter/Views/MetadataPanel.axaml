@@ -319,17 +319,17 @@
                         <ColumnDefinition Width="Auto" SharedSizeGroup="Name" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="2" Margin="0,0,24,0" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" Spacing="4">
-                            <TextBlock Text="{Binding Name}" Padding="0,0,3,0" />
-                            <Button x:Name="PinButton" IsVisible="{Binding CanPin}" Classes="add pin" Classes.pinned="{Binding IsPinned}"
+                    <!-- The buttons are centred under the name itself, not under the name and its pin. -->
+                    <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="4" RowSpacing="2"
+                          Margin="0,0,24,0" HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" Padding="0,0,3,0" VerticalAlignment="Center" />
+                            <Button x:Name="PinButton" Grid.Column="1" IsVisible="{Binding CanPin}" Classes="add pin" Classes.pinned="{Binding IsPinned}"
                                     Padding="0" Width="18" Height="18" CornerRadius="3" VerticalAlignment="Center"
                                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                 <PathIcon Width="11" Height="11"
                                           Data="M8,2 H16 V4 L15,5 V10 L18,13 V15 H13 V21 L12,23 L11,21 V15 H6 V13 L9,10 V5 L8,4 Z" />
                             </Button>
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="-3,0,0,0">
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center">
                             <Button x:Name="RevealButton" ToolTip.Tip="打开资源管理器" Classes="add file" Padding="0" Width="18" Height="18"
                                     CornerRadius="3" HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                 <PathIcon Width="12" Height="12" Data="M2,5 H9 L11,7 H22 V20 H2 Z M4,9 V18 H20 V9 Z" />
@@ -339,7 +339,7 @@
                                 <PathIcon Width="12" Height="12" Data="M14,3 H21 V10 H19 V6.4 L10.4,15 L9,13.6 L17.6,5 H14 Z M3,5 H11 V7 H5 V19 H17 V13 H19 V21 H3 Z" />
                             </Button>
                         </StackPanel>
-                    </StackPanel>
+                    </Grid>
                     <SelectableTextBlock Grid.Column="1" Text="{Binding DisplayValue}" TextWrapping="Wrap" Classes="readonly" />
                 </Grid>
             </Border>
