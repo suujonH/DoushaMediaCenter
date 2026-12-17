@@ -754,6 +754,80 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// <summary>Confirmed (开始): only then may the file leave this computer (archive, bucket).</summary>
     private bool IsConfirmed(string id) => Store.Get(id)?.Stage(JobStage.Confirm).State == StageState.Done;
 
+    /// <summary>Raised with the file's hash when a video was made for it in 未分类.</summary>
+    public event Action<string>? AddedToUnsorted;
+
+    internal void NotifyUnsorted(string sha256) => AddedToUnsorted?.Invoke(sha256);
+
+    /// <summary>
+    /// What is in 未分类 or in no library stays on this computer: the upload of this stage waits until the file is filed
+    /// (<see cref="StartFiled"/>). True when it has to wait.
+    /// </summary>
+    private bool StaysLocal(string id, JobStage stage)
+    {
+        if (Store.Get(id) is not { } job || job.State == JobState.Completed || _libraries.IsFiled(job.Sha256))
+            return false;
+        // It must be somewhere to be filed from.
+        if (_libraries.EnsureUnsorted(job.Sha256, job.FileName))
+            NotifyUnsorted(job.Sha256);
+        bool running;
+        lock (_runsGate)
+            running = _runs.TryGetValue((id, stage), out var run) && run.Wanted;
+        // An upload that is under way ends.
+        if (!running && job.Stage(stage).State is not (StageState.NotStarted or StageState.Done))
+            Store.ResetStages(id, stage);
+        return true;
+    }
+
+    /// <summary>The job is started and has nothing left to do but uploads that wait for the file to be in a library.</summary>
+    /// <param name="filed"><see cref="LibraryStore.FiledFiles"/></param>
+    public bool WaitsForLibrary(TranscodeJobRecord job, IReadOnlySet<string> filed) =>
+        !filed.Contains(job.Sha256) && job.State is JobState.Archiving or JobState.Queued
+        && job.Stage(JobStage.Confirm).State == StageState.Done
+        && !job.Stages.Any(s => s.State is StageState.Running or StageState.Paused)
+        && (!GpuOnly() || job.Stage(JobStage.Transcode).State == StageState.Done);
+
+    /// <summary>After the libraries changed: what waited for its file to be in a library goes on.</summary>
+    public void StartFiled()
+    {
+        var filed = _libraries.FiledFiles();
+        foreach (var job in Store.List())
+        {
+            try
+            {
+                if (filed.Contains(job.Sha256))
+                    StartWaiting(job);
+                else if (job.State == JobState.Failed
+                         && job.Stages.FirstOrDefault(s => s is { State: StageState.Failed, Error: StreamingTarget.Missing }) is { } missing)
+                {
+                    // 未分类 has no location to miss: it waits like the others.
+                    Store.ResetStages(job.Id, missing.Stage);
+                    Store.Reopen(job.Id);
+                    Advance(job.Id);
+                }
+            }
+            catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException)
+            {
+                Log.Warning("Transcode", $"Could not go on with {job.FileName}: {e.Message}");
+            }
+        }
+    }
+
+    /// <summary>Starts the uploads of a started job that have not begun.</summary>
+    internal void StartWaiting(TranscodeJobRecord job)
+    {
+        if (job.IsFinished || job.State == JobState.Running || job.Stage(JobStage.Confirm).State != StageState.Done)
+            return;
+        var archive = job.Stage(JobStage.Archive).State == StageState.NotStarted;
+        var bucket = !GpuOnly() && job.Stage(JobStage.Bucket).State == StageState.NotStarted;
+        if (archive)
+            StartArchive(job.Id, report: false);
+        if (bucket)
+            StartBucket(job.Id, report: false);
+        if (archive || bucket)
+            Advance(job.Id);
+    }
+
     /// <summary>Starts the archive copy if the job is confirmed, an archive storage is set and the stage is not already running or done.</summary>
     private void StartArchive(string id, bool report)
     {
@@ -765,6 +839,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
                 Store.SetStage(id, new StageRecord(JobStage.Archive, StageState.Failed, Error: "未设置归档存储（设置 › 存储）"));
             return;
         }
+        if (archive.IsObject && StaysLocal(id, JobStage.Archive))
+            return;
         RunStage(id, JobStage.Archive, (job, finished) =>
         {
             var key = Archives.Find(job.Sha256)?.Key ?? Archives.InitialKey(archive, job.Sha256, job.FileName);
@@ -790,7 +866,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             }
             return;
         }
-        if (Store.Get(id) is not { } staged)
+        if (Store.Get(id) is not { } staged || StaysLocal(id, JobStage.Bucket))
             return;
         if (StreamingTarget.Resolve(storages, _libraries, staged.Sha256) is not { } streaming)
         {
@@ -902,7 +978,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
 
     /// <summary>
     /// Settles the state of a job no worker has (the dispatcher only claims Queued). Pending: not confirmed, or Transcode /
-    /// Process paused. Archiving: confirmed, waiting for the bucket. Queued: confirmed and in the bucket. Failed: confirmed
+    /// Process paused. Archiving: confirmed, waiting for the bucket (or for the file to be in a library). Queued: confirmed and in the bucket. Failed: confirmed
     /// but the bucket upload failed. With <see cref="GpuOnly"/> a confirmed job stays Archiving until its output is uploaded. Archive does not hold anything back. Also deletes the app's working copy once the
     /// archive and the bucket both have the file.
     /// </summary>

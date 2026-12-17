@@ -257,11 +257,11 @@ public sealed class AdoptTests : IDisposable
     // ---- CheckNow ----
 
     [Fact]
-    public async Task Nothing_is_sent_until_the_job_is_started_and_no_library_is_needed()
+    public async Task Nothing_is_sent_until_the_job_is_started()
     {
         var f = Fixture();
         var jobId = f.AddJob();
-        f.Library.EnsureUnsorted(f.Sha, "clip.mkv");
+        f.Place();
         f.WritePackage(jobId);
         f.Put(jobId);
 

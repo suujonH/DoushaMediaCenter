@@ -16,8 +16,8 @@ public sealed class StorageDispatchStorage(StorageStore storages, TranscodeServi
 {
     public string? Unavailable => storages.List().Any(s => s.CanStream) ? null : "没有可用的流媒体存储";
 
-    public string? BlockedReason(TranscodeJobRecord job) =>
-        StreamingTarget.Resolve(storages, library, job.Sha256) == null ? StreamingTarget.Missing : null;
+    public string? BlockedReason(TranscodeJobRecord job) => !library.IsFiled(job.Sha256) ? ""
+        : StreamingTarget.Resolve(storages, library, job.Sha256) == null ? StreamingTarget.Missing : null;
 
     public string PresignSource(TranscodeJobRecord job, TimeSpan lifetime)
     {

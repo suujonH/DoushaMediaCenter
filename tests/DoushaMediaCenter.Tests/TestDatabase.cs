@@ -35,6 +35,14 @@ public sealed class TestDatabase : IDisposable
         return sha256;
     }
 
+    /// <summary>Puts the file into a new library: files in none are not uploaded.</summary>
+    public ItemRecord AddToLibrary(string sha256)
+    {
+        var store = new LibraryStore(Database);
+        var library = store.CreateLibrary("电影", LibraryCategory.Video);
+        return store.CreateItems([(ItemRecord.New(library.Id, null, ItemKind.Video, "片"), sha256)])[0];
+    }
+
     public void Execute(string sql, params (string Name, object? Value)[] values)
     {
         using var connection = Database.Open();

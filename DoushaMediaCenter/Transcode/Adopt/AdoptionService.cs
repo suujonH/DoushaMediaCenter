@@ -113,7 +113,8 @@ public sealed partial class AdoptionService
             Path.Combine(_root, sha, id), AdoptionState.Packaging, null, null, now, now);
         Store.Put(record);
 
-        _library.EnsureUnsorted(sha, job.FileName);
+        if (_library.EnsureUnsorted(sha, job.FileName))
+            Transcode.NotifyUnsorted(sha);
         StartPackaging(record);
         RequestCheck();
         Log.Info("Adopt", $"设置本机转码 {job.FileName}：CRF {QualityProbe.CrfText(record.Crf)} {record.Encoder}");
@@ -248,9 +249,13 @@ public sealed partial class AdoptionService
             RequestCheck();
     }
 
+    /// <summary>Raised at the start of each check, which also runs after the libraries changed.</summary>
+    internal event Action? Checking;
+
     /// <summary>One pass: upload the ready packages of started jobs, tidy finished ones.</summary>
     internal void CheckNow()
     {
+        Checking?.Invoke();
         foreach (var r in Store.List())
         {
             try
@@ -309,8 +314,9 @@ public sealed partial class AdoptionService
                     DeleteDirectory(r.PackagePath);
                 return;
             }
-            // The upload waits for the user's 开始, like the archive; the file need not be in a library.
-            if (r.JobId == null || Transcode.Store.Get(r.JobId)?.Stage(JobStage.Confirm).State != StageState.Done)
+            // The upload waits for the user's 开始, like the archive, and for the file to be in a library.
+            if (r.JobId == null || Transcode.Store.Get(r.JobId) is not { } job || job.Stage(JobStage.Confirm).State != StageState.Done
+                || !_library.IsFiled(sha))
                 return;
             if (TargetOf(sha) is not { } storage)
             {
@@ -318,7 +324,9 @@ public sealed partial class AdoptionService
                 return;
             }
             // The task moves Ready -> Uploading itself when it starts, so a canceled queued task leaves nothing to revert.
-            var name = r.JobId != null ? Transcode.Store.Get(r.JobId)?.FileName ?? sha : sha;
+            var name = job.FileName;
+            // Its archive copy may have waited too; a completed job would not start it any more.
+            Transcode.StartWaiting(job);
             lock (_workGate)
             {
                 if (_uploads.TryGetValue(r.Id, out var queued) && queued.ScheduledState is TaskState.Queued or TaskState.Running)

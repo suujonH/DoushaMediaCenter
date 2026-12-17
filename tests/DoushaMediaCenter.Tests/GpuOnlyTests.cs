@@ -152,6 +152,7 @@ public sealed class GpuOnlyTests : IDisposable
         _service.CompletedLocally += done.Add;
         _adoptions.Encode = (_, _, _) => throw new InvalidOperationException("nothing to encode");
         var id = Add();
+        _db.AddToLibrary(_sha);
         // Uploaded for a worker by an earlier version: not touched from here.
         await _storages.Fake.PutBytesAsync("source/" + _sha, [1], "", null, CancellationToken.None);
         Store.SetSourceStorage(id, _streaming.Id);
@@ -171,6 +172,74 @@ public sealed class GpuOnlyTests : IDisposable
         await Eventually(() => Store.Get(id)!.Stage(JobStage.Archive).State == StageState.Done, "the archive");
         await _adoptions.DeleteFileAsync(_sha);
         Assert.Equal(["source/" + _sha], _storages.Fake.Keys.Where(k => k.StartsWith("source/", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_ready_package_waits_until_its_file_is_in_a_library_and_then_goes_on(bool bucketArchive)
+    {
+        _adoptions.Checking += _service.StartFiled;
+        if (bucketArchive)
+            _storages.Store.SetArchive(_streaming.Id);
+        _library.EnsureUnsorted(_sha, "clip.mkv");
+        var id = Add();
+        PutPackage(id);
+        _adoptions.CheckNow();
+        _adoptions.CheckNow();
+        if (!bucketArchive)
+            await Eventually(() => Store.Get(id)!.Stage(JobStage.Archive).State == StageState.Done, "the local archive");
+        await Task.Delay(200);
+        Assert.Empty(_storages.Fake.Keys);
+        Assert.Equal(AdoptionState.Ready, _adoptions.Store.Get(_sha)!.State);
+        var job = Store.Get(id)!;
+        Assert.Equal((JobState.Archiving, null), (job.State, job.Error));
+        Assert.DoesNotContain(job.Stages, s => s.State == StageState.Failed);
+        string Summary() => Views.JobSummary.Of(Store.List(), j => _service.WaitsForLibrary(j, _library.FiledFiles()));
+        Assert.Equal("待归入媒体库 1", Summary());
+        // Also after a restart.
+        _service.StartPendingWork();
+        Assert.Equal("待归入媒体库 1", Summary());
+        Assert.Empty(_storages.Fake.Keys);
+
+        // Into a media there: still not in a library. With the media into one: it goes on.
+        var media = _library.CreateItem(ItemRecord.New(LibraryStore.UnsortedId, null, ItemKind.Collection, "媒体"));
+        _library.MoveItem(_library.PrimaryItemOf(_sha)!.Id, LibraryStore.UnsortedId, media.Id, 0);
+        _adoptions.CheckNow();
+        Assert.Equal(AdoptionState.Ready, _adoptions.Store.Get(_sha)!.State);
+        var library = _library.CreateLibrary("电影", LibraryCategory.Video);
+        _library.MoveItem(media.Id, library.Id, null, 0);
+        _adoptions.CheckNow();
+        await Eventually(() => Store.Get(id) is { State: JobState.Completed } j && j.Stage(JobStage.Archive).State == StageState.Done, "completion");
+        Assert.Equal("已完成 1", Summary());
+
+        // Uploaded: moving it back and forth changes nothing.
+        var (output, calls) = (Store.CurrentOutput(_sha), _storages.Fake.Calls.Count);
+        _library.MoveItem(media.Id, LibraryStore.UnsortedId, null, 0);
+        _adoptions.CheckNow();
+        _library.MoveItem(media.Id, library.Id, null, 0);
+        _adoptions.CheckNow();
+        await Task.Delay(200);
+        Assert.Equal((output, calls), (Store.CurrentOutput(_sha), _storages.Fake.Calls.Count));
+        Assert.Equal((AdoptionState.Uploaded, "已完成 1"), (_adoptions.Store.Get(_sha)!.State, Summary()));
+        Assert.Empty(new PurgeStore(_db.Database).Due(DateTimeOffset.UtcNow.AddDays(1)));
+    }
+
+    [Fact]
+    public void A_job_that_failed_for_want_of_a_location_waits_in_unsorted()
+    {
+        _library.EnsureUnsorted(_sha, "clip.mkv");
+        var id = Add();
+        PutPackage(id);
+        _adoptions.CheckNow();
+        _service.FailLocal(id, JobStage.Process, StreamingTarget.Missing);
+        _service.StartFiled();
+        Assert.Equal((JobState.Archiving, null, StageState.NotStarted), (Store.Get(id)!.State, Store.Get(id)!.Error, Store.Get(id)!.Stage(JobStage.Process).State));
+
+        // Any other failure stays one.
+        _service.FailLocal(id, JobStage.Process, "x");
+        _service.StartFiled();
+        Assert.Equal(JobState.Failed, Store.Get(id)!.State);
     }
 
     [Fact]
@@ -262,6 +331,7 @@ public sealed class GpuOnlyTests : IDisposable
     [Fact]
     public async Task The_same_file_from_another_place_changes_nothing()
     {
+        _db.AddToLibrary(_sha);
         var id = Add();
         Library.LocalPaths.Remember(_sha, _source);
         var record = PutPackage(id);
@@ -342,6 +412,7 @@ public sealed class GpuOnlyTests : IDisposable
     [Fact]
     public async Task Deleting_takes_the_archive_and_the_stream_but_keeps_the_records()
     {
+        _db.AddToLibrary(_sha);
         var id = Add();
         PutPackage(id);
         _adoptions.CheckNow();

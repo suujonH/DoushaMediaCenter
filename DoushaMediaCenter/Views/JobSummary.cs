@@ -1,4 +1,5 @@
 using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Storages;
 
 namespace DoushaMediaCenter.Views;
 
@@ -6,11 +7,12 @@ namespace DoushaMediaCenter.Views;
 public static class JobSummary
 {
     private static readonly string[] Order =
-        ["待开始", "归档中", "上传源文件中", "转码中", "上传中", "等待转码", "等待上传", "已暂停", "已完成", "失败", "已取消"];
+        ["待开始", "归档中", "上传源文件中", "转码中", "上传中", "等待转码", "等待上传", StreamingTarget.Waiting, "已暂停", "已完成", "失败", "已取消"];
 
-    public static string Of(IEnumerable<TranscodeJobRecord> jobs)
+    /// <param name="waits">Jobs that wait for their file to be in a library.</param>
+    public static string Of(IEnumerable<TranscodeJobRecord> jobs, Func<TranscodeJobRecord, bool>? waits = null)
     {
-        var counts = jobs.SelectMany(Describe).CountBy(s => s).ToDictionary();
+        var counts = jobs.SelectMany(j => waits?.Invoke(j) == true ? [StreamingTarget.Waiting] : Describe(j)).CountBy(s => s).ToDictionary();
         return string.Join(" · ", Order.Where(counts.ContainsKey).Select(s => $"{s} {counts[s]}"));
     }
 

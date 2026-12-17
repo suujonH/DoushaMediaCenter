@@ -44,6 +44,23 @@ public sealed class StreamingTargetTests : IDisposable
     }
 
     [Fact]
+    public void Nothing_in_no_library_has_a_target_whatever_is_set()
+    {
+        var def = _storages.AddStreaming();
+        var sha = _db.AddVideo();
+        string? Target() => StreamingTarget.Resolve(_storages.Store, _library, sha)?.Id;
+        Assert.Null(Target());
+
+        _library.SetLibraryStreamingStorage(LibraryStore.UnsortedId, def.Id);
+        var media = _library.CreateItem(ItemRecord.New(LibraryStore.UnsortedId, null, ItemKind.Collection, "剧") with { StreamingStorageId = def.Id });
+        _library.CreateItems([(ItemRecord.New(LibraryStore.UnsortedId, media.Id, ItemKind.Video, "1"), sha)]);
+        Assert.Null(Target());
+
+        _library.MoveItem(media.Id, _library.CreateLibrary("剧集", LibraryCategory.Video).Id, null, 0);
+        Assert.Equal(def.Id, Target());
+    }
+
+    [Fact]
     public void Defaults_start_as_the_only_usable_storage_and_stay_when_another_one_is_added()
     {
         _storages.AddLocalArchive();

@@ -76,6 +76,7 @@ public partial class App : Application
         Adoptions = new AdoptionService(Database, Transcode, Libraries.Store, Storages, Purge, Tasks);
         Transcode.FileRekeyed += Adoptions.OnFileReplaced;
         Transcode.CompletedLocally += OnStreamUploaded;
+        Transcode.AddedToUnsorted += sha => _ = Task.Run(() => Libraries.AddUnsortedImagesAsync(sha));
         Transcode.ArchiveCompleted += _ => Organizer.RequestAll();
         Transcode.ArchiveCompleted += Transcode.DeleteLocalSource;
         DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch,
@@ -238,6 +239,7 @@ public partial class App : Application
         _ = Task.Run(Transcode.StartPendingWork);
         // Only the GUI process confirms and uploads adopted encodes (a stdio MCP process would race it).
         Libraries.Store.Changed += Adoptions.RequestCheck;
+        Adoptions.Checking += Transcode.StartFiled;
         Transcode.Confirmed += Adoptions.RequestCheck;
         Storages.Changed += Adoptions.RequestCheck;
         PipelineSettingsChanged += Adoptions.RequestCheck;
