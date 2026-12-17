@@ -69,6 +69,7 @@ public sealed class LibraryService
         http ??= Http;
         Store = new LibraryStore(database);
         Files = new FileStore(database);
+        Scrapes = new ScrapeStore(database);
         Images = new ImageImporter(database, http);
         var tmdb = new TmdbClient(http, () => settings.Value.Scraping);
         _metaTube = new MetaTubeClient(http, () => settings.Value.Scraping, metaTube);
@@ -78,6 +79,8 @@ public sealed class LibraryService
     public LibraryStore Store { get; }
 
     public FileStore Files { get; }
+
+    public ScrapeStore Scrapes { get; }
 
     public ImageImporter Images { get; }
 

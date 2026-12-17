@@ -13,12 +13,15 @@ public enum ScrapeKind
 public sealed record ScrapeSearchResult(string Id, string Title, int? Year, string? PosterUrl, string? OriginalTitle = null,
     string? Overview = null);
 
-public sealed record ScrapedImage(ImageType Type, string Url);
+public sealed record ScrapedImage(ImageType Type, string Url, int? Width = null, int? Height = null, string? Language = null);
 
 /// <summary>
 /// Normalized metadata of one work, season or episode. Ratings are 0–10. Image URLs are absolute and fetched without
 /// extra headers.
 /// </summary>
+/// <param name="Extra">Further values by <see cref="MetaField.Key"/>.</param>
+/// <param name="Url">The work's page on the site.</param>
+/// <param name="Raw">The complete answer as JSON.</param>
 public sealed record ScrapedMetadata(
     string Id,
     string Title,
@@ -33,7 +36,10 @@ public sealed record ScrapedMetadata(
     IReadOnlyList<PersonInfo>? People = null,
     IReadOnlyDictionary<string, string>? ProviderIds = null,
     IReadOnlyList<ScrapedImage>? Images = null,
-    IReadOnlyList<ScrapedSeason>? Seasons = null)
+    IReadOnlyList<ScrapedSeason>? Seasons = null,
+    IReadOnlyDictionary<string, string>? Extra = null,
+    string? Url = null,
+    string? Raw = null)
 {
     public IReadOnlyList<string> GenreList => Genres ?? [];
     public IReadOnlyList<string> StudioList => Studios ?? [];

@@ -31,10 +31,22 @@ public enum ImageType
     Banner,
 }
 
-public sealed record LibraryRecord(string Id, string Name, LibraryCategory Category, int SortOrder, string? StreamingStorageId = null);
+/// <summary>The storages a library's files are uploaded to, by what they are.</summary>
+/// <param name="Streaming">What plays through the m3u8: video with the audio tracks and subtitles in it, which cannot be apart.</param>
+/// <param name="Audio">Music items.</param>
+/// <param name="Subtitle">Separate subtitle and lyric files.</param>
+public sealed record LibraryLocations(string? Streaming = null, string? Image = null, string? Audio = null, string? Subtitle = null);
+
+public sealed record LibraryRecord(string Id, string Name, LibraryCategory Category, int SortOrder, string? StreamingStorageId = null,
+    string? ImageStorageId = null, string? AudioStorageId = null, string? SubtitleStorageId = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public LibraryLocations Locations => new(StreamingStorageId, ImageStorageId, AudioStorageId, SubtitleStorageId);
+}
 
 /// <param name="Type">Actor, Director, Writer, Producer, …</param>
-public sealed record PersonInfo(string Name, string? Role, string Type);
+/// <param name="Ids">Site → id, see <see cref="ScrapeStore.GetPerson"/>.</param>
+public sealed record PersonInfo(string Name, string? Role, string Type, string? ImageUrl = null, IReadOnlyDictionary<string, string>? Ids = null);
 
 /// <summary>An entry of a library. Lists and maps are never null.</summary>
 public sealed record ItemRecord(
@@ -68,6 +80,8 @@ public sealed class LibraryStore(ResourceDatabase database)
     /// <summary>The built-in 未分类 library; it is part of the resource.db template.</summary>
     public const string UnsortedId = "00000000-0000-4000-8000-000000000001";
 
+    private const string LibraryColumns = "Id, Name, Category, SortOrder, StreamingStorageId, ImageStorageId, AudioStorageId, SubtitleStorageId";
+
     private const string ItemColumns =
         "Id, LibraryId, ParentId, Kind, Name, SortName, SortOrder, Overview, Year, PremiereDate, OfficialRating, " +
         "CommunityRating, Genres, Studios, People, ProviderIds, DateCreated, DateModified, Number, StreamingStorageId, ArchiveFolder";
@@ -88,7 +102,7 @@ public sealed class LibraryStore(ResourceDatabase database)
     public IReadOnlyList<LibraryRecord> ListLibraries()
     {
         using var connection = database.Open();
-        using var command = Command(connection, "SELECT Id, Name, Category, SortOrder, StreamingStorageId FROM Library ORDER BY SortOrder, Name");
+        using var command = Command(connection, $"SELECT {LibraryColumns} FROM Library ORDER BY SortOrder, Name");
         using var reader = command.ExecuteReader();
         var list = new List<LibraryRecord>();
         while (reader.Read())
@@ -99,7 +113,7 @@ public sealed class LibraryStore(ResourceDatabase database)
     public LibraryRecord? GetLibrary(string id)
     {
         using var connection = database.Open();
-        using var command = Command(connection, "SELECT Id, Name, Category, SortOrder, StreamingStorageId FROM Library WHERE Id = $id", ("$id", id));
+        using var command = Command(connection, $"SELECT {LibraryColumns} FROM Library WHERE Id = $id", ("$id", id));
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadLibrary(reader) : null;
     }
@@ -123,7 +137,35 @@ public sealed class LibraryStore(ResourceDatabase database)
             ("$id", id), ("$name", name.Trim()), ("$category", category.ToString()));
     }
 
-    /// <summary>Where the library's media stream from unless they have their own; null = not set. 未分类 has one too. Not synced.</summary>
+    /// <summary>Where the library's files are uploaded to unless a media streams from its own; null = not set. Not synced.</summary>
+    public void SetLocations(string id, LibraryLocations locations)
+    {
+        RequireNotUnsorted(id);
+        Execute("UPDATE Library SET StreamingStorageId = $streaming, ImageStorageId = $image, AudioStorageId = $audio, SubtitleStorageId = $subtitle WHERE Id = $id",
+            ("$id", id), ("$streaming", Blank(locations.Streaming)), ("$image", Blank(locations.Image)), ("$audio", Blank(locations.Audio)),
+            ("$subtitle", Blank(locations.Subtitle)));
+    }
+
+    /// <summary>The library's picture (Primary: the cover); null when it has none.</summary>
+    public string? GetLibraryImage(string id, ImageType type = ImageType.Primary)
+    {
+        using var connection = database.Open();
+        return Scalar(connection, "SELECT Sha256 FROM LibraryImage WHERE LibraryId = $id AND Type = $type ORDER BY Ordinal LIMIT 1",
+            ("$id", id), ("$type", type.ToString())) as string;
+    }
+
+    /// <summary>Sets or (null) removes the library's picture. The image must have an ImageInfo row.</summary>
+    public void SetLibraryImage(string id, string? sha256, ImageType type = ImageType.Primary)
+    {
+        if (sha256 == null)
+            Execute("DELETE FROM LibraryImage WHERE LibraryId = $id AND Type = $type", ("$id", id), ("$type", type.ToString()));
+        else
+            Execute("INSERT INTO LibraryImage (LibraryId, Type, Ordinal, Sha256) VALUES ($id, $type, 0, $sha) " +
+                    "ON CONFLICT (LibraryId, Type, Ordinal) DO UPDATE SET Sha256 = excluded.Sha256",
+                ("$id", id), ("$type", type.ToString()), ("$sha", sha256));
+    }
+
+    /// <summary>Where the library's media stream from; null = not set.</summary>
     public void SetLibraryStreamingStorage(string id, string? storageId) =>
         Execute("UPDATE Library SET StreamingStorageId = $storage WHERE Id = $id", ("$storage", Blank(storageId)), ("$id", id));
 
@@ -576,7 +618,7 @@ public sealed class LibraryStore(ResourceDatabase database)
     private static LibraryRecord ReadLibrary(SqliteDataReader reader) =>
         new(reader.GetString(0), reader.GetString(1),
             Enum.TryParse<LibraryCategory>(reader.GetString(2), out var category) ? category : LibraryCategory.Mixed, reader.GetInt32(3),
-            reader.IsDBNull(4) ? null : reader.GetString(4));
+            Text(reader, 4), Text(reader, 5), Text(reader, 6), Text(reader, 7));
 
     private List<ItemRecord> QueryItems(string sql, params (string Name, object? Value)[] values)
     {
