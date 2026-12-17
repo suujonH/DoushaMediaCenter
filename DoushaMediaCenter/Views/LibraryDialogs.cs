@@ -106,14 +106,11 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
         };
         ShowCover(cover);
 
-        // 未分类 only has a streaming location; it cannot be renamed or deleted.
-        var unsorted = library.Id == LibraryStore.UnsortedId;
-        _name.IsEnabled = _category.IsEnabled = !unsorted;
         var ok = new Button { Content = "确定", IsDefault = true, Padding = new Thickness(16, 5), Classes = { "accent" } };
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(16, 5) };
         var delete = new Button
         {
-            Content = "删除", Padding = new Thickness(16, 5), IsVisible = !unsorted, IsEnabled = !hasItems,
+            Content = "删除", Padding = new Thickness(16, 5), IsEnabled = !hasItems,
             Resources = new ResourceDictionary
             {
                 ["ButtonBackground"] = Brush.Parse("#E5484D"), ["ButtonBackgroundPointerOver"] = Brush.Parse("#EC5D5E"),
@@ -142,24 +139,20 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
             {
                 new SettingItem { Header = "名称", Content = _name },
                 new SettingItem { Header = "类别", Content = _category },
+                new SettingItem
+                {
+                    Header = "封面", Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _cover, choose, _removeCover } },
+                },
+                _error,
+                new TextBlock { Text = "存储位置", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 4, 0, 0) },
+                new SettingItem { Header = StorageChoice.Streaming, Content = _streaming },
+                new SettingItem { Header = StorageChoice.Image, Content = _image },
+                new SettingItem { Header = StorageChoice.Audio, Content = _audio },
+                new SettingItem { Header = StorageChoice.Subtitle, Content = _subtitle },
+                buttons,
             },
         };
-        if (!unsorted)
-            rows.Children.Add(new SettingItem
-            {
-                Header = "封面", Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _cover, choose, _removeCover } },
-            });
-        rows.Children.Add(_error);
-        rows.Children.Add(new TextBlock { Text = "存储位置", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 4, 0, 0) });
-        rows.Children.Add(new SettingItem { Header = StorageChoice.Streaming, Content = _streaming });
-        if (!unsorted)
-        {
-            rows.Children.Add(new SettingItem { Header = StorageChoice.Image, Content = _image });
-            rows.Children.Add(new SettingItem { Header = StorageChoice.Audio, Content = _audio });
-            rows.Children.Add(new SettingItem { Header = StorageChoice.Subtitle, Content = _subtitle });
-        }
         buttons.Margin = new Thickness(0, 8, 0, 0);
-        rows.Children.Add(buttons);
         Content = rows;
         Opened += (_, _) =>
         {
