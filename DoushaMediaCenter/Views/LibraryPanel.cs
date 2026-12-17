@@ -229,7 +229,7 @@ public sealed class LibraryPanel : UserControl
         // Encoding reports progress all the time: an unchanged tree is left alone, with its selection, drag and menu.
         var content = JsonSerializer.Serialize(libraries) + string.Join('\n', items.Select(i => JsonSerializer.Serialize(new object?[]
         {
-            i.Id, i.LibraryId, i.ParentId, i.Kind, i.Name, i.SortName, i.SortOrder, i.Year, i.Number, i.StreamingStorageId, i.ArchiveFolder, i.DateModified,
+            i.Id, i.LibraryId, i.ParentId, i.Kind, i.Name, i.SortName, i.SortOrder, i.Number, i.StreamingStorageId, i.ArchiveFolder, i.DateModified,
             sources.GetValueOrDefault(i.Id), sources.TryGetValue(i.Id, out var file) && transcoded.Contains(file),
             file != null && streams.TryGetValue(file, out var stream) ? stream.Tags : null,
         })));
@@ -254,7 +254,7 @@ public sealed class LibraryPanel : UserControl
         {
             var isNew = _knownLibraries.Add(library.Id);
             var node = new LibraryNode(library, null, null) { IsExpanded = _expanded.Contains(library.Id) || isNew };
-            AddChildren(node, library.Id, null, byParent, sources, transcoded, streams);
+            AddChildren(node, library.Id, null, byParent, sources, streams);
             _roots.Add(node);
         }
         _empty.IsVisible = _roots.Count == 0;
@@ -269,21 +269,17 @@ public sealed class LibraryPanel : UserControl
     }
 
     private void AddChildren(LibraryNode parent, string libraryId, string? parentId, ILookup<(string, string?), ItemRecord> byParent,
-        Dictionary<string, string> sources, HashSet<string> transcoded, IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> streams)
+        Dictionary<string, string> sources, IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> streams)
     {
         foreach (var item in byParent[(libraryId, parentId)])
         {
-            string? detail = null;
-            if (item.Kind is ItemKind.Video or ItemKind.Audio)
-                detail = !sources.TryGetValue(item.Id, out var sha) ? "无文件" : transcoded.Contains(sha) ? null : "未转码";
-            if (item.Year is { } year && item.Kind is ItemKind.Collection or ItemKind.Video)
-                detail = detail == null ? year.ToString() : $"{year} · {detail}";
+            var detail = item.Kind is ItemKind.Video or ItemKind.Audio && !sources.ContainsKey(item.Id) ? "无文件" : null;
             var node = new LibraryNode(null, item, detail)
             {
                 IsExpanded = _expanded.Contains(item.Id),
                 Streams = sources.TryGetValue(item.Id, out var source) && streams.TryGetValue(source, out var stream) ? stream.Tags : [],
             };
-            AddChildren(node, libraryId, item.Id, byParent, sources, transcoded, streams);
+            AddChildren(node, libraryId, item.Id, byParent, sources, streams);
             parent.Children.Add(node);
         }
     }
