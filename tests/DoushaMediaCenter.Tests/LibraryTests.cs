@@ -211,6 +211,7 @@ public sealed class LibraryTests : IDisposable
         Assert.Equal("库", LibraryNode.ListLevel(LibraryNode.PathTo([library], n => n.File == "d")).Title);
         Assert.Equal(["库", "剧", "季", "集2"], LibraryNode.PathTo([library], n => n.File == "b").Select(n => n.Title));
         Assert.Empty(LibraryNode.PathTo([library], n => n.File == "x"));
+        Assert.Equal(["电影", "季"], LibraryNode.Topmost([movie, movie.Children[0], season.Children[1], season]).Select(n => n.Title));
     }
 
     [Fact]

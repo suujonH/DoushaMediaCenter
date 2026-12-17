@@ -50,7 +50,7 @@ public sealed class LibraryPanel : UserControl
     public LibraryPanel(LibraryService service)
     {
         _service = service;
-        _tree = new TreeView { ItemsSource = _roots, Background = Brushes.Transparent, SelectionMode = SelectionMode.Single };
+        _tree = new TreeView { ItemsSource = _roots, Background = Brushes.Transparent, SelectionMode = SelectionMode.Multiple };
         // Rows are as wide as the panel, so the tags can wrap.
         ScrollViewer.SetHorizontalScrollBarVisibility(_tree, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
         _tree.ItemTemplate = new FuncTreeDataTemplate<LibraryNode>((node, _) => NodeView(node), node => node.Children);
@@ -66,13 +66,25 @@ public sealed class LibraryPanel : UserControl
         _tree.ContextMenu = BuildContextMenu();
         _tree.SelectionChanged += (_, _) =>
         {
-            if (!_reloading && !_revealing)
-                Choose(Selected);
+            if (_reloading || _revealing)
+                return;
+            // Several nodes are added and removed one by one: the list follows once, when all of it is done.
+            if (!_severalChosen && SelectedNodes().Count <= 1)
+                ChooseSelected();
+            else if (!_choosing)
+            {
+                _choosing = true;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_choosing)
+                        ChooseSelected();
+                });
+            }
         };
         // A node selected from the list is chosen when it is clicked: the selection itself does not change then.
         _tree.Tapped += (_, e) =>
         {
-            if (_revealed && NodeAt(e.Source) is { } node && node == Selected
+            if (_revealed && NodeAt(e.Source) is { } node && node == Selected && e.KeyModifiers == KeyModifiers.None
                 && (e.Source as Visual)?.FindAncestorOfType<Avalonia.Controls.Primitives.ToggleButton>(includeSelf: true) == null)
                 Choose(node);
         };
@@ -145,7 +157,10 @@ public sealed class LibraryPanel : UserControl
         _summary.Text = string.IsNullOrEmpty(status) ? text : $"{text} · {status}";
     }
 
-    private LibraryNode? Selected => _tree.SelectedItem as LibraryNode;
+    /// <summary>The only node selected; null when there is none or more than one.</summary>
+    private LibraryNode? Selected => SelectedNodes() is [var node] ? node : null;
+
+    private List<LibraryNode> SelectedNodes() => _tree.SelectedItems.OfType<LibraryNode>().ToList();
 
     /// <summary>
     /// What the transcode list shows: the files of the chosen library or item and everything under it, null = all. With a
@@ -163,14 +178,38 @@ public sealed class LibraryPanel : UserControl
     // The list showed another video since the last click here.
     private bool _revealed;
     private bool _raising;
-    // The node whose files the list shows: not always the selected one.
-    private string? _listKey;
+    // The nodes whose files the list shows: not always the selected ones.
+    private IReadOnlyList<string> _listKeys = [];
+    // The library they are in when several were chosen: shown when all of them are gone.
+    private string? _listLibrary;
+    private bool _severalChosen, _choosing;
+
+    private List<LibraryNode> ListNodes() => Flatten(_roots).Where(n => _listKeys.Contains(n.Key)).ToList();
+
+    private void ChooseSelected()
+    {
+        _choosing = false;
+        var nodes = SelectedNodes();
+        _severalChosen = nodes.Count > 1;
+        if (!_severalChosen)
+        {
+            Choose(nodes.FirstOrDefault());
+            return;
+        }
+        _revealed = false;
+        _listKeys = nodes.Select(n => n.Key).ToList();
+        _listLibrary = LibraryNode.PathTo(_roots, n => n == nodes[0]).FirstOrDefault()?.Key;
+        RaiseScope();
+        var kinds = nodes.Select(n => n.Kind).Distinct().ToList();
+        Chosen?.Invoke(kinds.Count == 1 ? kinds[0] : LayoutKind.Media, null);
+    }
 
     /// <summary>The user chose a node (null = nothing): the list follows.</summary>
     private void Choose(LibraryNode? node)
     {
         _revealed = false;
-        _listKey = node == null ? null : LibraryNode.ListLevel(LibraryNode.PathTo(_roots, n => n == node)).Key;
+        _listLibrary = null;
+        _listKeys = node == null ? [] : [LibraryNode.ListLevel(LibraryNode.PathTo(_roots, n => n == node)).Key];
         RaiseScope(node is { Item.IsContainer: false } ? node.File ?? "" : null);
         if (node != null)
             Chosen?.Invoke(node.Kind, node.File);
@@ -180,12 +219,11 @@ public sealed class LibraryPanel : UserControl
     public void Reveal(string sha256)
     {
         // The list selects a file as part of following a choice made here.
-        if (_raising || Selected?.File == sha256)
+        if (_raising || SelectedNodes().Any(n => n.File == sha256))
             return;
         _revealed = true;
-        var shown = _listKey == null ? null : Flatten(_roots).FirstOrDefault(n => n.Key == _listKey);
         IReadOnlyList<LibraryNode> path = [];
-        if (shown != null && Flatten([shown]).FirstOrDefault(n => n.File == sha256) is { } near)
+        if (Flatten(ListNodes()).FirstOrDefault(n => n.File == sha256) is { } near)
             path = LibraryNode.PathTo(_roots, n => n == near);
         if (path.Count == 0)
             path = LibraryNode.PathTo(_roots, n => n.File == sha256);
@@ -197,6 +235,7 @@ public sealed class LibraryPanel : UserControl
         try
         {
             _tree.SelectedItem = path[^1];
+            _severalChosen = false;
         }
         finally
         {
@@ -223,18 +262,23 @@ public sealed class LibraryPanel : UserControl
 
     private void RaiseScopeCore(string? file)
     {
-        var node = _listKey == null ? null : Flatten(_roots).FirstOrDefault(n => n.Key == _listKey);
-        if (node == null)
+        var nodes = ListNodes();
+        if (nodes.Count == 0 && _listLibrary is { } library)
         {
-            _listKey = null;
+            (_listKeys, _listLibrary) = ([library], null);
+            nodes = ListNodes();
+        }
+        if (nodes.Count == 0)
+        {
+            _listKeys = [];
             ScopeChanged?.Invoke(null, file);
             return;
         }
         LibraryScope scope;
         try
         {
-            scope = LibraryScope.Of(_service.Store, node.Library?.Id == LibraryStore.UnsortedId,
-                Flatten([node]).Where(n => n.Item != null).Select(n => n.Item!.Id).ToHashSet());
+            scope = LibraryScope.Of(_service.Store, nodes is [{ Kind: LayoutKind.Unsorted }],
+                Flatten(nodes).Where(n => n.Item != null).Select(n => n.Item!.Id).ToHashSet());
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {
@@ -251,8 +295,12 @@ public sealed class LibraryPanel : UserControl
     public void ClearSelection()
     {
         if (_tree.SelectedItem != null)
+        {
             _tree.SelectedItem = null;
-        else if (_listKey != null)
+            if (_choosing)
+                ChooseSelected();
+        }
+        else if (_listKeys.Count > 0)
             Choose(null);
     }
 
@@ -348,7 +396,7 @@ public sealed class LibraryPanel : UserControl
         _shown = content.Text;
         var (libraries, items, sources, transcoded, streams, _, _) = content;
 
-        var selectedKey = Selected?.Key;
+        var selectedKeys = SelectedNodes().Select(n => n.Key).ToHashSet();
         foreach (var node in Flatten(_roots))
         {
             if (node.IsExpanded)
@@ -373,8 +421,9 @@ public sealed class LibraryPanel : UserControl
         var missing = items.Count(i => i.Kind == ItemKind.Video && !sources.ContainsKey(i.Id));
         var pending = items.Count(i => i.Kind == ItemKind.Video && sources.TryGetValue(i.Id, out var s) && !transcoded.Contains(s));
         SetSummary($"{libraries.Count} 个库 · {items.Count} 个项目 · {videos - missing} 个视频" + (missing > 0 ? $" · {missing} 个无文件" : "") + (pending > 0 ? $"（{pending} 个未转码，发布时跳过）" : ""));
-        if (selectedKey != null && Flatten(_roots).FirstOrDefault(n => n.Key == selectedKey) is { } again)
-            _tree.SelectedItem = again;
+        foreach (var again in Flatten(_roots).Where(n => selectedKeys.Contains(n.Key)).ToList())
+            _tree.SelectedItems.Add(again);
+        _severalChosen = SelectedNodes().Count > 1;
         _reloading = false;
         RaiseScope();
     }
@@ -431,7 +480,7 @@ public sealed class LibraryPanel : UserControl
         var addSession = Item("添加分组…", n => AddMedia(n, null, add: ItemKind.Session));
         var addVideo = Item("添加视频…", n => AddMedia(n, null, add: ItemKind.Video));
         var file = Item("添加媒体…", n => AddMedia(null, null, FilesOf(n!)));
-        var bitrate = Item("设置码率…", n => _ = SetBitrateAsync(n!));
+        var bitrate = Item("设置码率…", async _ => await SetBitrateAsync(SelectedNodes()));
         var streaming = new MenuItem { Header = "流媒体存储" };
         menu.Items.Add(streaming);
         var episodes = Item("更新分集", n => _ = UpdateEpisodesAsync(n));
@@ -442,12 +491,23 @@ public sealed class LibraryPanel : UserControl
             if (n != null)
                 Edit(n);
         });
-        var delete = Item("删除…", n => _ = DeleteAsync(n));
+        var delete = Item("删除…", async _ => await DeleteAsync(SelectedNodes()));
         Control[] blankItems = [newLibrary, blankLine, publish];
         Control[] libraryItems = [addToLibrary, properties];
         Control[] itemItems = [addSession, addVideo, file, bitrate, episodes, streaming, archive, itemLine1, edit, delete];
         menu.Opening += (_, e) =>
         {
+            var several = SelectedNodes();
+            if (several.Count > 1)
+            {
+                // Only what can be done to all of them.
+                foreach (var c in blankItems.Concat(libraryItems).Concat(itemItems))
+                    c.IsVisible = c == bitrate || c == itemLine1 || c == delete;
+                bitrate.IsEnabled = VideosOf(several).Count > 0;
+                delete.IsEnabled = several.All(s => s.Item != null);
+                return;
+            }
+            delete.IsEnabled = true;
             var n = Selected;
             if (n is { Kind: LayoutKind.Unsorted })
             {
@@ -468,7 +528,7 @@ public sealed class LibraryPanel : UserControl
             // Its videos are filed.
             file.IsVisible = unsorted;
             file.IsEnabled = FilesOf(n).Count > 0;
-            bitrate.IsEnabled = VideosOf(n).Count > 0;
+            bitrate.IsEnabled = VideosOf([n]).Count > 0;
             streaming.IsVisible = !unsorted;
             // Streaming storage applies to a media (Collection) or a top-level Video.
             streaming.IsEnabled = n.Item.Kind == ItemKind.Collection || n.Item is { Kind: ItemKind.Video, ParentId: null };
@@ -619,11 +679,14 @@ public sealed class LibraryPanel : UserControl
         });
     }
 
-    private async Task DeleteAsync(LibraryNode? node)
+    private async Task DeleteAsync(IReadOnlyList<LibraryNode> chosen)
     {
-        if (node?.Item == null || TopLevel.GetTopLevel(this) is not Window owner)
+        // What is under another chosen one goes with it.
+        var nodes = LibraryNode.Topmost(chosen);
+        if (nodes.Count == 0 || nodes.Any(n => n.Item == null) || TopLevel.GetTopLevel(this) is not Window owner)
             return;
-        await DeleteVideos.ItemsAsync(owner, $"“{node.Title}”" + (node.Children.Count > 0 ? "及其子项目" : ""), [node.Key]);
+        await DeleteVideos.ItemsAsync(owner, (nodes.Count == 1 ? $"“{nodes[0].Title}”" : $"选中的 {nodes.Count} 个条目")
+            + (nodes.Any(n => n.Children.Count > 0) ? "及其子项目" : ""), nodes.Select(n => n.Key).ToList());
     }
 
     private IList<LibraryNode> SiblingsOf(LibraryNode node) =>
@@ -636,15 +699,15 @@ public sealed class LibraryPanel : UserControl
     /// <summary>The files of the node and of everything under it.</summary>
     private static List<string> FilesOf(LibraryNode node) => Flatten([node]).Select(n => n.File).OfType<string>().Distinct().ToList();
 
-    private static List<string> VideosOf(LibraryNode node) =>
-        Flatten([node]).Where(n => n.Item?.Kind == ItemKind.Video).Select(n => n.File).OfType<string>().Distinct().ToList();
+    private static List<string> VideosOf(IEnumerable<LibraryNode> nodes) =>
+        Flatten(nodes).Where(n => n.Item?.Kind == ItemKind.Video).Select(n => n.File).OfType<string>().Distinct().ToList();
 
     /// <summary>The videos' files on this computer or in the archive, to be tested and encoded like dropped ones.</summary>
     public event Action<IReadOnlyList<string>>? BitrateWanted;
 
-    private async Task SetBitrateAsync(LibraryNode node)
+    private async Task SetBitrateAsync(IReadOnlyList<LibraryNode> nodes)
     {
-        var videos = VideosOf(node);
+        var videos = VideosOf(nodes);
         var paths = await Task.Run(() => videos.Select(App.Current.Transcode.LocateSource).Where(File.Exists).OfType<string>().ToList());
         if (paths.Count < videos.Count)
             SetSummary($"{videos.Count - paths.Count} 个视频在本机和归档目录中都没有文件");
@@ -846,6 +909,10 @@ public sealed class LibraryNode(LibraryRecord? library, ItemRecord? item, string
         }
         return [];
     }
+
+    /// <summary>Those that are not under another one of them.</summary>
+    public static IReadOnlyList<LibraryNode> Topmost(IReadOnlyList<LibraryNode> nodes) =>
+        nodes.Where(n => !nodes.Any(other => other != n && PathTo(other.Children, c => c == n).Count > 0)).ToList();
 
     /// <summary>
     /// The node whose files are listed when the last one of <paramref name="path"/> is chosen: a library, 媒体 or 分组
