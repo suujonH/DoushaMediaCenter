@@ -316,9 +316,9 @@ public partial class TranscodePanel : UserControl
     }
 
     /// <summary>How fast the job is encoded on this computer right now; null if it is not, or a worker does it (Running).</summary>
-    private static double? EncodeRate(TranscodeJobRecord job) =>
+    private static (double? Speed, double? Fps) EncodeRate(TranscodeJobRecord job) =>
         job.State != JobState.Running && job.Stage(JobStage.Transcode).State == StageState.Running
-            ? QualityProbeTask.ActiveOf(job.Sha256).FirstOrDefault(t => t.Scope == ProbeScope.Full)?.Live.Rate : null;
+            && QualityProbeTask.ActiveOf(job.Sha256).FirstOrDefault(t => t.Scope == ProbeScope.Full) is { } task ? (task.Live.Rate, task.Fps) : default;
 }
 
 /// <summary>One job as shown in the list; updated in place on reload.</summary>
@@ -332,12 +332,12 @@ public sealed class JobRow : INotifyPropertyChanged
     private TranscodeJobRecord _record;
     private string? _worker;
     private (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) _output;
-    private double? _rate;
+    private (double? Speed, double? Fps) _rate;
 
-    /// <param name="rate">Realtime multiplier of the last second, when encoded on this computer.</param>
+    /// <param name="rate">Realtime multiplier of the last second and converted frame rate, when encoded on this computer.</param>
     public JobRow(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
         (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams, IReadOnlyList<StreamBar> bars,
-        double? rate = null)
+        (double? Speed, double? Fps) rate = default)
     {
         _rate = rate;
         _output = output;
@@ -446,7 +446,7 @@ public sealed class JobRow : INotifyPropertyChanged
     public string SpeedText => Active switch
     {
         null => "",
-        { SpeedIsMultiplier: true } a => RateText(a.State == StageState.Paused ? 0 : _rate ?? a.Speed ?? 0, _record.FrameRate),
+        { SpeedIsMultiplier: true } a => RateText(a.State == StageState.Paused ? 0 : _rate.Speed ?? a.Speed ?? 0, _rate.Fps ?? _record.FrameRate),
         { Speed: > 0 and var bytes } => Library.Size.Format((long)bytes) + "/s",
         _ => "0B/s",
     };
@@ -471,7 +471,7 @@ public sealed class JobRow : INotifyPropertyChanged
 
     public void Update(TranscodeJobRecord record, IReadOnlyDictionary<string, string> workers,
         (string? OutputId, IReadOnlyList<OutputVmaf>? Vmaf) output, IReadOnlyList<StreamTag> streams, IReadOnlyList<StreamBar> bars,
-        double? rate = null)
+        (double? Speed, double? Fps) rate = default)
     {
         _rate = rate;
         _output = output;

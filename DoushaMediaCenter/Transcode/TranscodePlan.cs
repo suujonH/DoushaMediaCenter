@@ -15,7 +15,9 @@ public sealed record TranscodePlan(
     bool Deinterlace);
 
 /// <param name="Id">Box height and codec, e.g. "1080-h265".</param>
-public sealed record VideoRung(string Id, string Codec, int Width, int Height, double Crf, int MaxKbps);
+/// <param name="Fps">Constant frame rate to convert to; null (not written) keeps the source's frames and times.</param>
+public sealed record VideoRung(string Id, string Codec, int Width, int Height, double Crf, int MaxKbps,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Fps = null);
 
 /// <param name="TrackIndex">Ordinal among the source's audio streams (ffmpeg 0:a:N).</param>
 public sealed record AudioRendition(
@@ -27,10 +29,11 @@ public sealed record SubtitleRendition(int TrackIndex, string Format);
 
 /// <summary>What the planner needs to know about a source, from MediaInfo/AudioInfo/SubtitleInfo.</summary>
 /// <param name="BitRate">Video bit rate in bit/s; 0 if unknown.</param>
+/// <param name="FrameRate">The average one when <paramref name="VariableFrameRate"/>; null if unknown.</param>
 public sealed record SourceInfo(
     int Width, int Height, int Rotation, long BitRate, string? PixelFormat,
     IReadOnlyList<SourceAudio> Audio, IReadOnlyList<SourceSubtitle> Subtitles, long? DurationMs = null,
-    bool Interlaced = false, string? ColorTransfer = null);
+    bool Interlaced = false, string? ColorTransfer = null, double? FrameRate = null, bool VariableFrameRate = false);
 
 /// <param name="BitRate">bit/s; 0 if unknown.</param>
 public sealed record SourceAudio(int TrackIndex, int Channels, long BitRate, string? Language);

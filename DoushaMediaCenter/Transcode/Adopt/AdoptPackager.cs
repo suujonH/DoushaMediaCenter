@@ -186,7 +186,7 @@ public static class AdoptPackager
                     Codec = rung.Codec,
                     Width = w,
                     Height = h,
-                    FrameRate = Math.Round(video.FrameRate, 3),
+                    FrameRate = Math.Round(rung.Fps ?? video.FrameRate, 3),
                     BitRate = m.BitRate,
                     PeakBitRate = m.PeakBitRate,
                     Key = Key(m.File),

@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 
 namespace DoushaMediaCenter.Transcode;
 
-/// <summary>Reads and edits the CRF of each video rung inside a plan JSON without touching anything else.</summary>
+/// <summary>Reads and edits the CRF and frame rate of each video rung inside a plan JSON without touching anything else.</summary>
 public static class PlanCrf
 {
     private static readonly JsonSerializerOptions Write = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -39,11 +39,29 @@ public static class PlanCrf
         return root.ToJsonString(Write);
     }
 
-    /// <summary>Copies crf by rung Id from the old plan into the new one; rungs missing from the old plan keep theirs.</summary>
+    /// <summary>Sets the frame rate of all rungs; null removes it.</summary>
+    public static string ApplyFps(string planJson, double? fps)
+    {
+        var root = JsonNode.Parse(planJson)?.AsObject() ?? throw new JsonException("计划不是对象");
+        foreach (var rung in (root["video"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            if (fps is { } f)
+                rung["fps"] = f;
+            else
+                rung.Remove("fps");
+        }
+        return root.ToJsonString(Write);
+    }
+
+    /// <summary>
+    /// Copies crf by rung Id and the frame rate from the old plan into the new one; rungs missing from the old plan keep their crf.
+    /// </summary>
     public static string CarryOver(string? oldPlanJson, string newPlanJson)
     {
         if (string.IsNullOrEmpty(oldPlanJson) || Read(oldPlanJson) is not { } old)
             return newPlanJson;
+        if (old.Video.FirstOrDefault(v => v.Fps != null) is { } converted)
+            newPlanJson = ApplyFps(newPlanJson, converted.Fps);
         var crfs = old.Video.ToDictionary(v => v.Id, v => v.Crf);
         return crfs.Count == 0 ? newPlanJson : Apply(newPlanJson, crfs);
     }

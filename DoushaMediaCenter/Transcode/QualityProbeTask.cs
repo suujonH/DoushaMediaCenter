@@ -45,7 +45,7 @@ public sealed class QualityProbeTask : TrackedTask
 
     public override string? MediaName { get; }
     public override string? MediaSha256 => Key.Sha256;
-    public override string StageName => $"{StageKey} {_rung.Height}p CRF {Key.Crf}";
+    public override string StageName => $"{StageKey} {_rung.Height}p CRF {Key.Crf}{FrameRates.Label(_rung.Fps)}";
 
     /// <summary>Another quality is the same stage done again.</summary>
     internal override string StageKey => Scope == ProbeScope.Sample ? "测试画质" : "编码";
@@ -53,6 +53,9 @@ public sealed class QualityProbeTask : TrackedTask
     public QualityKey Key { get; }
 
     public ProbeScope Scope { get; }
+
+    /// <summary>The frame rate converted to; null when the source's is kept.</summary>
+    public double? Fps => _rung.Fps;
 
     /// <summary>What a whole-file encode has produced so far.</summary>
     public LiveProbe Live { get; } = new();

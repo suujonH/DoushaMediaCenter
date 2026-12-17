@@ -34,9 +34,9 @@ public static class QualityProbe
         new(51, 983040, 36864, 184320, 300000, 300000), new(52, 2073600, 36864, 184320, 300000, 300000),
     ];
 
-    /// <summary>Stable id of the quality: codec, size, cap, x26x preset, segment seconds, deinterlace, tonemap.</summary>
+    /// <summary>Stable id of the quality: codec, size, cap, x26x preset, segment seconds, deinterlace, tonemap and the frame rate if converted.</summary>
     public static string QualityId(TranscodePlan plan, VideoRung rung) =>
-        string.Create(Inv, $"{rung.Codec}|{rung.Width}x{rung.Height}|{rung.MaxKbps}|{plan.Preset}|{plan.SegmentSeconds}|{(plan.Deinterlace ? 1 : 0)}|{(plan.TonemapHdr ? 1 : 0)}");
+        string.Create(Inv, $"{rung.Codec}|{rung.Width}x{rung.Height}|{rung.MaxKbps}|{plan.Preset}|{plan.SegmentSeconds}|{(plan.Deinterlace ? 1 : 0)}|{(plan.TonemapHdr ? 1 : 0)}{FrameRates.IdPart(rung.Fps)}");
 
     /// <summary>Display, e.g. "1080p · H.265 · 上限 6,000 kbps".</summary>
     public static string QualityName(VideoRung rung)
@@ -45,6 +45,16 @@ public static class QualityProbe
         var codec = rung.Codec switch { "h265" => "H.265", "h264" => "H.264", var c => c.ToUpperInvariant() };
         var cap = rung.MaxKbps > 0 ? $"上限 {rung.MaxKbps.ToString("N0", Inv)} kbps" : "不限码率";
         return $"{size} · {codec} · {cap}";
+    }
+
+    /// <summary>Picture height, codec and their name ("1080p H.265") of a <see cref="QualityId"/>.</summary>
+    internal static (int Height, string Codec, string Name) SizeOf(string qualityId)
+    {
+        var parts = qualityId.Split('|');
+        var size = parts.Length > 1 ? parts[1].Split('x') : [];
+        var height = size.Length == 2 && int.TryParse(size[1], NumberStyles.Integer, Inv, out var h) ? h : 0;
+        var codec = parts[0] switch { "h265" => "H.265", "h264" => "H.264", var c => c.ToUpperInvariant() };
+        return (height, codec, height > 0 ? $"{height}p {codec}" : codec);
     }
 
     /// <summary>
@@ -65,7 +75,7 @@ public static class QualityProbe
         var hevc = rung.Codec != "h264";
         if (gpu && !await HasNvencAsync(hevc, ct))
             throw new InvalidOperationException("没有可用的 NVENC");
-        var fps = !gpu && !hevc ? await ProbeFpsAsync(source, ct) : 30;
+        var fps = !gpu && !hevc ? rung.Fps ?? await ProbeFpsAsync(source, ct) : 30;
         var encodeArgs = gpu ? GpuArgs(plan, rung, crf) : CpuArgs(plan, rung, crf, fps);
         var chain = FilterChain(plan, rung, encoder);
         const double encodeShare = 0.5;
@@ -80,8 +90,8 @@ public static class QualityProbe
             if (scope == ProbeScope.Full)
             {
                 var key = new QualityKey(sha256, QualityId(plan, rung), crf, encoder);
-                Task<ProbeFrame[]> Encode() => RunFullAsync(source, plan, chain, encodeArgs, hevc ? TenBit : EightBit, temp, key,
-                    rung.MaxKbps, duration, live ?? new LiveProbe(), onProgress, ct);
+                Task<ProbeFrame[]> Encode() => RunFullAsync(source, plan, rung, encodeArgs, hevc ? TenBit : EightBit, temp, key,
+                    duration, live ?? new LiveProbe(), onProgress, ct);
                 ProbeFrame[] all;
                 try
                 {
@@ -148,7 +158,7 @@ public static class QualityProbe
                 try
                 {
                     Task<float[]> Measure() => GpuVmafAsync(source, Path.Combine(temp, encoded), plan, chain, vmafFormat,
-                        (start, length), log, temp, sizes[k].Count, VmafProgress, ct);
+                        (start, length), log, temp, sizes[k].Count, VmafProgress, ct, converted: rung.Fps != null);
                     // An NVENC probe already holds the GPU slot.
                     scores = gpu ? await Measure()
                         : await EditService.RunOnGpuAsync(Measure, () => VmafProgress(0), ct);
@@ -200,13 +210,17 @@ public static class QualityProbe
     /// segments are read and compared with the same frames of the source at once; <paramref name="live"/> follows. What a crash
     /// or restart left in <paramref name="temp"/> is taken up: the encoder goes on behind the last closed segment.
     /// </summary>
-    private static async Task<ProbeFrame[]> RunFullAsync(string source, TranscodePlan plan, string chain, List<string> encodeArgs,
-        string format, string temp, QualityKey key, int maxKbps, double duration, LiveProbe live, Action<double, string> onProgress,
+    private static async Task<ProbeFrame[]> RunFullAsync(string source, TranscodePlan plan, VideoRung rung, List<string> encodeArgs,
+        string format, string temp, QualityKey key, double duration, LiveProbe live, Action<double, string> onProgress,
         CancellationToken ct)
     {
         // An NVENC probe already holds the GPU slot.
         var gpu = key.Encoder == ProbeEncoder.Gpu;
+        var chain = FilterChain(plan, rung, key.Encoder);
         var first = await FirstFrameTimeAsync(source, ct);
+        // Converted frames lie on whole multiples of 1/fps of the source's clock: they are told apart by that number.
+        if (rung.Fps is { } converted)
+            first = NumberOf(first, converted) / converted;
         var measures = HasVmafTool();
         if (!measures)
             Log.Warning("Quality", $"VMAF 未能计算：没有 {VmafTool}");
@@ -222,7 +236,7 @@ public static class QualityProbe
             Log.Info("Quality", $"从 {BitrateMath.FormatTime(work.Frames[^1].Time)} 继续整片转码 {Path.GetFileName(source)}");
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        live.Start(key, maxKbps, duration, measures, work.Frames, compared > 0 ? parts[compared - 1].Start + parts[compared - 1].Count : 0);
+        live.Start(key, rung.MaxKbps, duration, measures, work.Frames, compared > 0 ? parts[compared - 1].Start + parts[compared - 1].Count : 0);
         var encode = Task.CompletedTask;
         if (work.Total == null)
         {
@@ -233,7 +247,15 @@ public static class QualityProbe
                 // Halfway to the next frame. -copyts keeps the source's clock, so all runs share one time line.
                 var (before, last) = (work.Frames[^2].Time, work.Frames[^1].Time);
                 from = last + (last - before) / 2;
-                args.AddRange(["-copyts", "-start_at_zero", "-ss", from.ToString("0.######", Inv)]);
+                var seek = from;
+                if (rung.Fps is { } fps)
+                {
+                    var next = NumberOf(last, fps) + 1;
+                    from = next / fps;
+                    seek = Math.Max(0, from - LeadIn);
+                    chain = FilterChain(plan, rung, key.Encoder, (next, null));
+                }
+                args.AddRange([.. SourceClock, "-ss", seek.ToString("0.######", Inv)]);
                 encodeArgs = ContinueKeyframes(encodeArgs, plan, 2 * last - before - work.Frames[0].Time, last - before);
             }
             args.AddRange(["-i", source, "-filter_complex", $"[0:V:0]{chain}[e]", "-map", "[e]", "-an", "-sn", "-dn",
@@ -274,7 +296,7 @@ public static class QualityProbe
                     if (parts.Count == 0 && sizes.Count > 0)
                         shift = sizes[0].Time - first;
                     if (resumed > 0 && parts.Count == resumed && sizes.Count > 0)
-                        CheckGap(work.Frames, sizes[0].Time);
+                        CheckGap(work.Frames, sizes[0].Time, rung.Fps != null);
                     var frames = sizes.Select(p => new ProbeFrame(p.Time - shift, p.Size, float.NaN)).ToList();
                     live.Add(frames);
                     work.AddPart(frames);
@@ -335,8 +357,8 @@ public static class QualityProbe
             Log.Warning("Quality", "分段 VMAF 不可用，改为整片计算");
             try
             {
-                Task<float[]> Whole() => GpuVmafAsync(source, Path.Combine(temp, FullFile), plan, chain, format, null, "full.json", temp,
-                    file.Count, secs => onProgress(0.5 + 0.5 * Math.Min(1, secs / duration), "计算 VMAF"), ct);
+                Task<float[]> Whole() => GpuVmafAsync(source, Path.Combine(temp, FullFile), plan, FilterChain(plan, rung, key.Encoder), format, null, "full.json", temp,
+                    file.Count, secs => onProgress(0.5 + 0.5 * Math.Min(1, secs / duration), "计算 VMAF"), ct, converted: rung.Fps != null);
                 vmaf = gpu ? await Whole() : await EditService.RunOnGpuAsync(Whole, () => onProgress(0.5, "等待其他 GPU 任务"), ct);
             }
             catch (InvalidOperationException e)
@@ -360,13 +382,22 @@ public static class QualityProbe
             var after = live.Count > last + 1 ? live.TimeOf(last + 1) : 2 * live.TimeOf(last) - live.TimeOf(last - 1);
             // ffmpeg counts the length from the first frame it keeps, not from the start asked for.
             var length = (live.TimeOf(last) + after) / 2 - live.TimeOf(begin);
+            var reference = chain;
+            if (rung.Fps is { } fps)
+            {
+                // The source frame a converted frame shows may lie before it, and the one that ends it behind it.
+                var (a, b) = (NumberOf(live.TimeOf(begin), fps), NumberOf(live.TimeOf(begin), fps) + count);
+                reference = FilterChain(plan, rung, key.Encoder, (a, b));
+                start = Math.Max(0, a / fps - LeadIn);
+                length = b / fps + LeadIn - start;
+            }
             var name = $"c{from.ToString(Inv)}";
             await File.WriteAllLinesAsync(Path.Combine(temp, name + ".txt"),
                 Enumerable.Range(from, to - from).Select(i => $"file '{PartFile(i)}'"), stop.Token);
             try
             {
-                Task<float[]> Measure() => GpuVmafAsync(source, Path.Combine(temp, PartFile(from)), plan, chain, format,
-                    (start, length), name + ".json", temp, count, _ => { }, stop.Token, name + ".txt", modes);
+                Task<float[]> Measure() => GpuVmafAsync(source, Path.Combine(temp, PartFile(from)), plan, reference, format,
+                    (start, length), name + ".json", temp, count, _ => { }, stop.Token, name + ".txt", modes, converted: rung.Fps != null);
                 var scores = gpu ? await Measure() : await EditService.RunOnGpuAsync(Measure, () => { }, stop.Token);
                 // VMAF's motion needs the frame before: the first one of a batch has none and would score too low.
                 if (from > 0)
@@ -394,11 +425,20 @@ public static class QualityProbe
         return args;
     }
 
+    /// <summary>Seconds read before (and after) a part of a converted source; a picture that stands still longer makes the part fail.</summary>
+    private const double LeadIn = 5;
+
+    /// <summary>Times as in the whole file, also behind a seek.</summary>
+    private static readonly string[] SourceClock = ["-copyts", "-start_at_zero"];
+
+    internal static long NumberOf(double time, double fps) => (long)Math.Round(time * fps, MidpointRounding.AwayFromZero);
+
     /// <summary>Guards against a source that cannot be read on from where the encode stopped: no film with a hole.</summary>
-    private static void CheckGap(List<ProbeFrame> done, double next)
+    /// <param name="constant">Converted to a constant frame rate: exactly the next frame must follow.</param>
+    private static void CheckGap(List<ProbeFrame> done, double next, bool constant)
     {
         var (before, last) = (done[^2].Time, done[^1].Time);
-        if (next <= last || next - last > Math.Max(1, 5 * (last - before)))
+        if (next <= last || next - last > (constant ? 1.5 * (last - before) : Math.Max(1, 5 * (last - before))))
             throw new CannotContinueException($"无法从 {BitrateMath.FormatTime(last)} 继续");
     }
 
@@ -494,7 +534,7 @@ public static class QualityProbe
     }
 
     internal static List<string> GpuVmafArgs(string source, string encoded, string chain, string format,
-        (double Start, double Length)? range, string log, VmafSource mode, string? list = null)
+        (double Start, double Length)? range, string log, VmafSource mode, string? list = null, bool converted = false)
     {
         string[] decode = ["-hwaccel", "cuda", "-hwaccel_device", "cu"];
         string[] keep = ["-hwaccel_output_format", "cuda"];
@@ -507,6 +547,8 @@ public static class QualityProbe
             args.AddRange(decode);
             if (mode == VmafSource.Direct)
                 args.AddRange(keep);
+            if (converted && list != null)
+                args.AddRange(SourceClock);
             AddRange(args, range);
             args.AddRange(["-i", source]);
         }
@@ -523,9 +565,12 @@ public static class QualityProbe
     }
 
     /// <summary>The normal ffmpeg's side of <see cref="VmafSource.Piped"/>.</summary>
-    internal static List<string> PipeArgs(string source, string chain, string format, (double Start, double Length)? range)
+    internal static List<string> PipeArgs(string source, string chain, string format, (double Start, double Length)? range,
+        bool sourceClock = false)
     {
         List<string> args = ["-hide_banner", "-nostdin", "-v", "error"];
+        if (sourceClock)
+            args.AddRange(SourceClock);
         AddRange(args, range);
         args.AddRange(["-i", source, "-filter_complex", $"[0:V:0]{chain},format={format}[r]", "-map", "[r]",
             "-c:v", "rawvideo", "-f", "nut", "pipe:1"]);
@@ -548,16 +593,17 @@ public static class QualityProbe
     /// </summary>
     /// <param name="list">A concat list to read instead of <paramref name="encoded"/>, its first file.</param>
     /// <param name="known">Remembers the mode that worked, for the next part of the same file.</param>
+    /// <param name="converted">The chain changes the frame rate; with a <paramref name="list"/> it counts on the source's own times.</param>
     internal static async Task<float[]> GpuVmafAsync(string source, string encoded, TranscodePlan plan, string chain, string format,
         (double Start, double Length)? range, string log, string workDir, int frames, Action<double> onSeconds, CancellationToken ct,
-        string? list = null, List<VmafSource>? known = null)
+        string? list = null, List<VmafSource>? known = null, bool converted = false)
     {
         if (!HasVmafTool())
             throw new InvalidOperationException($"没有 {VmafTool}");
         var modes = known?.ToList() ?? [];
         if (modes.Count == 0)
         {
-            if (SourceNeedsNoFilter(plan, format, await ProbePictureAsync(source, ct), await ProbePictureAsync(encoded, ct)))
+            if (!converted && SourceNeedsNoFilter(plan, format, await ProbePictureAsync(source, ct), await ProbePictureAsync(encoded, ct)))
                 modes.Add(VmafSource.Direct);
             if (!plan.TonemapHdr)
                 modes.Add(VmafSource.Filtered);
@@ -571,9 +617,9 @@ public static class QualityProbe
             {
                 // A log left by the previous attempt must not be read as this one's.
                 File.Delete(Path.Combine(workDir, log));
-                List<string> args = [.. Head(), .. GpuVmafArgs(source, encoded, chain, format, range, log, mode, list)];
+                List<string> args = [.. Head(), .. GpuVmafArgs(source, encoded, chain, format, range, log, mode, list, converted)];
                 await RunFfmpegAsync(args, workDir, onSeconds, ct, VmafTool,
-                    mode == VmafSource.Piped ? PipeArgs(source, chain, format, range) : null);
+                    mode == VmafSource.Piped ? PipeArgs(source, chain, format, range, converted && list != null) : null);
                 var scores = ReadFrameVmaf(Path.Combine(workDir, log));
                 if (scores != null && scores.Length == frames)
                 {
@@ -608,12 +654,19 @@ public static class QualityProbe
 
     // ---- Worker argument port (DoushaMedia.Shared/Tools/delogo/encode.py) ----
 
-    /// <summary>encode.py filter_chain; GPU HEVC takes p010le.</summary>
-    internal static string FilterChain(TranscodePlan plan, VideoRung rung, ProbeEncoder encoder)
+    /// <summary>encode.py filter_chain, with the frame rate converted if wanted; GPU HEVC takes p010le.</summary>
+    /// <param name="part">Only these converted frames, by their number on the source's clock.</param>
+    internal static string FilterChain(TranscodePlan plan, VideoRung rung, ProbeEncoder encoder, (long From, long? To)? part = null)
     {
         var parts = new List<string>();
         if (plan.Deinterlace)
             parts.Add(Deinterlace);
+        if (rung.Fps is { } fps)
+        {
+            parts.Add(string.Create(Inv, $"fps={fps:0.###}"));
+            if (part is { } p)
+                parts.Add(string.Create(Inv, $"trim=start_pts={p.From}") + (p.To is { } to ? string.Create(Inv, $":end_pts={to}") : ""));
+        }
         if (plan.TonemapHdr)
             parts.Add(Tonemap);
         var w = rung.Width > 0 ? rung.Width.ToString(Inv) : "-2";

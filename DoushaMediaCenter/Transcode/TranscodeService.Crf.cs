@@ -12,16 +12,30 @@ public sealed partial class TranscodeService
         job.State is JobState.Pending or JobState.Failed or JobState.Canceled && job.Stage(JobStage.Confirm).State != StageState.Done;
 
     /// <summary>Sets the CRF of video rungs (by rung Id) in an unconfirmed job's plan; true when the plan has those values afterwards.</summary>
+    /// <param name="fps">Frame rate of all rungs; null keeps the source's.</param>
+    public bool SetVideoCrfs(string jobId, IReadOnlyDictionary<string, double> crfs, double? fps)
+    {
+        if (crfs.Count == 0)
+            return false;
+        return EditPlan(jobId, plan => PlanCrf.ApplyFps(PlanCrf.Apply(plan, crfs), fps), crfs);
+    }
+
+    /// <summary>Like the other one; the frame rate stays.</summary>
     public bool SetVideoCrfs(string jobId, IReadOnlyDictionary<string, double> crfs)
     {
         if (crfs.Count == 0)
             return false;
+        return EditPlan(jobId, plan => PlanCrf.Apply(plan, crfs), crfs);
+    }
+
+    private bool EditPlan(string jobId, Func<string, string> edit, IReadOnlyDictionary<string, double> crfs)
+    {
         if (Store.Get(jobId) is not { } job || !CanEditPlan(job))
             return false;
         string plan;
         try
         {
-            plan = PlanCrf.Apply(job.Plan, crfs);
+            plan = edit(job.Plan);
         }
         catch (JsonException e)
         {

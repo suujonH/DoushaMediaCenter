@@ -173,6 +173,10 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     public long? RecordedBitRate(string sha256) =>
         _media.LoadSource(sha256)?.BitRate is > 0 and var b ? b : null;
 
+    /// <summary>The video's frame rate as probed when it was added; null if unknown.</summary>
+    public (double? Fps, bool Variable) RecordedFrameRate(string sha256) =>
+        _media.LoadSource(sha256) is { } s ? (s.FrameRate, s.VariableFrameRate) : (null, false);
+
     /// <summary>The file as it is (metadata panel, view only).</summary>
     public IReadOnlyList<Playback.MetadataEntry> DescribeFile(string sha256, string? fileName, string? sourcePath = null) =>
         WithPlaces(_media.Describe(sha256, fileName, DescribeMode.Metadata), sha256, sourcePath);

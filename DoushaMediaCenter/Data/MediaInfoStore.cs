@@ -115,14 +115,16 @@ public sealed class MediaInfoStore(ResourceDatabase database)
         Transcode.SourceInfo? source;
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT Width, Height, Rotation, BitRate, PixelFormat, Duration, Interlaced, ColorTransfer FROM MediaInfo WHERE Sha256 = $sha256";
+            command.CommandText = "SELECT Width, Height, Rotation, BitRate, PixelFormat, Duration, Interlaced, ColorTransfer, " +
+                                  "CAST(FrameRateNum AS REAL) / FrameRateDen, IsVariableFrameRate FROM MediaInfo WHERE Sha256 = $sha256";
             command.Parameters.AddWithValue("$sha256", sha256);
             using var reader = command.ExecuteReader();
             if (!reader.Read())
                 return null;
             source = new Transcode.SourceInfo(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt64(3),
                 reader.GetString(4), [], [], reader.IsDBNull(5) ? null : reader.GetInt64(5),
-                Interlaced: !reader.IsDBNull(6) && reader.GetInt64(6) != 0, ColorTransfer: reader.IsDBNull(7) ? null : reader.GetString(7));
+                Interlaced: !reader.IsDBNull(6) && reader.GetInt64(6) != 0, ColorTransfer: reader.IsDBNull(7) ? null : reader.GetString(7),
+                FrameRate: reader.IsDBNull(8) ? null : reader.GetDouble(8), VariableFrameRate: !reader.IsDBNull(9) && reader.GetInt64(9) != 0);
         }
 
         var audio = new List<Transcode.SourceAudio>();

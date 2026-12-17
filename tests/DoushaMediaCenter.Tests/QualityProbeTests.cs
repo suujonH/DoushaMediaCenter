@@ -568,6 +568,56 @@ public sealed class QualityProbeTests : IDisposable
         Assert.Equal(whole.Average(), r.MeanVmaf!.Value, 0.1);
     }
 
+    /// <summary>Converted, the encode has the new rate and is compared with equally converted frames, segment by segment.</summary>
+    [Theory]
+    [InlineData("24000/1001", 60.0, 0.5, ProbeEncoder.Cpu)]
+    [InlineData("60", 24.0, 0, ProbeEncoder.Cpu)]
+    [InlineData("60", 30.0, 0.5, ProbeEncoder.Gpu)]
+    [InlineData("variable", 30.0, 0, ProbeEncoder.Gpu)]
+    [InlineData("variable", null, 0, ProbeEncoder.Gpu)]
+    public async Task A_converted_frame_rate_is_measured_against_converted_frames(string rate, double? fps, double videoStart, ProbeEncoder encoder)
+    {
+        var clip = Path.Combine(_dir, "rate.mkv");
+        var variable = rate == "variable";
+        // 60 fps with every third to sixth frame of changing stretches left out.
+        if (!await TryRunFfmpeg("-v", "error", "-y", "-itsoffset", videoStart.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "-f", "lavfi", "-i", $"testsrc2=size=640x360:rate={(variable ? "60" : rate)}:duration=40"
+                + (variable ? ",select='not(mod(n,3+mod(floor(n/200),4)))'" : ""),
+                "-f", "lavfi", "-i", "sine=duration=40", "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "aac", clip))
+            return;
+        if (!await HasGpuVmafAsync())
+            return;
+        var rung = Rung("h265", 640, 360, 24, 0) with { Fps = fps };
+        var live = new LiveProbe();
+        var kept = Path.Combine(_dir, "kept.mp4");
+        var r = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), rung, 24, encoder, ProbeScope.Full, 40 + videoStart, (_, _) => { },
+            CancellationToken.None, kept, live: live);
+        Assert.Equal(r.Frames.Select(f => f.Vmaf), live.Take()!.Record!.Frames.Select(f => f.Vmaf));  // no fallback to the whole file
+        Assert.True(r.MeanVmaf > 85, $"VMAF {r.MeanVmaf}");
+        Assert.Equal(videoStart, r.Frames[0].Time, 0.03);
+        if (fps is { } wanted)
+        {
+            Assert.InRange(r.Frames.Length, 40 * wanted - 3, 40 * wanted + 3);
+            Assert.All(r.Frames.Zip(r.Frames.Skip(1)), p => Assert.Equal(1 / wanted, p.Second.Time - p.First.Time, 0.002));
+            // Packaged at the new rate, cut every 6 seconds.
+            var directory = Path.Combine(_dir, "package");
+            var manifest = await DoushaMediaCenter.Transcode.Adopt.AdoptPackager.RunAsync(new("sha", "job", clip, kept, rung, 6, [], [], directory),
+                (_, _) => { }, CancellationToken.None);
+            Assert.Equal(wanted, Assert.Single(manifest.Video).FrameRate);
+            var lengths = File.ReadLines(Directory.EnumerateFiles(directory, rung.Id + ".m3u8", SearchOption.AllDirectories).Single())
+                .Where(l => l.StartsWith("#EXTINF:")).Select(l => double.Parse(l[8..].TrimEnd(','), System.Globalization.CultureInfo.InvariantCulture)).ToList();
+            Assert.Equal(7, lengths.Count);
+            Assert.All(lengths.SkipLast(1), l => Assert.Equal(6, l, 0.001));
+        }
+        var test = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), rung, 24, encoder, ProbeScope.Sample, 40 + videoStart, (_, _) => { },
+            CancellationToken.None);
+        Assert.True(test.MeanVmaf > 85, $"VMAF {test.MeanVmaf}");
+        if (fps is { } f2)
+            Assert.InRange(test.Frames.Length, 10 * f2 - 4, 10 * f2 + 4);
+        Assert.Equal(r.Key, test.Key);
+        Assert.Equal(fps != null, r.Key.Quality.EndsWith("fps"));
+    }
+
     /// <summary>VC-1 in WMV: packets without presentation times, first frame not at 0. A segment one frame off would score about 30.</summary>
     [Fact]
     public async Task A_source_without_presentation_times_is_compared_frame_by_frame()

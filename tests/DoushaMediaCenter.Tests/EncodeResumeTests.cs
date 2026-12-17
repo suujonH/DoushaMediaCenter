@@ -73,13 +73,15 @@ public sealed class EncodeResumeTests : IDisposable
     [InlineData("h265", 0.5, ProbeEncoder.Cpu)]
     [InlineData("h265", 0, ProbeEncoder.Gpu)]
     [InlineData("h264", 0.5, ProbeEncoder.Gpu)]
-    public async Task It_goes_on_where_it_stopped(string codec, double videoStart, ProbeEncoder encoder)
+    [InlineData("h264", 0.5, ProbeEncoder.Cpu, 60.0)]
+    [InlineData("h265", 0, ProbeEncoder.Gpu, 60.0)]
+    public async Task It_goes_on_where_it_stopped(string codec, double videoStart, ProbeEncoder encoder, double? fps = null)
     {
         if (await ClipAsync(videoStart) is not { } clip)
             return;
         var duration = 50 + videoStart;
         Task<QualityRecord> Run(string kept, Action<double, string> progress, CancellationToken ct = default, LiveProbe? live = null) =>
-            QualityProbe.RunAsync("sha", clip, Plan, Rung(codec), 30, encoder, ProbeScope.Full, duration, progress, ct, kept, live: live);
+            QualityProbe.RunAsync("sha", clip, Plan, Rung(codec) with { Fps = fps }, 30, encoder, ProbeScope.Full, duration, progress, ct, kept, live: live);
 
         var whole = Path.Combine(_dir, "whole.mp4");
         QualityRecord expected;
