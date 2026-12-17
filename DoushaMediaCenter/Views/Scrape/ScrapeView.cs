@@ -19,7 +19,7 @@ namespace DoushaMediaCenter.Views.Scrape;
 /// </summary>
 internal sealed class ScrapeView : UserControl
 {
-    private const double CardWidth = 138, PosterHeight = 202;
+    private const double CardWidth = 160, PosterWidth = 138, PosterHeight = 202;
     private const int MaxTags = 30;
 
     private readonly ScrapeSearcher _searcher;
@@ -114,7 +114,7 @@ internal sealed class ScrapeView : UserControl
                     BorderThickness = new Thickness(1, 0, 0, 0), [!Border.BorderBrushProperty] = Ui.Line,
                     Child = new DockPanel
                     {
-                        Margin = new Thickness(14, 0, 0, 0), Width = 300,
+                        Margin = new Thickness(14, 0, 0, 0), Width = 340,
                         Children = { new TextBlock { Text = "来源", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 4, 0, 10) }.Top(), new ScrollViewer { Content = _chosenList } },
                     },
                 }.Right(),
@@ -128,7 +128,7 @@ internal sealed class ScrapeView : UserControl
         AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(FocusPage, DispatcherPriority.Loaded);
     }
 
-    /// <summary>The complete sources in the user's order, whether they are series, and one line per source that failed.</summary>
+    /// <summary>The complete sources as they were chosen, whether they are series, and one line per source that failed.</summary>
     public event Action<IReadOnlyList<FetchedSource>, bool, IReadOnlyList<string>>? Fetched;
 
     public event Action? Canceled;
@@ -271,9 +271,24 @@ internal sealed class ScrapeView : UserControl
                 Width = CardWidth, Spacing = 4,
                 Children =
                 {
-                    new Panel { Children = { Poster(hit, CardWidth, PosterHeight), mark } },
-                    new TextBlock { Text = hit.Result.Title, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 13 },
-                    Ui.Gray(string.Join(" · ", new[] { hit.Result.Year?.ToString(), hit.ProviderName }.OfType<string>())),
+                    new Panel { HorizontalAlignment = HorizontalAlignment.Center, Children = { Poster(hit, PosterWidth, PosterHeight), mark } },
+                    new DockPanel
+                    {
+                        HorizontalSpacing = 4,
+                        Children =
+                        {
+                            Ui.OpenPage(hit.Result.Url).Right(),
+                            new StackPanel
+                            {
+                                Spacing = 4,
+                                Children =
+                                {
+                                    new TextBlock { Text = hit.Result.Title, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 13 },
+                                    Ui.Gray(string.Join(" · ", new[] { hit.Result.Year?.ToString(), hit.ProviderName }.OfType<string>())),
+                                },
+                            },
+                        },
+                    },
                 },
             },
         };
@@ -336,19 +351,15 @@ internal sealed class ScrapeView : UserControl
     private void ShowChosen()
     {
         _chosenList.Children.Clear();
-        for (var i = 0; i < _chosen.Count; i++)
+        foreach (var hit in _chosen)
         {
-            var (hit, at) = (_chosen[i], i);
-            var up = Ui.Sign(Ui.UpPath, "上移", () => _chosen.Move(at, at - 1));
-            var down = Ui.Sign(Ui.DownPath, "下移", () => _chosen.Move(at, at + 1));
-            (up.IsVisible, down.IsVisible) = (at > 0, at < _chosen.Count - 1);
             _chosenList.Children.Add(new DockPanel
             {
                 HorizontalSpacing = 10,
                 Children =
                 {
                     Poster(hit, 48, 70).Left(),
-                    new StackPanel { Orientation = Orientation.Horizontal, Children = { up, down, Ui.Sign(Ui.CrossPath, "移除", () => _chosen.Remove(hit)) } }.Right(),
+                    new StackPanel { Orientation = Orientation.Horizontal, Children = { Ui.OpenPage(hit.Result.Url), Ui.Sign(Ui.CrossPath, "移除", () => _chosen.Remove(hit)) } }.Right(),
                     new StackPanel
                     {
                         VerticalAlignment = VerticalAlignment.Center, Spacing = 2,

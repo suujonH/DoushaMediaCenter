@@ -12,8 +12,8 @@ internal sealed class ScrapeWindow : ChromeWindow
     public ScrapeWindow(LibraryService service, IReadOnlyList<string> tags)
     {
         Title = "添加来源";
-        Width = 1120;
-        Height = 720;
+        Width = 1320;
+        Height = 760;
         MinWidth = 760;
         MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;

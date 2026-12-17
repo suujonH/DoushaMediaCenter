@@ -48,7 +48,15 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
     private IReadOnlyDictionary<string, ItemFieldRecord>? _edited;
     private IReadOnlyDictionary<ImageType, IReadOnlyList<string>>? _images;
 
+    private readonly Dictionary<string, ItemFieldRecord> _carried = [];
+    private bool _carriedImages;
+
     public MetaLevel Level { get; } = level;
+
+    /// <summary>What the user decided about the sources' conflicts (<see cref="MetadataFormModel"/>).</summary>
+    public Dictionary<string, string> Judged { get; } = [];
+
+    public int Conflicts => ItemPane.CountConflicts(Level, Sources, Fields, Judged);
 
     /// <summary>Of a group or an episode without a file; those of a file can be changed.</summary>
     public int Season => File?.Season ?? season;
@@ -110,6 +118,34 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
     public void SetFields(IReadOnlyDictionary<string, ItemFieldRecord> fields) => _fields = _edited = fields;
 
     public void SetImages(IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images) => _images = images;
+
+    /// <summary>Takes over what was decided about the same sources for another item, except what was decided here.</summary>
+    public void Carry(AddNode from)
+    {
+        if (!from.Sources.Select(s => s.SourceKey).SequenceEqual(Sources.Select(s => s.SourceKey)))
+            return;
+        var fields = Fields.ToDictionary();
+        var changed = false;
+        foreach (var (key, tie) in from.Judged)
+        {
+            if (MetaFields.Find(key) is not { } field || (field.Levels & Level) == 0
+                || fields.GetValueOrDefault(key) is not { } own || from.Fields.GetValueOrDefault(key) is not { } decided
+                || _carried.GetValueOrDefault(key) != own && (own.Source == ScrapeStore.Manual || Judged.ContainsKey(key)))
+                continue;
+            changed |= own != decided;
+            fields[key] = _carried[key] = decided;
+            Judged[key] = tie;
+        }
+        if (changed)
+            SetFields(fields);
+        if (from.Judged.TryGetValue(ItemPane.PicturesKey, out var pictures) && (!Judged.ContainsKey(ItemPane.PicturesKey) || _carriedImages))
+        {
+            Judged[ItemPane.PicturesKey] = pictures;
+            _carriedImages = true;
+            if (from._images != null)
+                _images = from._images;
+        }
+    }
 
     public ItemChoice Choice => new(Sources, Fields, Images, IsEdited || _waiting is { } w && (w.ImagesChosen || w.Fields.Count > 0));
 
@@ -199,6 +235,15 @@ internal sealed class AddPlan
     {
         _groupedChoice = grouped;
         Refresh();
+    }
+
+    /// <summary>A film and its video have the same sources: what was decided for one need not be asked again.</summary>
+    public void CarryDecisions()
+    {
+        if (MediaNode == null || HasEpisodes)
+            return;
+        foreach (var video in Videos.Where(v => v.File?.Kind == ItemKind.Video))
+            video.Carry(MediaNode);
     }
 
     // Sources

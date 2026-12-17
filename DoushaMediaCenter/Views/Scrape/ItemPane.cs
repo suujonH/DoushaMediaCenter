@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Styling;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.MediaLibrary;
@@ -8,10 +10,16 @@ using DoushaMediaCenter.Views.Metadata;
 
 namespace DoushaMediaCenter.Views.Scrape;
 
-/// <summary>The metadata and pictures of one media, group or video, on two tabs.</summary>
+/// <summary>
+/// The metadata and pictures of one media, group or video, on two tabs. Above them, while a choice of sources is being worked
+/// on: what they disagree about; pressing one goes there.
+/// </summary>
 internal sealed class ItemPane : UserControl
 {
     private readonly LibraryService _service;
+    // In what was judged, next to the fields.
+    internal const string PicturesKey = "#Pictures";
+
     private readonly ItemPictures _pictures;
     private readonly MetadataForm _form = new();
     private readonly ImagePicker _picker = new();
@@ -22,6 +30,11 @@ internal sealed class ItemPane : UserControl
     private IReadOnlyDictionary<ImageType, IReadOnlyList<string>> _loadedImages = new Dictionary<ImageType, IReadOnlyList<string>>();
     private IReadOnlyDictionary<ImageType, IReadOnlyList<string>> _given = new Dictionary<ImageType, IReadOnlyList<string>>();
     private Func<IReadOnlyList<ImageCandidate>>? _offer;
+    private readonly WrapPanel _conflicts = new() { ItemSpacing = 6, LineSpacing = 6 };
+    private readonly Border _conflictBar;
+    private Dictionary<string, string>? _judged;
+    private string? _pictureTie;
+    private IReadOnlyList<(string Text, Action Go)> _others = [];
 
     public ItemPane(LibraryService service, ItemPictures pictures)
     {
@@ -36,8 +49,84 @@ internal sealed class ItemPane : UserControl
         _tabs.Items.Add(new TabItem { Header = "信息", Content = _formScroll });
         _tabs.Items.Add(_pictureTab);
         _tabs.SelectionChanged += (_, _) => LoadPictures();
-        Content = _tabs;
+        _conflictBar = new Border
+        {
+            IsVisible = false, Padding = new Thickness(12, 10), BorderThickness = new Thickness(0, 0, 0, 1), [!Border.BorderBrushProperty] = Ui.Line,
+            Child = new ScrollViewer { MaxHeight = 94, Content = _conflicts },
+        };
+        _form.Judged += ShowConflicts;
+        Content = new DockPanel { Children = { _conflictBar.Top(), _tabs } };
     }
+
+    // Conflicts
+
+    /// <summary>Items besides this one with something to decide.</summary>
+    public void SetOthers(IReadOnlyList<(string Text, Action Go)> others)
+    {
+        _others = others;
+        ShowConflicts();
+    }
+
+    /// <summary>Which pictures there are to decide between; null when no type has some from two sources.</summary>
+    internal static string? PictureTie(IReadOnlyList<ItemScrape> sources)
+    {
+        var types = sources.SelectMany(s => s.Images.Select(i => i.Type).Distinct()).GroupBy(t => t).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        return types.Count == 0 ? null : string.Join("\n", sources.SelectMany(s => s.Images).Where(i => types.Contains(i.Type)).Select(i => $"{i.Type} {i.Url}").Distinct().Order(StringComparer.Ordinal));
+    }
+
+    internal static int CountConflicts(MetaLevel level, IReadOnlyList<ItemScrape> sources, IReadOnlyDictionary<string, ItemFieldRecord> fields, Dictionary<string, string> judged) =>
+        sources.Count < 2 ? 0 : new MetadataFormModel(level, sources.Select(s => (s.Provider, s)).ToList(), fields, judged).Conflicts.Count
+                                + (PictureTie(sources) is { } tie && judged.GetValueOrDefault(PicturesKey) != tie ? 1 : 0);
+
+    private bool PicturesOpen => _judged != null && _pictureTie != null && _judged.GetValueOrDefault(PicturesKey) != _pictureTie;
+
+    private void ShowConflicts()
+    {
+        _conflicts.Children.Clear();
+        _conflictBar.IsVisible = false;
+        if (_judged == null)
+            return;
+        var fields = _form.Conflicts;
+        var count = fields.Count + (PicturesOpen ? 1 : 0);
+        if (count + _others.Count == 0)
+            return;
+        _conflictBar.IsVisible = true;
+        _conflicts.Children.Add(new TextBlock
+        {
+            Text = count > 0 ? $"冲突 {count}" : "冲突", FontWeight = FontWeight.SemiBold, Foreground = Ui.Amber, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0),
+        });
+        foreach (var field in fields)
+            Add(field.Field.Name, () => Jump(field));
+        if (PicturesOpen)
+            Add("图片", () => SelectedTab = 1);
+        foreach (var (text, go) in _others)
+            Add(text, go);
+
+        void Add(string text, Action go)
+        {
+            var button = Ui.Small(text, go);
+            button.CornerRadius = new CornerRadius(12);
+            button.IsTabStop = false;
+            _conflicts.Children.Add(button);
+        }
+    }
+
+    private void Jump(FormField field)
+    {
+        SelectedTab = 0;
+        _form.Jump(field);
+    }
+
+    /// <summary>Goes to the first thing to decide here.</summary>
+    public void JumpToConflict()
+    {
+        if (_form.Conflicts is [var first, ..])
+            Jump(first);
+        else if (PicturesOpen)
+            SelectedTab = 1;
+    }
+
+    // Tabs
 
     public void AddTab(string header, Control content) => _tabs.Items.Add(new TabItem { Header = header, Content = Scroll(content) });
 
@@ -50,18 +139,28 @@ internal sealed class ItemPane : UserControl
     private static ScrollViewer Scroll(Control content) => new() { Content = new Border { Child = content, Padding = new Thickness(12, 10, 20, 16) } };
 
     /// <param name="offer">All pictures to choose from; asked for when they are looked at.</param>
+    /// <param name="judged">What was decided about the sources' conflicts, kept by the caller; null to show none.</param>
     public void Load(MetaLevel level, IReadOnlyList<ItemScrape> sources, IReadOnlyDictionary<string, ItemFieldRecord> fields,
-        Func<IReadOnlyList<ImageCandidate>> offer, IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images)
+        Func<IReadOnlyList<ImageCandidate>> offer, IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images,
+        Dictionary<string, string>? judged = null)
     {
-        _form.Load(level, SourceNames.With(_service, sources), fields);
+        (_judged, _pictureTie, _others) = (judged, PictureTie(sources), []);
+        _form.Load(level, SourceNames.With(_service, sources), fields, judged);
         _loadedFields = _form.Read();
         (_offer, _given) = (offer, images);
         _formScroll.Offset = _pictureScroll.Offset = default;
         LoadPictures();
+        ShowConflicts();
     }
 
     private void LoadPictures()
     {
+        // Seeing them is enough: the suggested ones are marked there.
+        if (_tabs.SelectedItem == _pictureTab && PicturesOpen)
+        {
+            _judged![PicturesKey] = _pictureTie!;
+            ShowConflicts();
+        }
         if (_tabs.SelectedItem != _pictureTab || _offer is not { } offer)
             return;
         _offer = null;

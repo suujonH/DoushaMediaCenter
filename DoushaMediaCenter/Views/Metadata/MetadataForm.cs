@@ -51,13 +51,31 @@ public sealed class MetadataForm : UserControl
         Build();
     }
 
-    /// <param name="sources">With the name shown for each, in the user's order.</param>
+    /// <param name="sources">With the name shown for each, in the order they were chosen.</param>
     /// <param name="fields">What is stored for the item; empty for a new one.</param>
-    public void Load(MetaLevel level, IReadOnlyList<(string Name, ItemScrape Scrape)> sources, IReadOnlyDictionary<string, ItemFieldRecord> fields)
+    /// <param name="judged">See <see cref="MetadataFormModel"/>.</param>
+    public void Load(MetaLevel level, IReadOnlyList<(string Name, ItemScrape Scrape)> sources, IReadOnlyDictionary<string, ItemFieldRecord> fields,
+        Dictionary<string, string>? judged = null)
     {
-        _model = new MetadataFormModel(level, sources, fields);
+        _model = new MetadataFormModel(level, sources, fields, judged);
         Build();
     }
+
+    internal IReadOnlyList<FormField> Conflicts => _model.Conflicts;
+
+    /// <summary>The user decided about a field, or removed one.</summary>
+    internal event Action? Judged;
+
+    /// <summary>Brings the field into view and opens its list, with the current value selected.</summary>
+    internal void Jump(FormField field) => Dispatcher.UIThread.Post(() =>
+    {
+        if (_boxes.GetValueOrDefault(field) is not { } box)
+            return;
+        UpdateLayout();
+        ((Control)box.Parent!).BringIntoView();
+        UpdateLayout();
+        box.Open();
+    }, DispatcherPriority.Loaded);
 
     /// <summary>The fields with their values and sources, and the markers of those removed.</summary>
     public IReadOnlyDictionary<string, ItemFieldRecord> Read() => _model.Read();
@@ -130,7 +148,10 @@ public sealed class MetadataForm : UserControl
         box.Typed += text =>
         {
             // Not valid: marked until it is, and back to the last valid value when the box is left.
-            DataValidationErrors.SetErrors(box.Box, field.SetText(text) ? null : ["格式：" + Placeholder(field.Field.Kind)]);
+            var valid = field.SetText(text);
+            DataValidationErrors.SetErrors(box.Box, valid ? null : ["格式：" + Placeholder(field.Field.Kind)]);
+            if (valid)
+                _model.Judge(field);
             ShowHints();
         };
         box.Taken += choice =>
@@ -138,6 +159,8 @@ public sealed class MetadataForm : UserControl
             field.Take((FieldChoice)choice.Value);
             DataValidationErrors.SetErrors(box.Box, null);
             ShowHints();
+            _model.Judge(field);
+            Judged?.Invoke();
         };
         box.Box.LostFocus += (_, _) =>
         {
@@ -145,6 +168,8 @@ public sealed class MetadataForm : UserControl
                 return;
             DataValidationErrors.SetErrors(box.Box, null);
             box.SetText(field.Text);
+            // Not while typing: the rows would move.
+            Judged?.Invoke();
         };
         return row;
     }
@@ -183,6 +208,7 @@ public sealed class MetadataForm : UserControl
             return;
         _model.Remove(field);
         Build();
+        Judged?.Invoke();
     }
 
     // Adding a field

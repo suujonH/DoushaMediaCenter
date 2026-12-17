@@ -37,6 +37,8 @@ public sealed class ItemEditorWindow : ChromeWindow
     private readonly Button _save, _delete;
     private ItemRecord _item;
     private List<ItemScrape> _sources = [];
+    // Conflicts are shown once a source was added, not for what was settled before.
+    private Dictionary<string, string>? _judged;
     private bool _sourcesChanged, _imagesChanged, _busy, _done;
 
     public ItemEditorWindow(LibraryService service, string itemId)
@@ -156,6 +158,7 @@ public sealed class ItemEditorWindow : ChromeWindow
         _item = _service.Store.GetItem(_itemId) ?? _item;
         _sources = _service.Scrapes.ListScrapes(_itemId).ToList();
         _sourcesChanged = _imagesChanged = false;
+        _judged = null;
         Show(_service.Scrapes.ListFields(_itemId), _service.Store.ListImages(_itemId).GroupBy(i => i.Type)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.OrderBy(i => i.Ordinal).Select(i => i.Sha256).ToList()));
     }
@@ -167,7 +170,7 @@ public sealed class ItemEditorWindow : ChromeWindow
         if (fields.GetValueOrDefault(MetaFields.Title)?.Value == null)
             // The only source that had a name was removed.
             fields = new Dictionary<string, ItemFieldRecord>(fields) { [MetaFields.Title] = new(MetaFields.Title, _item.Name, null) };
-        _pane.Load(level, _sources, fields, () => _pictures.Offer(_sources, _itemId, _item.Kind == ItemKind.Video ? _service.Store.GetSource(_itemId) : null), images);
+        _pane.Load(level, _sources, fields, () => _pictures.Offer(_sources, _itemId, _item.Kind == ItemKind.Video ? _service.Store.GetSource(_itemId) : null), images, _judged);
         ShowSources();
     }
 
@@ -272,7 +275,7 @@ public sealed class ItemEditorWindow : ChromeWindow
                     Ui.Gray(source.ProviderId),
                 },
             };
-            if (source.Url is { } url && (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
+            if (source.Url is { } url && Ui.IsWeb(url))
             {
                 var link = new TextBlock
                 {
@@ -307,6 +310,7 @@ public sealed class ItemEditorWindow : ChromeWindow
             else
                 sources.Add(part);
         }
+        _judged ??= [];
         SetSources(sources);
         SetStatus(string.Join("；", failures), problem: true);
     }

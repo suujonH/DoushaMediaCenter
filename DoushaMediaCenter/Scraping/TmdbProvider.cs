@@ -396,7 +396,7 @@ public sealed class TmdbMovieProvider : IMetadataProvider
                 continue;
             var date = ScrapeJson.ParseDate(r.Str("release_date"));
             list.Add(new ScrapeSearchResult(id, r.Str("title") ?? r.Str("original_title") ?? id, date?.Year,
-                _client.ImageUrl(r.Str("poster_path")), r.Str("original_title"), r.Str("overview")));
+                _client.ImageUrl(r.Str("poster_path")), r.Str("original_title"), r.Str("overview"), $"{TmdbClient.SiteUrl}/movie/{id}"));
         }
 
         return list;
@@ -498,7 +498,7 @@ public sealed class TmdbSeriesProvider : IMetadataProvider
                 continue;
             var date = ScrapeJson.ParseDate(r.Str("first_air_date"));
             list.Add(new ScrapeSearchResult(id, r.Str("name") ?? r.Str("original_name") ?? id, date?.Year,
-                _client.ImageUrl(r.Str("poster_path")), r.Str("original_name"), r.Str("overview")));
+                _client.ImageUrl(r.Str("poster_path")), r.Str("original_name"), r.Str("overview"), $"{TmdbClient.SiteUrl}/tv/{id}"));
         }
 
         return list;

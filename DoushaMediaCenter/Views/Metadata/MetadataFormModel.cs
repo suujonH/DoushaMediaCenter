@@ -17,6 +17,7 @@ internal sealed class FormField
         Choices = FieldChoices.Of(field, sources.Select(s => (s.Name, s.Scrape.Values)));
         _sources = sources.Where(s => !string.IsNullOrWhiteSpace(s.Scrape.Values.GetValueOrDefault(field.Key)))
             .Select(s => (s.Scrape.SourceKey, s.Scrape.Values[field.Key])).ToList();
+        Tie = FieldChoices.Tie(field, sources.Select(s => s.Scrape.Values).ToList());
         Hints = stored?.Hints ?? true;
         if (stored is { Value: not null })
             _picked = stored with { Source = stored.Source ?? SourceOf(stored.Value) };
@@ -32,6 +33,9 @@ internal sealed class FormField
 
     /// <summary>By count, the most frequent first.</summary>
     public IReadOnlyList<FieldChoice> Choices { get; }
+
+    /// <summary>The values between which the user has to decide; null when most sources agree.</summary>
+    public string? Tie { get; }
 
     public string? Value { get; private set; }
 
@@ -91,12 +95,16 @@ internal sealed class MetadataFormModel
     private readonly IReadOnlyList<MetaField> _fields;
     private readonly Dictionary<string, FormField> _shown = [];
     private readonly HashSet<string> _removed;
+    private readonly Dictionary<string, string> _judged;
 
     // Records of fields this level does not have: handed back as they came.
     private readonly List<ItemFieldRecord> _foreign;
 
-    public MetadataFormModel(MetaLevel level, IReadOnlyList<(string Name, ItemScrape Scrape)> sources, IReadOnlyDictionary<string, ItemFieldRecord> fields)
+    /// <param name="judged">What the user has decided: field → the <see cref="FormField.Tie"/> it was about. Added to here.</param>
+    public MetadataFormModel(MetaLevel level, IReadOnlyList<(string Name, ItemScrape Scrape)> sources, IReadOnlyDictionary<string, ItemFieldRecord> fields,
+        Dictionary<string, string>? judged = null)
     {
+        _judged = judged ?? new Dictionary<string, string>();
         _sources = sources;
         _fields = MetaFields.For(level).ToList();
         _foreign = fields.Values.Where(f => _fields.All(x => x.Key != f.Field)).ToList();
@@ -110,6 +118,16 @@ internal sealed class MetadataFormModel
     }
 
     public IReadOnlyList<FormField> Shown => _fields.Where(f => _shown.ContainsKey(f.Key)).Select(f => _shown[f.Key]).ToList();
+
+    /// <summary>Fields the sources disagree about without a majority, until the user decided.</summary>
+    public IReadOnlyList<FormField> Conflicts => Shown.Where(f => f is { Hints: true, Tie: { } tie } && f.Source != ScrapeStore.Manual
+                                                                  && _judged.GetValueOrDefault(f.Field.Key) != tie).ToList();
+
+    public void Judge(FormField form)
+    {
+        if (form.Tie is { } tie)
+            _judged[form.Field.Key] = tie;
+    }
 
     /// <summary>The fields 添加 offers.</summary>
     public IReadOnlyList<MetaField> Hidden => _fields.Where(f => !_shown.ContainsKey(f.Key)).ToList();

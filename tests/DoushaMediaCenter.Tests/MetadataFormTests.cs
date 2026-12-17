@@ -28,6 +28,35 @@ public class MetadataFormTests
     }
 
     [Fact]
+    public void Only_what_no_majority_decides_is_a_conflict_until_the_user_does()
+    {
+        var judged = new Dictionary<string, string>();
+        var sources = new[]
+        {
+            Source("A", (MetaFields.Title, "一"), (MetaFields.Year, "2021"), (MetaFields.ProviderIds, """{"Tmdb":"1"}"""), (MetaFields.Overview, "x")),
+            Source("B", (MetaFields.Title, "二"), (MetaFields.Year, "2021"), (MetaFields.ProviderIds, """{"Imdb":"tt1"}"""), (MetaFields.Overview, "y")),
+        };
+        IEnumerable<string> Keys(MetadataFormModel m) => m.Conflicts.Select(f => f.Field.Key);
+
+        var model = new MetadataFormModel(MetaLevel.Media, sources, None, judged);
+        Assert.Equal([MetaFields.Title, MetaFields.Overview], Keys(model));
+        // Staying with the value that is selected is a decision too.
+        var title = Field(model, MetaFields.Title);
+        Assert.Equal("一", title.Current?.Value);
+        title.Take(title.Current!);
+        model.Judge(title);
+        Assert.Equal([MetaFields.Overview], Keys(model));
+        Field(model, MetaFields.Overview).SetText("z");
+        Assert.Empty(model.Conflicts);
+
+        // Decided for these values, in whatever order; others are a new question, and a majority is none.
+        Assert.Equal([MetaFields.Overview], Keys(new MetadataFormModel(MetaLevel.Media, sources.Reverse().ToList(), None, judged)));
+        Assert.Equal([MetaFields.Title, MetaFields.Overview], Keys(new MetadataFormModel(MetaLevel.Media, [.. sources, Source("C", (MetaFields.Title, "三"))], None, judged)));
+        Assert.Equal([MetaFields.Overview], Keys(new MetadataFormModel(MetaLevel.Media, [.. sources, Source("C", (MetaFields.Title, "二"))], None, [])));
+        Assert.Equal([MetaFields.ProviderIds], Keys(new MetadataFormModel(MetaLevel.Media, [sources[0], Source("C", (MetaFields.ProviderIds, """{"Tmdb":"2"}"""))], None, [])));
+    }
+
+    [Fact]
     public void The_stored_value_wins_and_stays_as_it_is()
     {
         var stored = new Dictionary<string, ItemFieldRecord>

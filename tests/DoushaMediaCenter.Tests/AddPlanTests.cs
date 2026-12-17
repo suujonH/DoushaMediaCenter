@@ -90,6 +90,34 @@ public sealed class AddPlanTests : IDisposable
     }
 
     [Fact]
+    public void What_is_decided_for_a_film_holds_for_its_video_until_decided_there()
+    {
+        var plan = Scraped(false, sources: [Film("1", "甲", "a"), Film("2", "乙", "c")]);
+        plan.AddFiles([File(@"D:\片\a.mkv")]);
+        var (media, video) = (plan.MediaNode!, plan.Videos[0]);
+        // The name, two numbers for one site, and the pictures.
+        Assert.Equal((3, 3), (media.Conflicts, video.Conflicts));
+
+        void Decide(AddNode node, string title, string source)
+        {
+            node.SetFields(new Dictionary<string, ItemFieldRecord>(node.Fields) { [MetaFields.Title] = new(MetaFields.Title, title, source) });
+            node.Judged[MetaFields.Title] = FieldChoices.Tie(MetaFields.Find(MetaFields.Title)!, node.Sources.Select(s => s.Values).ToList())!;
+        }
+        Decide(media, "乙", "TmdbMovie|2");
+        plan.CarryDecisions();
+        Assert.Equal((2, 2, "乙"), (media.Conflicts, video.Conflicts, video.Title));
+        Decide(media, "丙", ScrapeStore.Manual);
+        plan.CarryDecisions();
+        Assert.Equal("丙", video.Title);
+        Decide(media, "丁", ScrapeStore.Manual);
+        plan.CarryDecisions();
+        Assert.Equal("丁", video.Title);
+        Decide(video, "甲", "TmdbMovie|1");
+        plan.CarryDecisions();
+        Assert.Equal(("丁", "甲"), (media.Title, video.Title));
+    }
+
+    [Fact]
     public void Season_and_episode_come_from_the_name_the_folder_or_the_file_before()
     {
         var plan = Scraped(true, sources: [Show("7", (1, 1), (2, 1))]);

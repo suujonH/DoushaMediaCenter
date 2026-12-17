@@ -58,7 +58,7 @@ public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings>
                 continue;
             var title = r.Str("title");
             list.Add(new MetaTubeHit(site, new ScrapeSearchResult(id, MetaTubeProvider.FormatTitle(r.Str("number"), title) ?? id,
-                ScrapeJson.ParseDate(r.Str("release_date"))?.Year, ImageUrl("primary", site, id), title)));
+                ScrapeJson.ParseDate(r.Str("release_date"))?.Year, ImageUrl("primary", site, id), title, Url: r.Str("homepage"))));
         }
         return list;
     }

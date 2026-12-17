@@ -40,7 +40,7 @@ public sealed class AddMediaWindow : ChromeWindow
     internal AddMediaWindow(LibraryService service, string? libraryId, string? parentId, bool scrape, IReadOnlyList<AddFile> files, IReadOnlyList<string> tags, ItemKind? add = null)
     {
         Title = "添加媒体";
-        Width = 1180;
+        Width = 1320;
         Height = 780;
         MinWidth = 860;
         MinHeight = 520;
@@ -167,6 +167,8 @@ public sealed class AddMediaWindow : ChromeWindow
             _node.SetFields(_pane.Fields);
         if (_pane.ImagesChanged)
             _node.SetImages(_pane.Images);
+        if (_node == _plan.MediaNode)
+            _plan.CarryDecisions();
     }
 
     private void Go(AddStep step, AddNode? node = null)
@@ -235,6 +237,7 @@ public sealed class AddMediaWindow : ChromeWindow
             _node = node;
             LoadPane();
         }
+        ShowOtherConflicts();
         _pane.IsVisible = node != null;
         _heading.Text = node?.File?.Name ?? (node == null ? "" : _step == AddStep.Groups ? LibraryService.SeasonName(node.Season)
             : node.Episode is { } episode ? $"S{node.Season:00}E{episode:00}" : "");
@@ -246,6 +249,19 @@ public sealed class AddMediaWindow : ChromeWindow
         _next.IsVisible = !last;
         _next.Classes.Set("accent", !last);
         _finish.Classes.Set("accent", last);
+    }
+
+    private void ShowOtherConflicts()
+    {
+        var (step, nodes) = (_step, _step switch { AddStep.Groups => _plan.Groups, AddStep.Videos => _plan.Videos.Where(v => v.File != null), _ => [] });
+        _pane.SetOthers(nodes.Where(n => n != _node).Select(n => (Node: n, n.Conflicts)).Where(n => n.Conflicts > 0).Select(n => ($"{NameOf(n.Node)} · {n.Conflicts}", (Action)(() =>
+        {
+            Go(step, n.Node);
+            _pane.JumpToConflict();
+        }))).ToList());
+
+        string NameOf(AddNode node) => step == AddStep.Groups ? LibraryService.SeasonName(node.Season)
+            : _plan.HasEpisodes ? $"S{node.Season:00}E{node.Episode:00}" : node.File!.Name;
     }
 
     private void ShowGroups()
@@ -271,7 +287,7 @@ public sealed class AddMediaWindow : ChromeWindow
             return;
         _version = node.Version;
         _pane.Load(node.Level, node.Sources, node.Fields,
-            () => _pictures.Offer(node.Sources, node.WaitingId, node.File is { Kind: ItemKind.Video } file ? file.Sha256 : null), node.Images);
+            () => _pictures.Offer(node.Sources, node.WaitingId, node.File is { Kind: ItemKind.Video } file ? file.Sha256 : null), node.Images, node.Judged);
     }
 
     private void SetStatus(string text, bool problem = false)
