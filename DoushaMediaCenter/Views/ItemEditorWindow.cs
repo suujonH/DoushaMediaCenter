@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -8,108 +9,113 @@ using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.MediaLibrary;
+using DoushaMediaCenter.Scraping;
+using DoushaMediaCenter.Views.Metadata;
+using DoushaMediaCenter.Views.Scrape;
 
 namespace DoushaMediaCenter.Views;
 
 /// <summary>
-/// Edits one item: metadata, images (replace, upload, remove), its source file, and the order of its children,
+/// Edits one item: its metadata and pictures, the sources they come from, and its source file or the order of its children,
 /// including pictures and music inside a Session.
 /// </summary>
 public sealed class ItemEditorWindow : ChromeWindow
 {
-    private static readonly IReadOnlyList<ImageType> ImageTypes = Enum.GetValues<ImageType>();
-
     private readonly LibraryService _service;
+    private readonly ItemMetadataService _metadata;
     private readonly string _itemId;
-    private readonly MetadataEditor _editor = new();
-    private readonly WrapPanel _images = new() { ItemSpacing = 10, LineSpacing = 10 };
-    private readonly ComboBox _newImageType = new() { ItemsSource = ImageTypes.Select(ItemKindNames.Of).ToList(), SelectedIndex = 0, MinWidth = 100 };
-    private readonly ListBox _children = new() { MinHeight = 120, MaxHeight = 320 };
+    private readonly ItemPane _pane;
+    private readonly ItemPictures _pictures;
+    private readonly CancellationTokenSource _closed = new();
+    private readonly StackPanel _sourceList = new() { Spacing = 14 };
+    private readonly Button _update;
+    private readonly ListBox _children = new() { MinHeight = 120 };
     private readonly TextBlock _source = new() { TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
     private readonly ComboBox _replaceSource = new() { MinWidth = 320, PlaceholderText = "更换为转码列表中的文件…" };
-    private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.8 };
+    private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly Control _body;
+    private readonly Button _save, _delete;
     private ItemRecord _item;
+    private List<ItemScrape> _sources = [];
+    private bool _sourcesChanged, _imagesChanged, _busy;
 
     public ItemEditorWindow(LibraryService service, string itemId)
     {
         _service = service;
+        _metadata = new ItemMetadataService(service);
         _itemId = itemId;
         _item = service.Store.GetItem(itemId) ?? throw new InvalidOperationException("项目不存在");
+        _pictures = new ItemPictures(service, _closed.Token);
+        _pane = new ItemPane(service, _pictures);
         Title = $"属性 · {_item.Name}";
-        Width = 820;
-        Height = 760;
-        MinWidth = 600;
-        MinHeight = 420;
+        Width = 1120;
+        Height = 780;
+        MinWidth = 760;
+        MinHeight = 460;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-
-        var panel = new StackPanel { Spacing = 10, Margin = new Thickness(16, 10) };
-        panel.Children.Add(Header($"{ItemKindNames.Of(_item.Kind)}信息"));
-        panel.Children.Add(_editor);
-        _editor.Load(LibraryService.ToMetadata(_item));
-        _editor.SortName = _item.SortName;
-
-        panel.Children.Add(Header("图片"));
-        var upload = new Button { Content = "上传图片…", Padding = new Thickness(10, 3) };
-        upload.Click += async (_, _) => await UploadAsync(ImageTypes[Math.Max(0, _newImageType.SelectedIndex)], null);
-        var fromVideo = new Button { Content = "使用视频内图片…", Padding = new Thickness(10, 3) };
-        fromVideo.Click += (_, _) => ShowVideoPictures(fromVideo);
-        fromVideo.IsVisible = !_item.IsContainer && _service.VideoPictures(_itemId).Count > 0;
-        panel.Children.Add(Line(new TextBlock { Text = "类型", VerticalAlignment = VerticalAlignment.Center }, _newImageType, upload, fromVideo));
-        panel.Children.Add(_images);
 
         if (!_item.IsContainer)
         {
-            panel.Children.Add(Header("文件"));
-            panel.Children.Add(_source);
             _replaceSource.SelectionChanged += (_, _) => ReplaceSource();
-            panel.Children.Add(_replaceSource);
+            _pane.AddTab("文件", new StackPanel { Spacing = 10, Children = { _source, _replaceSource } });
+            ShowSource();
         }
         else
         {
-            panel.Children.Add(Header("子项目（视频、图片、音乐的顺序）"));
-            _children.ItemTemplate = new FuncDataTemplate<ItemRecord>((child, _) => child == null ? null : new StackPanel
-            {
-                Orientation = Orientation.Horizontal, Spacing = 8,
-                Children =
+            _children.ItemTemplate = new FuncDataTemplate<ItemRecord>((child, _) => child == null ? null
+                : Ui.Row(new TextBlock { Text = ItemKindNames.Of(child.Kind), Opacity = 0.6, FontSize = 12, Width = 36, VerticalAlignment = VerticalAlignment.Center }, new TextBlock { Text = child.Name }));
+            var actions = Ui.Row(Ui.Small("上移", () => Shift(-1)), Ui.Small("下移", () => Shift(1)), Ui.Small("按名称排序", SortByName),
+                Ui.Small("添加图片/音乐/视频…", () => _ = AddChildFilesAsync()), Ui.Small("编辑…", () =>
                 {
-                    new TextBlock { Text = ItemKindNames.Of(child.Kind), Opacity = 0.6, FontSize = 12, Width = 36, VerticalAlignment = VerticalAlignment.Center },
-                    new TextBlock { Text = child.Name },
-                },
-            });
-            var up = Small("上移", () => Shift(-1));
-            var down = Small("下移", () => Shift(1));
-            var byName = Small("按名称排序", SortByName);
-            var addFiles = Small("添加图片/音乐/视频…", () => _ = AddChildFilesAsync());
-            var remove = Small("删除", () => _ = RemoveChildAsync());
-            var edit = Small("编辑…", () =>
-            {
-                if (_children.SelectedItem is ItemRecord child)
-                    Open(_service, child.Id, this);
-            });
-            panel.Children.Add(Line(up, down, byName, addFiles, edit, remove));
-            panel.Children.Add(_children);
+                    if (_children.SelectedItem is ItemRecord child)
+                        Open(_service, child.Id, this);
+                }), Ui.Small("删除", () => _ = RemoveChildAsync()));
+            _pane.AddTab("子项目", new StackPanel { Spacing = 10, Children = { actions, _children } });
+            ShowChildren();
         }
 
-        var save = new Button { Content = "保存", IsDefault = true, Padding = new Thickness(18, 5), Classes = { "accent" } };
-        save.Click += (_, _) => Save(close: true);
-        var cancel = new Button { Content = "关闭", IsCancel = true, Padding = new Thickness(16, 5) };
-        cancel.Click += (_, _) => Close();
-        var bottom = new DockPanel { Margin = new Thickness(12, 8) };
-        var buttons = Line(cancel, save);
-        DockPanel.SetDock(buttons, Avalonia.Controls.Dock.Right);
-        bottom.Children.Add(buttons);
-        var delete = new Button { Content = "删除…", Padding = new Thickness(12, 5), Margin = new Thickness(0, 0, 12, 0) };
-        delete.Click += async (_, _) => await DeleteAsync();
-        DockPanel.SetDock(delete, Avalonia.Controls.Dock.Left);
-        bottom.Children.Add(delete);
-        bottom.Children.Add(_status);
-        var root = new DockPanel();
-        DockPanel.SetDock(bottom, Avalonia.Controls.Dock.Bottom);
-        root.Children.Add(bottom);
-        root.Children.Add(new ScrollViewer { Content = panel });
-        Content = root;
-
-        Reload();
+        _update = Ui.Small("更新元数据", () => _ = UpdateAsync());
+        _save = Ui.Button("保存", () => _ = SaveAndCloseAsync(), accent: true);
+        _delete = new Button { Content = "删除…", Padding = new Thickness(12, 5) };
+        _delete.Click += async (_, _) => await DeleteAsync();
+        _body = new DockPanel
+        {
+            Children =
+            {
+                new Border
+                {
+                    Width = 290, BorderThickness = new Thickness(1, 0, 0, 0), [!Border.BorderBrushProperty] = Ui.Line,
+                    Child = new DockPanel
+                    {
+                        Margin = new Thickness(14, 12),
+                        Children =
+                        {
+                            new TextBlock { Text = "来源", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 10) }.Top(),
+                            new Border { Padding = new Thickness(0, 10, 0, 0), Child = Ui.Row(Ui.Small("添加来源…", () => _ = AddSourceAsync()), _update) }.Bottom(),
+                            new ScrollViewer { Content = _sourceList },
+                        },
+                    },
+                }.Right(),
+                _pane,
+            },
+        };
+        Content = new DockPanel
+        {
+            Children =
+            {
+                new DockPanel { Margin = new Thickness(12, 8), HorizontalSpacing = 12, Children = { _delete.Left(), Ui.Row(Ui.Button("关闭", Close), _save).Right(), _status } }.Bottom(),
+                _body,
+            },
+        };
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+                _ = SaveAndCloseAsync();
+            else if (e.Key == Key.Escape)
+                Close();
+        };
+        Closed += (_, _) => _closed.Cancel();
+        Load();
     }
 
     /// <summary>Deletes this item (and what is under it) and their videos after asking.</summary>
@@ -127,136 +133,186 @@ public sealed class ItemEditorWindow : ChromeWindow
             new ItemEditorWindow(service, itemId).Show(owner);
     }
 
-    private void Reload()
+    // Metadata and pictures
+
+    /// <summary>Everything as it is stored.</summary>
+    private void Load()
     {
         _item = _service.Store.GetItem(_itemId) ?? _item;
-        ShowImages();
-        if (_item.IsContainer)
-        {
-            var selected = (_children.SelectedItem as ItemRecord)?.Id;
-            var children = _service.Store.ListChildren(_item.LibraryId, _item.Id);
-            _children.ItemsSource = children;
-            _children.SelectedItem = children.FirstOrDefault(c => c.Id == selected);
-        }
-        else
-        {
-            ShowSource();
-        }
+        _sources = _service.Scrapes.ListScrapes(_itemId).ToList();
+        _sourcesChanged = _imagesChanged = false;
+        Show(_service.Scrapes.ListFields(_itemId), _service.Store.ListImages(_itemId).GroupBy(i => i.Type)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.OrderBy(i => i.Ordinal).Select(i => i.Sha256).ToList()));
     }
 
-    // Metadata
-
-    private void Save(bool close)
+    private void Show(IReadOnlyDictionary<string, ItemFieldRecord> fields, IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images)
     {
-        var m = _editor.Read();
-        if (string.IsNullOrWhiteSpace(m.Title))
+        var level = MetaFields.LevelOf(_item.Kind);
+        fields = _metadata.Defaults(level, _sources, fields, _item);
+        if (fields.GetValueOrDefault(MetaFields.Title)?.Value == null)
+            // The only source that had a name was removed.
+            fields = new Dictionary<string, ItemFieldRecord>(fields) { [MetaFields.Title] = new(MetaFields.Title, _item.Name, null) };
+        _pane.Load(level, _sources, fields, () => _pictures.Offer(_sources, _itemId, _item.Kind == ItemKind.Video ? _service.Store.GetSource(_itemId) : null), images);
+        ShowSources();
+    }
+
+    /// <summary>The sources are others now: what follows them does, what was typed stays.</summary>
+    private void SetSources(List<ItemScrape> sources)
+    {
+        _imagesChanged |= _pane.ImagesChanged;
+        var (fields, images) = (_pane.Fields, _pane.Images);
+        _sources = sources;
+        _sourcesChanged = true;
+        Show(fields, images);
+    }
+
+    /// <summary>Saves what was changed; false (with the reason shown) when something could not be.</summary>
+    private async Task<bool> SaveAsync()
+    {
+        var fields = _sourcesChanged || _pane.FieldsChanged ? _pane.Fields : null;
+        if (fields != null && string.IsNullOrWhiteSpace(fields.GetValueOrDefault(MetaFields.Title)?.Value))
         {
-            _status.Text = "名称不能为空";
-            return;
+            SetStatus("名称不能为空", problem: true);
+            return false;
         }
+        var images = _imagesChanged || _pane.ImagesChanged ? _pane.Images : null;
+        var (sources, progress) = (_sources, Progress());
+        var warnings = await Task.Run(async () =>
+        {
+            if (fields != null)
+                _metadata.Save(_itemId, sources, fields);
+            return images == null ? [] : await _service.SetImagesAsync(_itemId, images, progress, CancellationToken.None);
+        });
+        (_sourcesChanged, _imagesChanged) = (false, false);
+        if (warnings.Count > 0)
+            SetStatus(string.Join("；", warnings), problem: true);
+        return warnings.Count == 0;
+    }
+
+    private Task SaveAndCloseAsync() => RunAsync(async () =>
+    {
+        if (await SaveAsync())
+            Close();
+    });
+
+    private async Task RunAsync(Func<Task> work)
+    {
+        if (_busy)
+            return;
+        _busy = true;
+        _body.IsEnabled = _save.IsEnabled = _delete.IsEnabled = false;
+        SetStatus("");
         try
         {
-            _service.Store.UpdateItem(LibraryService.Apply(_item, m) with { SortName = _editor.SortName });
-            if (close)
-                Close();
+            await work();
+        }
+        catch (OperationCanceledException) when (_closed.IsCancellationRequested)
+        {
+        }
+        catch (Exception e)
+        {
+            Log.Error("Library", e.ToString());
+            SetStatus(e.Message, problem: true);
+        }
+        finally
+        {
+            _busy = false;
+            _body.IsEnabled = _save.IsEnabled = _delete.IsEnabled = true;
+        }
+    }
+
+    private IProgress<string> Progress() => new Progress<string>(text =>
+    {
+        if (_busy)
+            SetStatus(text);
+    });
+
+    private void SetStatus(string text, bool problem = false)
+    {
+        _status.Text = text;
+        ToolTip.SetTip(_status, text.Length == 0 ? null : text);
+        if (problem)
+            _status.Foreground = Ui.Red;
+        else
+            _status[!TextBlock.ForegroundProperty] = ChoiceBox.Gray;
+    }
+
+    // Sources
+
+    private void ShowSources()
+    {
+        _sourceList.Children.Clear();
+        foreach (var source in _sources)
+        {
+            var name = new TextBlock { Text = SourceNames.Of(_service, source.Provider), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+            var row = new StackPanel
+            {
+                Spacing = 2,
+                Children =
+                {
+                    new DockPanel { Children = { Ui.Sign(Ui.CrossPath, "移除", () => SetSources(_sources.Where(s => s.SourceKey != source.SourceKey).ToList())).Right(), name } },
+                    Ui.Gray(source.ProviderId),
+                },
+            };
+            if (source.Url is { } url && (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
+            {
+                var link = new TextBlock
+                {
+                    Text = url, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Cursor = new Cursor(StandardCursorType.Hand), Background = Brushes.Transparent,
+                    [!TextBlock.ForegroundProperty] = Ui.Accent,
+                };
+                ToolTip.SetTip(link, url);
+                link.Tapped += (_, _) => _ = Library.ShellOpen.OpenAsync(url);
+                row.Children.Add(link);
+            }
+            row.Children.Add(Ui.Gray(source.FetchedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm")));
+            _sourceList.Children.Add(row);
+        }
+        if (_sources.Count == 0)
+            _sourceList.Children.Add(Ui.Gray("手动输入"));
+        _update.IsEnabled = _sources.Count > 0;
+    }
+
+    private async Task AddSourceAsync()
+    {
+        if (await new ScrapeWindow(_service, SearchWords()).ShowDialog<ScrapeWindow.Result?>(this) is not { } result)
+            return;
+        var (season, episode) = SourcePart.Of(_service.Store, _item, _sources, _pane.Fields);
+        var failures = result.Failures.ToList();
+        var sources = _sources.ToList();
+        foreach (var fetched in result.Sources)
+        {
+            if (SourcePart.For(fetched, _item.Kind, season, episode) is not { } part)
+                failures.Add($"{SourceNames.Of(_service, fetched.Scrape.Provider)}（{fetched.Scrape.ProviderId}）：没有这一{(_item.Kind == ItemKind.Session ? "季" : "集")}");
+            else if (sources.FindIndex(s => s.SourceKey == part.SourceKey) is >= 0 and var at)
+                sources[at] = part;
             else
-                _status.Text = "已保存";
+                sources.Add(part);
         }
-        catch (Microsoft.Data.Sqlite.SqliteException e)
-        {
-            _status.Text = "保存失败：" + e.Message;
-        }
+        SetSources(sources);
+        SetStatus(string.Join("；", failures), problem: true);
     }
 
-    // Images
-
-    private void ShowImages()
+    /// <summary>A season or episode is found by its series.</summary>
+    private IReadOnlyList<string> SearchWords()
     {
-        _images.Children.Clear();
-        var images = _service.Store.ListImages(_itemId);
-        if (images.Count == 0)
-            _images.Children.Add(new TextBlock { Text = "没有图片", Opacity = 0.6 });
-        foreach (var image in images)
-        {
-            var picture = new Image { Height = 140, MaxWidth = 260, Stretch = Stretch.Uniform };
-            _ = LoadAsync(picture, _service.Images.PathOf(image.Sha256));
-            var size = new MediaInfoStore(App.Current.Database).GetImageSize(image.Sha256);
-            var label = $"{ItemKindNames.Of(image.Type)}{(image.Ordinal > 0 ? $" {image.Ordinal + 1}" : "")}" + (size is { } s ? $" · {s.Width}×{s.Height}" : "");
-            var replace = Small("替换…", () => _ = UploadAsync(image.Type, image.Ordinal));
-            var remove = Small("删除", () =>
-            {
-                _service.Store.RemoveImage(_itemId, image.Type, image.Ordinal);
-                Reload();
-            });
-            _images.Children.Add(new StackPanel
-            {
-                Spacing = 4,
-                Children = { picture, new TextBlock { Text = label, FontSize = 12 }, Line(replace, remove) },
-            });
-        }
+        var number = _pane.Fields.GetValueOrDefault(MetaFields.Number)?.Value;
+        var file = _service.Store.GetSource(_itemId) is { } sha ? AddMediaChooser.Recorded(_service, [sha])[0] : null;
+        return new[] { number, _service.Store.Chain(_itemId)[^1].Name }.OfType<string>().Concat(file == null ? [] : NameTags.Of([file.Path ?? file.Name])).Distinct().ToList();
     }
 
-    private static async Task LoadAsync(Image target, string? path) => target.Source = await Thumbnails.FromFileAsync(path, 320);
-
-    /// <summary>Picks a picture file; replaces the image at <paramref name="ordinal"/> or adds one of the type.</summary>
-    private async Task UploadAsync(ImageType type, int? ordinal)
+    private Task UpdateAsync() => RunAsync(async () =>
     {
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = $"选择{ItemKindNames.Of(type)}图片",
-            AllowMultiple = ordinal == null,
-            FileTypeFilter = [FilePickerFileTypes.ImageAll, FilePickerFileTypes.All],
-        });
-        foreach (var path in files.Select(f => f.TryGetLocalPath()).OfType<string>())
-        {
-            try
-            {
-                var sha = await _service.Images.ImportFileAsync(path);
-                if (ordinal is { } at)
-                    _service.Store.SetImage(_itemId, type, at, sha);
-                else
-                    _service.Store.AddImage(_itemId, type, sha);
-            }
-            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
-            {
-                _status.Text = $"{Path.GetFileName(path)}：{e.Message}";
-            }
-        }
-        Reload();
-    }
-
-    /// <summary>Lists the video's embedded pictures; picking one references it as an image of the chosen type.</summary>
-    private void ShowVideoPictures(Control anchor)
-    {
-        var type = ImageTypes[Math.Max(0, _newImageType.SelectedIndex)];
-        var pictures = _service.VideoPictures(_itemId);
-        var list = new WrapPanel { MaxWidth = 560 };
-        var flyout = new Flyout { Content = list, Placement = PlacementMode.BottomEdgeAlignedLeft };
-        var media = new MediaInfoStore(App.Current.Database);
-        for (var i = 0; i < pictures.Count; i++)
-        {
-            var sha = pictures[i];
-            var picture = new Image { Height = 120, MaxWidth = 200, Stretch = Stretch.Uniform };
-            _ = LoadAsync(picture, _service.Images.PathOf(sha));
-            var size = media.GetImageSize(sha) is { } s ? $" · {s.Width}×{s.Height}" : "";
-            var button = new Button
-            {
-                Margin = new Thickness(4),
-                Content = new StackPanel { Spacing = 4, Children = { picture, new TextBlock { Text = (i == 0 ? "封面" : $"图片 {i + 1}") + size, FontSize = 12 } } },
-            };
-            button.Click += (_, _) =>
-            {
-                flyout.Hide();
-                if (type == ImageType.Primary && _service.Store.ListImages(_itemId).Any(im => im.Type == ImageType.Primary))
-                    _service.Store.SetImage(_itemId, type, 0, sha);
-                else
-                    _service.Store.AddImage(_itemId, type, sha);
-                Reload();
-            };
-            list.Children.Add(button);
-        }
-        flyout.ShowAt(anchor);
-    }
+        if (!await SaveAsync())
+            return;
+        var progress = Progress();
+        var failures = await Task.Run(() => _metadata.RefreshAsync(_itemId, progress, _closed.Token));
+        Load();
+        if (failures.Count > 0)
+            SetStatus(string.Join("；", failures), problem: true);
+        else
+            SetStatus("已更新");
+    });
 
     // Source file
 
@@ -291,10 +347,18 @@ public sealed class ItemEditorWindow : ChromeWindow
         if (old != null && App.Current.Transcode.Store.List().FirstOrDefault(j => j.Sha256 == old) is { } job)
             _service.Store.EnsureUnsorted(old, job.FileName);
         _replaceSource.SelectedItem = null;
-        Reload();
+        ShowSource();
     }
 
     // Children
+
+    private void ShowChildren()
+    {
+        var selected = (_children.SelectedItem as ItemRecord)?.Id;
+        var children = _service.Store.ListChildren(_item.LibraryId, _item.Id);
+        _children.ItemsSource = children;
+        _children.SelectedItem = children.FirstOrDefault(c => c.Id == selected);
+    }
 
     private List<ItemRecord> Children => (_children.ItemsSource as IEnumerable<ItemRecord>)?.ToList() ?? [];
 
@@ -309,14 +373,14 @@ public sealed class ItemEditorWindow : ChromeWindow
         list.RemoveAt(index);
         list.Insert(index + delta, child);
         _service.Store.ReorderItems(list.Select(c => c.Id).ToList());
-        Reload();
+        ShowChildren();
     }
 
     private void SortByName()
     {
         var list = Children.OrderBy(c => c.SortName ?? c.Name, StringComparer.CurrentCulture).ToList();
         _service.Store.ReorderItems(list.Select(c => c.Id).ToList());
-        Reload();
+        ShowChildren();
     }
 
     private async Task AddChildFilesAsync()
@@ -326,7 +390,7 @@ public sealed class ItemEditorWindow : ChromeWindow
         var added = 0;
         foreach (var path in paths)
         {
-            _status.Text = $"正在读取 {Path.GetFileName(path)}…";
+            SetStatus($"正在读取 {Path.GetFileName(path)}…");
             var sha = await App.Current.Files.EnsureRecordedAsync(path, requireVideo: false);
             var mime = sha != null ? _service.Files.Get(sha)?.Mime : null;
             if (sha == null || mime == null || !(mime.StartsWith("image/") || mime.StartsWith("audio/") || mime.StartsWith("video/")))
@@ -338,8 +402,8 @@ public sealed class ItemEditorWindow : ChromeWindow
                 with { SortOrder = -1 }, sha)]);
             added++;
         }
-        _status.Text = $"已添加 {added} 个子项目";
-        Reload();
+        SetStatus($"已添加 {added} 个子项目");
+        ShowChildren();
     }
 
     private async Task RemoveChildAsync()
@@ -350,24 +414,6 @@ public sealed class ItemEditorWindow : ChromeWindow
         if (_service.Store.GetItem(_itemId) == null)
             Close();  // it was the last one
         else
-            Reload();
-    }
-
-    // Helpers
-
-    private static TextBlock Header(string text) => new() { Text = text, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 8, 0, 0) };
-
-    private static Button Small(string text, Action click)
-    {
-        var button = new Button { Content = text, Padding = new Thickness(10, 3), FontSize = 12 };
-        button.Click += (_, _) => click();
-        return button;
-    }
-
-    private static StackPanel Line(params Control[] children)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        panel.Children.AddRange(children);
-        return panel;
+            ShowChildren();
     }
 }
