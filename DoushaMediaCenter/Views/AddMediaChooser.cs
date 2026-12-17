@@ -14,6 +14,9 @@ namespace DoushaMediaCenter.Views;
 /// </summary>
 public sealed class AddMediaChooser : ChromeWindow
 {
+    /// <summary>The site picked last since the program started, also when nothing was fetched from it.</summary>
+    private static string? _lastSite;
+
     private readonly LibraryService _service;
     private readonly RadioButton _scrape = new() { Content = "刮削", GroupName = "add-mode", IsChecked = true };
     private readonly RadioButton _manual = new() { Content = "手动输入", GroupName = "add-mode" };
@@ -23,6 +26,7 @@ public sealed class AddMediaChooser : ChromeWindow
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, MaxWidth = 340, Opacity = 0.8 };
     private readonly Button _ok = new() { Content = "确定", IsDefault = true, Padding = new Thickness(16, 5), Classes = { "accent" } };
     private CancellationTokenSource? _busy;
+    private bool _loading;
 
     private AddMediaChooser(LibraryService service)
     {
@@ -45,7 +49,12 @@ public sealed class AddMediaChooser : ChromeWindow
         };
         _scrape.IsCheckedChanged += (_, _) => UpdateMode();
         _site.SelectionChanged += (_, _) =>
-            _id.PlaceholderText = _site.SelectedItem is SiteChoice { Example: { } example } ? $"例如 {example}" : "ID 或网址";
+        {
+            var site = _site.SelectedItem as SiteChoice;
+            _id.PlaceholderText = site?.Example is { } example ? $"例如 {example}" : "ID 或网址";
+            if (!_loading && site != null)
+                _lastSite = site.Key;
+        };
         _id.TextChanged += (_, _) => SelectSiteOfAddress();
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(16, 5) };
         cancel.Click += (_, _) => Close(null);
@@ -95,13 +104,16 @@ public sealed class AddMediaChooser : ChromeWindow
     /// <summary>Sites that can be used now (TMDb needs its API key); the last used one is preselected.</summary>
     private void LoadSites()
     {
-        var current = (_site.SelectedItem as SiteChoice)?.Key ?? _service.Settings.LastProvider;
+        // Not what the box shows: it falls back to the first site while the last one's list is still loading.
+        var last = _lastSite ?? _service.Settings.LastProvider;
         var hasTmdb = !string.IsNullOrWhiteSpace(_service.Settings.TmdbApiKey);
         var sites = _service.Providers.Where(p => hasTmdb || !p.Key.StartsWith("Tmdb", StringComparison.Ordinal))
             .Select(p => MetaTubeSites.Find(p.Key) is { } site
                 ? new SiteChoice(p.Key, $"{site.Name} · {site.Host}", site.Example) : new SiteChoice(p.Key, p.Name, null)).ToList();
+        _loading = true;
         _site.ItemsSource = sites;
-        _site.SelectedItem = sites.FirstOrDefault(s => s.Key == current) ?? sites.FirstOrDefault();
+        _site.SelectedItem = sites.FirstOrDefault(s => s.Key == last) ?? sites.FirstOrDefault();
+        _loading = false;
         _status.Text = sites.Count > 0 ? "" : "没有可用的数据来源：在 设置 › 刮削 填 TMDb API Key";
     }
 
