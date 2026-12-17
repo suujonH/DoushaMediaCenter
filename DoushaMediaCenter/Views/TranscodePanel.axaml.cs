@@ -63,10 +63,12 @@ public partial class TranscodePanel : UserControl
                 Show(SelectedRows().LastOrDefault());
         };
 
-        _refresh.Tick += (_, _) =>
+        _refresh.Tick += async (_, _) =>
         {
+            if (_reading)
+                return;
             _refresh.Stop();
-            Reload();
+            await ReloadAsync();
         };
         // Store writes happen on any thread; coalesce them into one reload.
         service.Store.Changed += () => Dispatcher.UIThread.Post(() =>
@@ -75,7 +77,7 @@ public partial class TranscodePanel : UserControl
                 _refresh.Start();
         });
         // Also tick now and then: "x 秒前" texts and worker names change without store writes.
-        new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => Reload()).Start();
+        new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => _ = ReloadAsync()).Start();
         App.Current.Libraries.Store.Changed += () => Dispatcher.UIThread.Post(() =>
         {
             if (!_refresh.IsEnabled)
@@ -255,27 +257,50 @@ public partial class TranscodePanel : UserControl
             Reload();
     }
 
-    private void Reload()
+    private sealed record JobContent(IReadOnlyList<TranscodeJobRecord> Jobs, IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<OutputVmaf> Vmaf)> Vmaf,
+        IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> Streams, IReadOnlySet<string> Filed, Dictionary<string, string> Workers);
+
+    private bool _reading;
+
+    private JobContent Read() => new(_service.Store.List(), _service.Store.ListVmaf(), _service.Store.ListStreams(), App.Current.Libraries.Store.FiledFiles(),
+        App.Current.Workers.ListWorkers().ToDictionary(w => w.Id, w => w.Name));
+
+    /// <summary>Reads in the background: a read waits while something is being saved.</summary>
+    private async Task ReloadAsync()
     {
-        IReadOnlyList<TranscodeJobRecord> jobs;
-        Dictionary<string, string> workers;
-        IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<OutputVmaf> Vmaf)> vmaf;
-        IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> streams;
-        IReadOnlySet<string> filed;
+        if (_reading)
+            return;
+        _reading = true;
         try
         {
-            _jobs = _service.Store.List();
-            jobs = _scope is { } scope ? _jobs.Where(j => scope.Contains(j.Sha256)).ToList() : _jobs;
-            vmaf = _service.Store.ListVmaf();
-            streams = _service.Store.ListStreams();
-            filed = App.Current.Libraries.Store.FiledFiles();
-            workers = App.Current.Workers.ListWorkers().ToDictionary(w => w.Id, w => w.Name);
+            Show(await Task.Run(Read));
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {
             Summary.Text = "读取转码列表失败：" + e.Message;
-            return;
         }
+        finally
+        {
+            _reading = false;
+        }
+    }
+
+    private void Reload()
+    {
+        try
+        {
+            Show(Read());
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException e)
+        {
+            Summary.Text = "读取转码列表失败：" + e.Message;
+        }
+    }
+
+    private void Show(JobContent content)
+    {
+        (_jobs, var vmaf, var streams, var filed, var workers) = content;
+        var jobs = _scope is { } scope ? _jobs.Where(j => scope.Contains(j.Sha256)).ToList() : _jobs;
 
         var wanted = new List<(string Sha, string Output)>();
         // Update rows in place so selection and scroll position survive.

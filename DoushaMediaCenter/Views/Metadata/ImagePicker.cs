@@ -189,6 +189,12 @@ public sealed class ImagePicker : UserControl
         frame.EffectiveViewportChanged += async (_, e) =>
         {
             visible = e.EffectiveViewport.Intersects(new Rect(frame.Bounds.Size));
+            if (!visible && failed.IsVisible)
+            {
+                // Out of view: tried again the next time it is seen.
+                _previews.Remove(candidate.Key);
+                failed.IsVisible = started = false;
+            }
             if (!visible || started)
                 return;
             started = true;

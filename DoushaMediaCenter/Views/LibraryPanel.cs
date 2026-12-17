@@ -97,13 +97,20 @@ public sealed class LibraryPanel : UserControl
         Content = root;
 
         // Files dropped from Explorer open 添加媒体 at the drop target.
-        _refresh.Tick += (_, _) =>
+        _refresh.Tick += async (_, _) =>
         {
             // Rebuilding the tree would close the menu: wait until it is closed.
-            if (_tree.ContextMenu is { IsOpen: true })
+            if (_reading || _tree.ContextMenu is { IsOpen: true })
                 return;
             _refresh.Stop();
-            Reload();
+            _reading = true;
+            // Not on the UI thread: a read waits while something is being saved.
+            var content = await Task.Run(Read);
+            _reading = false;
+            if (_tree.ContextMenu is { IsOpen: true })
+                _refresh.Start();
+            else
+                Show(content);
         };
         service.Store.Changed += () => Dispatcher.UIThread.Post(() =>
         {
@@ -127,7 +134,7 @@ public sealed class LibraryPanel : UserControl
             SetSummary(_summaryText);
         };
         DetachedFromVisualTree += (_, _) => App.Current.Publishing.StatusChanged -= onStatus;
-        Reload();
+        Show(Read());
     }
 
     /// <summary>Sets the summary line; the publishing status is always appended.</summary>
@@ -150,7 +157,7 @@ public sealed class LibraryPanel : UserControl
     /// <summary>The user chose a node here, after <see cref="ScopeChanged"/>: what kind it is, and a video's own file.</summary>
     public event Action<LayoutKind, string?>? Chosen;
 
-    private bool _reloading;
+    private bool _reloading, _reading;
     // The selection is being set from the list, which must keep showing what it shows.
     private bool _revealing;
     // The list showed another video since the last click here.
@@ -292,8 +299,11 @@ public sealed class LibraryPanel : UserControl
         return new StackPanel { Margin = new Thickness(0, 4), Children = { line, streams } };
     }
 
-    /// <summary>Rebuilds the tree from the database, keeping expanded nodes and the selection.</summary>
-    public void Reload()
+    /// <param name="Text">Everything the tree shows, to tell whether something changed.</param>
+    private sealed record TreeContent(IReadOnlyList<LibraryRecord> Libraries, IReadOnlyList<ItemRecord> Items, Dictionary<string, string> Sources,
+        HashSet<string> Transcoded, IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> Streams, string Text, string? Problem = null);
+
+    private TreeContent Read()
     {
         IReadOnlyList<LibraryRecord> libraries;
         IReadOnlyList<ItemRecord> items;
@@ -310,20 +320,31 @@ public sealed class LibraryPanel : UserControl
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {
-            SetSummary("读取媒体库失败：" + e.Message);
-            return;
+            return new TreeContent([], [], [], [], new Dictionary<string, (string?, IReadOnlyList<StreamTag>)>(), "", e.Message);
         }
 
-        // Encoding reports progress all the time: an unchanged tree is left alone, with its selection, drag and menu.
-        var content = JsonSerializer.Serialize(libraries) + string.Join('\n', items.Select(i => JsonSerializer.Serialize(new object?[]
+        var text = JsonSerializer.Serialize(libraries) + string.Join('\n', items.Select(i => JsonSerializer.Serialize(new object?[]
         {
             i.Id, i.LibraryId, i.ParentId, i.Kind, i.Name, i.SortName, i.SortOrder, i.Number, i.StreamingStorageId, i.ArchiveFolder, i.DateModified,
             sources.GetValueOrDefault(i.Id), sources.TryGetValue(i.Id, out var file) && transcoded.Contains(file),
             file != null && streams.TryGetValue(file, out var stream) ? stream.Tags : null,
         })));
-        if (content == _shown)
+        return new TreeContent(libraries, items, sources, transcoded, streams, text);
+    }
+
+    /// <summary>Rebuilds the tree, keeping expanded nodes and the selection.</summary>
+    private void Show(TreeContent content)
+    {
+        if (content.Problem is { } problem)
+        {
+            SetSummary("读取媒体库失败：" + problem);
             return;
-        _shown = content;
+        }
+        // Encoding reports progress all the time: an unchanged tree is left alone, with its selection, drag and menu.
+        if (content.Text == _shown)
+            return;
+        _shown = content.Text;
+        var (libraries, items, sources, transcoded, streams, _, _) = content;
 
         var selectedKey = Selected?.Key;
         foreach (var node in Flatten(_roots))

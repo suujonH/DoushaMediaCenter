@@ -37,7 +37,7 @@ public sealed class ItemEditorWindow : ChromeWindow
     private readonly Button _save, _delete;
     private ItemRecord _item;
     private List<ItemScrape> _sources = [];
-    private bool _sourcesChanged, _imagesChanged, _busy;
+    private bool _sourcesChanged, _imagesChanged, _busy, _done;
 
     public ItemEditorWindow(LibraryService service, string itemId)
     {
@@ -114,16 +114,31 @@ public sealed class ItemEditorWindow : ChromeWindow
             else if (e.Key == Key.Escape)
                 Close();
         };
+        Closing += OnClosing;
         Closed += (_, _) => _closed.Cancel();
         Load();
+    }
+
+    private async void OnClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (_done)
+            return;
+        e.Cancel = _sourcesChanged || _imagesChanged || _pane.FieldsChanged || _pane.ImagesChanged;
+        if (e.Cancel && !_busy && await new ConfirmDialog(Title!, "放弃更改？", "放弃").ShowDialog<bool>(this))
+        {
+            _done = true;
+            Close();
+        }
     }
 
     /// <summary>Deletes this item (and what is under it) and their videos after asking.</summary>
     private async Task DeleteAsync()
     {
         var what = $"“{_item.Name}”" + (_item.IsContainer ? "及其子项目" : "");
-        if (await DeleteVideos.ItemsAsync(this, what, [_itemId]))
-            Close();
+        if (!await DeleteVideos.ItemsAsync(this, what, [_itemId]))
+            return;
+        _done = true;
+        Close();
     }
 
     /// <summary>Shows the editor unless the item was deleted meanwhile.</summary>
@@ -192,8 +207,10 @@ public sealed class ItemEditorWindow : ChromeWindow
 
     private Task SaveAndCloseAsync() => RunAsync(async () =>
     {
-        if (await SaveAsync())
-            Close();
+        if (!await SaveAsync())
+            return;
+        _done = true;
+        Close();
     });
 
     private async Task RunAsync(Func<Task> work)

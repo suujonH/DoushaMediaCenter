@@ -168,7 +168,13 @@ public sealed class AddPlanTests : IDisposable
         Assert.Equal(2, plan.Videos.Count);
         await plan.SaveAsync(null, default);
         var media = Assert.Single(Children(null, unsorted));
-        Assert.Equal(["集1-1", "集2-1"], Children(media.Id, unsorted).Select(e => e.Name));
+        var videos = Children(media.Id, unsorted);
+        Assert.Equal(["集1-1", "集2-1"], videos.Select(e => e.Name));
+        Assert.All(videos, v => Assert.Equal(ItemKind.Video, v.Kind));
+        Assert.All(videos, v => Assert.Single(_service.Scrapes.ListScrapes(v.Id)));
+        // The file is only there, no longer by itself.
+        Assert.Equal(videos[1].Id, Assert.Single(_service.Store.FindByFile(file.Sha256!)).Id);
+        Assert.Equal(3, _service.Store.ListItems(unsorted).Count);
         var later = Scraped(true, libraryId: unsorted, sources: [Show("7", (1, 1), (2, 1))]);
         Assert.Equal(media.Id, later.Media!.Id);
     }

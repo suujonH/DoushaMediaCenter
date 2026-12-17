@@ -11,7 +11,8 @@ namespace DoushaMediaCenter.Views.Scrape;
 /// </summary>
 internal sealed class ItemPictures(LibraryService service, CancellationToken ct)
 {
-    private const int PreviewWidth = 400;
+    // The picker shows them by height: an upright one needs less width.
+    private static int PreviewWidth(int? width, int? height, ImageType type) => (width is > 0 && height is > 0 ? width < height : type == ImageType.Primary) ? 240 : 400;
 
     private readonly Dictionary<string, string> _addresses = [];
 
@@ -50,14 +51,18 @@ internal sealed class ItemPictures(LibraryService service, CancellationToken ct)
     private ImageCandidate Scraped(ScrapedImage image, string source) => new(KeyOf(image.Url), image.Type, source, async () =>
     {
         // The whole picture is kept; only the preview is small.
-        await Task.Run(() => service.ScrapedImages.GetAsync(image.Url, ct), ct);
-        return await Thumbnails.FromFileAsync(service.ScrapedImages.PathOf(image.Url), PreviewWidth);
+        var path = await Task.Run(async () =>
+        {
+            await service.ScrapedImages.GetAsync(image.Url, ct);
+            return service.ScrapedImages.PathOf(image.Url);
+        }, ct);
+        return await Thumbnails.FromFileAsync(path, PreviewWidth(image.Width, image.Height, image.Type));
     }, image.Width, image.Height);
 
     private ImageCandidate Recorded(string sha, ImageType type, string source)
     {
         var size = service.ImageSize(sha);
-        return new ImageCandidate(sha, type, source, async () => await Thumbnails.FromFileAsync(service.Images.PathOf(sha), PreviewWidth), size?.Width, size?.Height);
+        return new ImageCandidate(sha, type, source, async () => await Thumbnails.FromFileAsync(service.Images.PathOf(sha), PreviewWidth(size?.Width, size?.Height, type)), size?.Width, size?.Height);
     }
 }
 
