@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
 
 namespace DoushaMediaCenter.Scraping;
@@ -42,12 +44,66 @@ public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings>
     public Task<JsonElement> SearchAsync(string provider, string query, CancellationToken ct) =>
         GetAsync($"/v1/movies/search?q={Uri.EscapeDataString(query)}&provider={Uri.EscapeDataString(provider)}&fallback=true", ct);
 
+    /// <summary>Asks all sites of the server at once; a site that fails is left out. Nothing found gives an empty list.</summary>
+    public async Task<IReadOnlyList<MetaTubeHit>> SearchAllAsync(string query, CancellationToken cancellationToken = default) =>
+        Hits(await GetAsync($"/v1/movies/search?q={Uri.EscapeDataString(query)}", cancellationToken, missingOk: true).ConfigureAwait(false), null);
+
+    /// <summary>The works of a search answer; <paramref name="provider"/> for those that do not name their site.</summary>
+    internal IReadOnlyList<MetaTubeHit> Hits(JsonElement data, string? provider)
+    {
+        var list = new List<MetaTubeHit>();
+        foreach (var r in Array(data))
+        {
+            if (r.Str("id") is not { } id || (r.Str("provider") ?? provider) is not { } site)
+                continue;
+            var title = r.Str("title");
+            list.Add(new MetaTubeHit(site, new ScrapeSearchResult(id, MetaTubeProvider.FormatTitle(r.Str("number"), title) ?? id,
+                ScrapeJson.ParseDate(r.Str("release_date"))?.Year, ImageUrl("primary", site, id), title)));
+        }
+        return list;
+    }
+
+    private static IEnumerable<JsonElement> Array(JsonElement data) => data.ValueKind == JsonValueKind.Array ? data.EnumerateArray() : [];
+
     public Task<JsonElement> GetInfoAsync(string provider, string id, CancellationToken ct) =>
         GetAsync($"/v1/movies/{Uri.EscapeDataString(provider)}/{Uri.EscapeDataString(id)}?lazy=true", ct);
 
     /// <summary>kind: primary, thumb or backdrop.</summary>
     public string ImageUrl(string kind, string provider, string id) =>
         $"{ServerUrl}/v1/images/{kind}/{Uri.EscapeDataString(provider)}/{Uri.EscapeDataString(id)}";
+
+    /// <summary>A picture of the site, uncropped, fetched by the server the way the site wants it.</summary>
+    public string ImageUrl(string provider, string id, Uri picture) =>
+        ImageUrl("backdrop", provider, id) + "?url=" + Uri.EscapeDataString(picture.AbsoluteUri);
+
+    /// <summary>Undefined when the server does not know the actor.</summary>
+    public Task<JsonElement> GetActorAsync(string provider, string id, CancellationToken ct) =>
+        GetAsync($"/v1/actors/{Uri.EscapeDataString(provider)}/{Uri.EscapeDataString(id)}", ct, missingOk: true);
+
+    // The same work on several sites has the same actors.
+    private readonly ConcurrentDictionary<(string? Server, string Name), (string? Id, string? ImageUrl)> _actors = new();
+
+    /// <summary>The "provider:id" and picture of the actor with exactly this name; nulls when no site has one.</summary>
+    public async Task<(string? Id, string? ImageUrl)> FindActorAsync(string name, CancellationToken ct)
+    {
+        if (_actors.TryGetValue((Configured, name), out var known))
+            return known;
+        var data = await GetAsync($"/v1/actors/search?q={Uri.EscapeDataString(name)}", ct, missingOk: true).ConfigureAwait(false);
+        // "名字(别名)" is one actor with two names.
+        var names = name.Split(['(', ')', '（', '）', '、'], StringSplitOptions.RemoveEmptyEntries).Append(name).Select(Bare).ToHashSet();
+        var sites = Array(data)
+            .Where(a => a.Str("id") != null && a.Str("provider") != null && a.Strings("aliases").Append(a.Str("name") ?? "").Any(n => names.Contains(Bare(n))))
+            .GroupBy(a => a.Str("provider"))
+            // Two actors of one name on a site: which of them it is cannot be told.
+            .Where(g => g.Select(a => a.Str("id")).Distinct().Count() == 1).Select(g => g.First())
+            // Gfriends has the best pictures but nothing else.
+            .OrderBy(a => a.Str("provider") == "Gfriends" ? 1 : 0).ToList();
+        var id = sites.Select(a => $"{a.Str("provider")}:{a.Str("id")}").FirstOrDefault();
+        var image = Enumerable.Reverse(sites).SelectMany(a => a.Strings("images")).FirstOrDefault();
+        return _actors[(Configured, name)] = (id, image);
+
+        static string Bare(string s) => string.Concat(s.Where(c => !char.IsWhiteSpace(c)));
+    }
 
     /// <summary>Splits "provider:id" or a plain id.</summary>
     public static (string Provider, string Id) SplitId(string provider, string id)
@@ -56,7 +112,7 @@ public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings>
         return i > 0 && ProviderName().IsMatch(id[..i]) ? (id[..i], id[(i + 1)..]) : (provider, id);
     }
 
-    private async Task<JsonElement> GetAsync(string pathAndQuery, CancellationToken ct)
+    private async Task<JsonElement> GetAsync(string pathAndQuery, CancellationToken ct, bool missingOk = false)
     {
         var own = UsesLocal;
         var server = own ? await local!.EnsureStartedAsync(ct).ConfigureAwait(false) : Configured ?? throw NoServer();
@@ -80,12 +136,21 @@ public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings>
         }
 
         var error = root.Obj("error");
+        if (missingOk && error.Int("code") == 404)
+            return default;
         if (error.ValueKind == JsonValueKind.Object || !resp.IsSuccessStatusCode)
             throw new InvalidOperationException(error.Str("message") ?? $"MetaTube 请求失败（HTTP {(int)resp.StatusCode}）");
         if (root.ValueKind == JsonValueKind.Undefined)
             throw new InvalidOperationException("MetaTube 返回了无法解析的内容");
         return root.Obj("data");
     }
+}
+
+/// <param name="Provider">The site ("FANZA"); the result's id is the one on that site.</param>
+public sealed record MetaTubeHit(string Provider, ScrapeSearchResult Result)
+{
+    /// <summary>As <see cref="IMetadataProvider.Key"/>.</summary>
+    public string Key => "MetaTube:" + Provider;
 }
 
 /// <summary>One MetaTube movie provider (FANZA, JavBus...).</summary>
@@ -103,23 +168,8 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
     public async Task<IReadOnlyList<ScrapeSearchResult>> SearchAsync(string query, int? year, CancellationToken cancellationToken = default)
     {
         var data = await client.SearchAsync(provider, query, cancellationToken).ConfigureAwait(false);
-        var list = new List<ScrapeSearchResult>();
-        if (data.ValueKind != JsonValueKind.Array)
-            return list;
-        foreach (var r in data.EnumerateArray())
-        {
-            var id = r.Str("id");
-            if (id is null)
-                continue;
-            var actual = r.Str("provider") ?? provider;
-            var date = ScrapeJson.ParseDate(r.Str("release_date"));
-            var title = r.Str("title");
-            var resultId = actual.Equals(provider, StringComparison.OrdinalIgnoreCase) ? id : $"{actual}:{id}";
-            list.Add(new ScrapeSearchResult(resultId, FormatTitle(r.Str("number"), title) ?? id, date?.Year,
-                client.ImageUrl("primary", actual, id), title));
-        }
-
-        return list;
+        return client.Hits(data, provider).Select(h => h.Provider.Equals(provider, StringComparison.OrdinalIgnoreCase)
+            ? h.Result : h.Result with { Id = $"{h.Provider}:{h.Result.Id}" }).ToList();
     }
 
     public async Task<ScrapedMetadata> GetByIdAsync(string id, CancellationToken cancellationToken = default)
@@ -139,16 +189,7 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
         var title = m.Str("title");
         var score = m.Dbl("score");
 
-        var studios = new List<string>();
-        var maker = m.Str("maker");
-        var label = m.Str("label");
-        if (maker is not null)
-            studios.Add(maker);
-        if (label is not null && !label.Equals(maker, StringComparison.OrdinalIgnoreCase))
-            studios.Add(label);
-
-        var people = m.Items("actors").Where(a => a.ValueKind == JsonValueKind.String)
-            .Select(a => a.GetString()!.Trim()).Where(a => a.Length > 0).Select(a => new PersonInfo(a, null, "Actor")).ToList();
+        var people = await ActorsAsync(m.Strings("actors").Distinct().ToList(), cancellationToken).ConfigureAwait(false);
         if (m.Str("director") is { } director)
             people.Add(new PersonInfo(director, null, "Director"));
 
@@ -162,18 +203,66 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
             date,
             null,
             score is > 0 ? score * 2 : null,
-            m.Items("genres").Where(g => g.ValueKind == JsonValueKind.String).Select(g => g.GetString()!).ToList(),
-            studios,
+            m.Strings("genres").ToList(),
+            m.Str("maker") is { } maker ? [maker] : [],
             people,
             new Dictionary<string, string> { ["MetaTube"] = providerId },
-            [
-                new ScrapedImage(ImageType.Primary, client.ImageUrl("primary", actual, realId)),
-                new ScrapedImage(ImageType.Backdrop, client.ImageUrl("backdrop", actual, realId)),
-                new ScrapedImage(ImageType.Thumb, client.ImageUrl("thumb", actual, realId)),
-            ]);
+            Images(m, actual, realId),
+            Extra: ScrapeJson.Extra(
+                (MetaFields.Number, m.Str("number")),
+                (MetaFields.Runtime, m.Int("runtime") is > 0 and var runtime ? MetaFields.OfNumber(runtime) : null),
+                (MetaFields.Collection, m.Str("series")),
+                (MetaFields.Labels, MetaFields.OfList(m.Str("label") is { } label ? [label] : [])),
+                (MetaFields.Trailers, MetaFields.OfList(new[] { m.Str("preview_video_url"), m.Str("preview_video_hls_url") }.OfType<string>()))),
+            Url: m.Str("homepage"),
+            Raw: ScrapeJson.Raw(m));
     }
 
-    private static string? FormatTitle(string? number, string? title)
+    /// <summary>Works only name their actors; picture and id come from the actor sites, as far as they answer.</summary>
+    private async Task<List<PersonInfo>> ActorsAsync(IReadOnlyList<string> names, CancellationToken cancellationToken)
+    {
+        var people = new PersonInfo[names.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, names.Count), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
+            async (i, ct) =>
+            {
+                (string? Id, string? ImageUrl) actor = default;
+                try
+                {
+                    actor = await client.FindActorAsync(names[i], ct).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is HttpRequestException or InvalidOperationException
+                                              || e is OperationCanceledException && !ct.IsCancellationRequested)
+                {
+                    Log.Warning("Scrape", $"MetaTube actor {names[i]}: {e.Message}");
+                }
+                people[i] = new PersonInfo(names[i], null, "Actor", actor.ImageUrl,
+                    actor.Id == null ? null : new Dictionary<string, string> { ["MetaTube"] = actor.Id });
+            }).ConfigureAwait(false);
+        return people.ToList();
+    }
+
+    /// <summary>The server's three versions of the cover, then the site's own small cover and the previews as they are.</summary>
+    private List<ScrapedImage> Images(JsonElement m, string site, string id)
+    {
+        var images = new List<ScrapedImage>
+        {
+            new(ImageType.Primary, client.ImageUrl("primary", site, id)),
+            new(ImageType.Backdrop, client.ImageUrl("backdrop", site, id)),
+            new(ImageType.Thumb, client.ImageUrl("thumb", site, id)),
+        };
+        Add(ImageType.Primary, m.Str("big_thumb_url") ?? m.Str("thumb_url"));
+        foreach (var preview in m.Strings("preview_images").Distinct())
+            Add(ImageType.Backdrop, preview);
+        return images;
+
+        void Add(ImageType type, string? url)
+        {
+            if (Uri.TryCreate(url, UriKind.Absolute, out var picture) && picture.Scheme is "http" or "https")
+                images.Add(new ScrapedImage(type, client.ImageUrl(site, id, picture)));
+        }
+    }
+
+    internal static string? FormatTitle(string? number, string? title)
     {
         if (number is null)
             return title;
