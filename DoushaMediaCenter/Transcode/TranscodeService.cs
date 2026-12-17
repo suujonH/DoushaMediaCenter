@@ -62,6 +62,9 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     /// <summary>Raised when the user started (confirmed) a job.</summary>
     public event Action? Confirmed;
 
+    /// <summary>The transcode or packaging of a failed job is to be done again (job id); the job is active again.</summary>
+    internal event Action<string>? Retried;
+
     // Hashes being replaced right now (SaveMetadataAsync / ReplaceWithFileAsync).
     private readonly Lock _replacingGate = new();
     private readonly HashSet<string> _replacing = [];
@@ -1044,6 +1047,7 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
                     return;
                 Store.Reopen(job.Id);
                 Store.ResetStages(job.Id, JobStage.Transcode, JobStage.Process);
+                Retried?.Invoke(job.Id);
                 reopened = true;
                 break;
         }

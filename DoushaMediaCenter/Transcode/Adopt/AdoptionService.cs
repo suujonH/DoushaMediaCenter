@@ -41,6 +41,7 @@ public sealed partial class AdoptionService
     {
         _database = database;
         Transcode = transcode;
+        Transcode.Retried += PackageAgain;
         _library = library;
         _storages = storages;
         Purge = purge;

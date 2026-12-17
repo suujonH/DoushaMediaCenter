@@ -223,6 +223,26 @@ public sealed class GpuOnlyTests : IDisposable
     }
 
     [Fact]
+    public async Task Retrying_a_failed_packaging_packages_again_without_starting_the_job()
+    {
+        var id = Add(confirm: false);
+        var record = PutPackage(id) with { State = AdoptionState.Failed, Error = "打包失败：x" };
+        _adoptions.Store.Put(record);
+        Directory.CreateDirectory(Path.GetDirectoryName(record.EncodePath)!);
+        File.WriteAllBytes(record.EncodePath, [1]);
+        Library.LocalPaths.Remember(_sha, _source);
+        _service.FailLocal(id, JobStage.Process, "打包失败：x");
+        Assert.Equal(JobState.Failed, Store.Get(id)!.State);
+
+        _service.Retry(id);
+        // The clip is no video, so it fails again: with the packager's own reason now.
+        await Eventually(() => Store.Get(id) is { State: JobState.Failed } j && j.Error != "打包失败：x", "the second packaging");
+        Assert.Equal(StageState.NotStarted, Store.Get(id)!.Stage(JobStage.Confirm).State);
+        Assert.StartsWith("打包失败：", _adoptions.Store.Get(_sha)!.Error);
+        Assert.Empty(_storages.Fake.Keys);
+    }
+
+    [Fact]
     public async Task Jobs_started_for_a_worker_change_over()
     {
         var id = Add(confirm: false);

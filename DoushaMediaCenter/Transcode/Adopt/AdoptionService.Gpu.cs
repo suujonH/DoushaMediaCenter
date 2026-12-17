@@ -181,6 +181,16 @@ public sealed partial class AdoptionService
 
     private readonly SemaphoreSlim _setting = new(1, 1);
 
+    /// <summary>Retrying a job that was set before 开始: its kept encode is packaged again. Started jobs go through <see cref="CheckEncode"/>.</summary>
+    private void PackageAgain(string jobId)
+    {
+        if (!Transcode.GpuOnly() || Transcode.Store.Get(jobId) is not { } job || job.Stage(JobStage.Confirm).State == StageState.Done
+            || Store.Get(job.Sha256) is not { State: AdoptionState.Failed } record || record.JobId != jobId || !File.Exists(record.EncodePath))
+            return;
+        if (Store.SetState(record.Sha256, record.Id, AdoptionState.Failed, AdoptionState.Packaging))
+            StartPackaging(record with { State = AdoptionState.Packaging, Error = null });
+    }
+
     /// <summary>Packaging or uploading failed for good.</summary>
     internal void Failed(AdoptionRecord record, string error)
     {
