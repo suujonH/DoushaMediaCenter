@@ -49,6 +49,7 @@
 ### 音频规则
 - 响度归一化（EBU R128 两遍 loudnorm，目标 -16 LUFS / -1.5 dBTP，可设置）。
 - 输出码率上限 = min(设定码率, 源音轨码率)，绝不高于源。
+- 本机打包时 AAC 音轨含坏帧导致 ffmpeg 中止：先无损换成每帧自带参数的 TS 再重试，只丢坏帧（`PackageArgs.AudioReframe`）。
 
 ## 3. 数据库：resource.db / app.db / 远端
 

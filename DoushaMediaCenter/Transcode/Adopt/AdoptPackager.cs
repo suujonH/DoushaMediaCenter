@@ -83,28 +83,49 @@ public static class AdoptPackager
             var text = $"音频 {i + 1}/{input.Audio.Count}";
             onProgress(baseP, text);
 
-            // First pass: loudness measure, and the real bit rate when the container does not state it.
-            LoudnessMeasure? measure = null;
-            if (a.Normalize || sourceBitRate is null)
+            async Task<(int Kbps, LoudnessMeasure? Measure)> EncodeAsync(string file, AudioRendition track, bool reframed)
             {
-                var (exit, stderr) = await QualityProbe.RunToolAsync("ffmpeg.exe", PackageArgs.AudioAnalyze(input.Source, a, a.Normalize),
-                    null, _ => { }, ct);
-                if (exit != 0)
-                    throw new InvalidOperationException($"音轨 {a.TrackIndex} 分析失败：{QualityProbe.Tail(stderr)}");
-                if (sourceBitRate is null && Loudness.ParseCopiedBytes(stderr) is { } bytes)
-                    sourceBitRate = (long)(bytes * 8 / duration);
-                if (a.Normalize)
+                // First pass: loudness measure, and the real bit rate when the container does not state it.
+                LoudnessMeasure? loudness = null;
+                if (a.Normalize || sourceBitRate is null)
                 {
-                    measure = Loudness.Parse(stderr);
-                    if (measure is null)
-                        Log.Warning("Adopt", $"音轨 {a.TrackIndex} 无法测量响度（静音？），不做归一化");
+                    var (exit, stderr) = await QualityProbe.RunToolAsync("ffmpeg.exe",
+                        PackageArgs.AudioAnalyze(file, track, a.Normalize, reframed), null, _ => { }, ct);
+                    if (exit != 0)
+                        throw new InvalidOperationException($"音轨 {a.TrackIndex} 分析失败：{QualityProbe.Tail(stderr)}");
+                    if (sourceBitRate is null && Loudness.ParseCopiedBytes(stderr) is { } bytes)
+                        sourceBitRate = (long)(bytes * 8 / duration);
+                    if (a.Normalize)
+                    {
+                        loudness = Loudness.Parse(stderr);
+                        if (loudness is null)
+                            Log.Warning("Adopt", $"音轨 {a.TrackIndex} 无法测量响度（静音？），不做归一化");
+                    }
                 }
+
+                var rate = Loudness.CapKbps(a.Kbps, sourceBitRate);
+                onProgress(baseP + step / 3, text);
+                await RunFfmpegAsync(PackageArgs.Audio(file, track, rate, channels, loudness, seg, dir, reframed), duration,
+                    p => onProgress(baseP + step / 3 + p * step * 2 / 3, text), ct);
+                return (rate, loudness);
             }
 
-            var kbps = Loudness.CapKbps(a.Kbps, sourceBitRate);
-            onProgress(baseP + step / 3, text);
-            await RunFfmpegAsync(PackageArgs.Audio(input.Source, a, kbps, channels, measure, seg, dir), duration,
-                p => onProgress(baseP + step / 3 + p * step * 2 / 3, text), ct);
+            int kbps;
+            LoudnessMeasure? measure;
+            try
+            {
+                (kbps, measure) = await EncodeAsync(input.Source, a, reframed: false);
+            }
+            catch (InvalidOperationException e) when (src.CodecName == "aac")
+            {
+                Log.Warning("Adopt", $"音轨 {a.TrackIndex} 有损坏的数据，跳过损坏处重试：{e.Message}");
+                var reframed = Path.Combine(segRoot, $"audio{a.TrackIndex}.ts");
+                await RunFfmpegAsync(PackageArgs.AudioReframe(input.Source, a.TrackIndex, reframed), duration, _ => { }, ct);
+                Directory.Delete(dir, recursive: true);
+                Directory.CreateDirectory(dir);
+                (kbps, measure) = await EncodeAsync(reframed, a with { TrackIndex = 0 }, reframed: true);
+            }
+
             audioDirs.Add((a, src, kbps, channels, measure is null ? null : a.LoudnessTarget, dir));
         }
 

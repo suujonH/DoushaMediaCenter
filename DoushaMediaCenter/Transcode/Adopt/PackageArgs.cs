@@ -64,19 +64,38 @@ internal static class PackageArgs
     /// First pass: output 0 copies the track (its final stats give the source's real bit rate); with measure, output 1 runs
     /// the loudness measurement.
     /// </summary>
-    public static IReadOnlyList<string> AudioAnalyze(string source, AudioRendition audio, bool measure)
+    /// <param name="reframed">The source is a file made with <see cref="AudioReframe"/>.</param>
+    public static IReadOnlyList<string> AudioAnalyze(string source, AudioRendition audio, bool measure, bool reframed = false)
     {
         var map = $"0:a:{N(audio.TrackIndex)}";
-        var args = new List<string> { "-hide_banner", "-nostdin", "-nostats", "-i", source };
+        var args = new List<string> { "-hide_banner", "-nostdin", "-nostats" };
+        if (reframed) args.AddRange(ReframedInput);
+        args.AddRange(["-i", source]);
         if (measure) args.AddRange(["-filter_complex", $"[{map}]{Loudness.MeasureFilter}[ln]"]);
         args.AddRange(["-map", map, "-c:a", "copy", "-f", "null", "-"]);
         if (measure) args.AddRange(["-map", "[ln]", "-f", "null", "-"]);
         return args;
     }
 
+    /// <summary>Keeps the sound's start time inside the transport stream, which cannot hold times before zero.</summary>
+    const int ReframeOffset = 10;
+
+    static readonly string[] ReframedInput = ["-drop_changed", "1", "-copyts", "-itsoffset", N(-ReframeOffset)];
+
+    /// <summary>
+    /// The AAC track copied into a transport stream, where every frame states its own format. A damaged frame can make the
+    /// decoder believe in another channel layout: from MP4/MKV, which state the format only once, it never recovers and
+    /// ffmpeg gives up; from this file it is right again at the next frame, and only the damaged ones are left out.
+    /// </summary>
+    public static IReadOnlyList<string> AudioReframe(string source, int trackIndex, string output) =>
+    [
+        .. Head, "-i", source, "-map", $"0:a:{N(trackIndex)}", "-c", "copy", "-map_metadata", "-1", "-map_chapters", "-1",
+        "-output_ts_offset", N(ReframeOffset), "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", output,
+    ];
+
     /// <summary>Second pass (or plain encode without a measure): the track as fMP4 HLS segments in dir.</summary>
     public static IReadOnlyList<string> Audio(string source, AudioRendition audio, int kbps, int channels, LoudnessMeasure? measure,
-        int segmentSeconds, string dir)
+        int segmentSeconds, string dir, bool reframed = false)
     {
         var filters = new List<string>();
         if (measure is not null) filters.Add(Loudness.ApplyFilter(audio.LoudnessTarget, audio.TruePeak, measure));
@@ -89,11 +108,13 @@ internal static class PackageArgs
             filters.Add($"atrim=start_sample={N(AacPrimingSamples)},asetpts=N/SR/TB");
         }
 
-        var args = new List<string>(Head)
-        {
+        var args = new List<string>(Head);
+        if (reframed) args.AddRange(ReframedInput);
+        args.AddRange(
+        [
             "-i", source, "-map", $"0:a:{N(audio.TrackIndex)}", "-vn", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
             "-af", string.Join(',', filters),
-        };
+        ]);
         args.AddRange(audio.Codec switch
         {
             "opus" => ["-c:a", "libopus", "-b:a", $"{N(kbps)}k"],

@@ -147,6 +147,58 @@ public sealed class AdoptPackagerTests : IDisposable
         Assert.InRange((await Measure(after))!.InputI, -16.5, -15.5);
     }
 
+    // Two damaged AAC frames; from then on the decoder reports 19 channels and ffmpeg stops.
+    private const string BadFrame1 = "bfd4a8c7f8e4b75bb15afd3d59ac9d444a755e8b71";
+    private const string BadFrame2 =
+        "a4e9c8049b7874d2d2dc1ed9e38262f6565c950880ea7aa925e67dd0ee3e0900816db0af92ba1ee5f04345d3dcafe769" +
+        "0155220c5aac0a64cdc2901cd51c5dc440a01272a7c3ca4f9861b52a74adbc998859bb7374aba4c207d7890ded887c9f" +
+        "b4bd00cc9c1a4a34079492925efac96b6d643c307b7f290aef05b5f7ae4b5e15f869276abb74ca3205be606efdfc775e" +
+        "9e42c21082635d42d25d97e4d8660ccf62c2c60593f5370f56417a408671a717057576b2ba887481de9f3c79982b0161" +
+        "ae5a6aa2edf5fe976d0a1fd0a71b72c96b0d49ac0fc108ddb0243baec624e4700bd3006bcbbdd0b10fb3332499c6e21c" +
+        "e268e964678f473eb7b366cd055e9d8540357bf9729d5863a87575d70023ecfc";
+
+    [Fact]
+    public async Task Damaged_aac_frames_do_not_stop_the_packaging()
+    {
+        var clip = Path.Combine(_dir, "clip.mp4");
+        if (!await TryRunFfmpeg("-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=24",
+                "-f", "lavfi", "-i", "anoisesrc=a=0.1:r=48000:d=24",
+                "-c:v", "libx264", "-preset", "ultrafast", "-g", "24", "-c:a", "aac", "-b:a", "192k", "-ac", "2", clip))
+            return;
+        var packets = new List<string>();
+        await QualityProbe.RunToolAsync("ffprobe.exe",
+            ["-v", "error", "-select_streams", "a:0", "-show_entries", "packet=size,pos", "-of", "csv=p=0", clip], null, packets.Add, CancellationToken.None);
+        var bytes = File.ReadAllBytes(clip);
+        foreach (var (index, hex) in new[] { (300, BadFrame1), (301, BadFrame2) })
+        {
+            var parts = packets[index].Split(',');
+            var (size, at) = (int.Parse(parts[0]), int.Parse(parts[1]));
+            var bad = Convert.FromHexString(hex);
+            Assert.True(bad.Length <= size);
+            bytes.AsSpan(at, size).Clear();
+            bad.CopyTo(bytes, at);
+        }
+        File.WriteAllBytes(clip, bytes);
+
+        var audio = new AudioRendition(0, "aac", 192, 2, true, -16, -1.5);
+        var (exit, _) = await QualityProbe.RunToolAsync("ffmpeg.exe", PackageArgs.AudioAnalyze(clip, audio, true), null, _ => { }, CancellationToken.None);
+        Assert.NotEqual(0, exit);
+
+        var directory = Path.Combine(_dir, "pkg");
+        var manifest = await AdoptPackager.RunAsync(new PackageInput("sha", "job1", clip, clip, new VideoRung("180-h264", "h264", 320, 180, 26, 0), 6,
+            [audio], [], directory), (_, _) => { }, CancellationToken.None);
+        Assert.Equal(-16, Assert.Single(manifest.Audio).Loudness);
+
+        // The sound after the damage is still there: the last seconds are as loud as the target.
+        var tail = Path.Combine(_dir, "tail.flac");
+        Assert.True(await TryRunFfmpeg("-v", "error", "-y", "-ss", "16", "-i", Path.Combine(AdoptPackager.OutDir(directory), "audio", "0.mp4"), "-c:a", "flac", tail));
+        var (_, stderr) = await QualityProbe.RunToolAsync("ffmpeg.exe", PackageArgs.AudioAnalyze(tail, audio, true), null, _ => { }, CancellationToken.None);
+        Assert.InRange(Loudness.Parse(stderr)!.InputI, -18, -14);
+        var merged = File.ReadAllBytes(Path.Combine(AdoptPackager.OutDir(directory), "audio", "0.mp4"));
+        var init = Fmp4.ReadInit(merged);
+        Assert.InRange(Fmp4.ReadSamples(merged, init).Sum(s => (double)s.Duration) / init.Timescale, 23.8, 24.2);
+    }
+
     [Fact]
     public async Task Probe_reads_titles_of_any_language()
     {
