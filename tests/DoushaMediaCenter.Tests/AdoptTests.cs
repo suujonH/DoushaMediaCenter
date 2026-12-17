@@ -363,8 +363,8 @@ public sealed class AdoptTests : IDisposable
 
         Assert.Empty(f.Transcode.Store.List());
         Assert.Null(f.Library.PrimaryItemOf(f.Sha));
-        Assert.Null(f.Service.Store.Get(f.Sha));
-        Assert.False(Directory.Exists(f.PackageDir));
+        // An upload that had begun ends first.
+        await Eventually(() => f.Service.Store.Get(f.Sha) == null && !Directory.Exists(f.PackageDir), "the record and the package to go");
         Assert.False(File.Exists(encode));
         Assert.True(File.Exists(f.Source));
     }
