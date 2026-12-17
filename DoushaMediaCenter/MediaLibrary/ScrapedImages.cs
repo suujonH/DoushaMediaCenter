@@ -7,17 +7,19 @@ namespace DoushaMediaCenter.MediaLibrary;
 /// Pictures the sources have: the bytes are in the <see cref="ImageCache"/>, the address in ScrapedImage. Only one that
 /// is used gets a File row, so the others are no orphaned files.
 /// </summary>
-/// <param name="resolve">The address to ask now for a recorded one (the app's own MetaTube server has another port each time).</param>
-public sealed class ScrapedImages(ScrapeStore store, ImageImporter importer, Func<string, CancellationToken, Task<string>>? resolve = null)
+/// <param name="resolve">The address to ask now for one kept by <see cref="Stable"/>.</param>
+public sealed class ScrapedImages(ScrapeStore store, ImageImporter importer, Func<string, CancellationToken, Task<string>> resolve)
 {
+    internal const string MetaTubeScheme = "metatube:";
+
     /// <summary>Downloads the picture unless it is there already; returns its SHA-256.</summary>
     public async Task<string> GetAsync(string url, CancellationToken ct = default)
     {
         if (Find(url) is { } known)
             return known.Image.Sha256;
-        var bytes = await importer.FetchAsync(resolve == null ? url : await resolve(url, ct), ct);
-        var (image, _) = importer.Cache(bytes, NameOf(url));
-        store.PutImage(image with { Url = Key(url) });
+        url = Stable(url);
+        var (image, _) = importer.Cache(await importer.FetchAsync(await resolve(url, ct), ct), NameOf(url));
+        store.PutImage(image with { Url = url });
         return image.Sha256;
     }
 
@@ -32,13 +34,16 @@ public sealed class ScrapedImages(ScrapeStore store, ImageImporter importer, Fun
     }
 
     private (ScrapedImageRecord Image, string Path)? Find(string url) =>
-        store.GetImage(Key(url)) is { } image && ImageCache.PathFor(image.Sha256, image.Mime) is var path && File.Exists(path) ? (image, path) : null;
+        store.GetImage(Stable(url)) is { } image && ImageCache.PathFor(image.Sha256, image.Mime) is var path && File.Exists(path) ? (image, path) : null;
 
     private static string NameOf(string url) => Path.GetFileName(new Uri(url).AbsolutePath);
 
-    /// <summary>A picture of a MetaTube server on this computer; the port says nothing about it.</summary>
-    internal static bool IsLocalMetaTube(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsLoopback && uri.AbsolutePath.StartsWith("/v1/images/", StringComparison.Ordinal);
-
-    private static string Key(string url) => IsLocalMetaTube(url) ? "http://localhost" + new Uri(url).PathAndQuery : url;
+    /// <summary>
+    /// The address as it is recorded: "metatube:/v1/images/…" for a MetaTube server on this computer, because the app's own
+    /// has another port each time it starts.
+    /// </summary>
+    internal static string Stable(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback
+        && uri.AbsolutePath.StartsWith("/v1/images/", StringComparison.Ordinal)
+            ? MetaTubeScheme + uri.PathAndQuery : url;
 }

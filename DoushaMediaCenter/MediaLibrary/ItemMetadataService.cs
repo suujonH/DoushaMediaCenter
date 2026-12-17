@@ -11,10 +11,9 @@ namespace DoushaMediaCenter.MediaLibrary;
 public sealed class ItemMetadataService(LibraryService service)
 {
     private const int PeopleAtOnce = 4, PeopleFailures = 5;
-    private static readonly TimeSpan PersonAge = TimeSpan.FromDays(30);
 
     /// <summary>
-    /// The value of each field: typed ones and removed fields stay as they are; the rest get what most sources say. A
+    /// The value of each field: typed or emptied ones and removed fields stay as they are; the rest get what most sources say. A
     /// value the user chose against the majority keeps following its source as long as that one has the field. Without
     /// a source the item's own value is used.
     /// </summary>
@@ -28,7 +27,8 @@ public sealed class ItemMetadataService(LibraryService service)
         var row = item == null ? [] : RowValues(item);
         // What the row would be had nobody else (the MCP, a rename) changed it since the fields were saved.
         var saved = item == null || stored.Count == 0 ? null : RowValues(Write(item, stored));
-        var fields = new Dictionary<string, ItemFieldRecord>();
+        // Records of fields the level does not have are not ours to judge.
+        var fields = (existing?.Values ?? []).Where(f => MetaFields.Find(f.Field) is not { } known || (known.Levels & level) == 0).ToDictionary(f => f.Field);
         foreach (var field in MetaFields.For(level))
         {
             var key = field.Key;
@@ -104,7 +104,7 @@ public sealed class ItemMetadataService(LibraryService service)
         return fields;
     }
 
-    /// <summary>Records the sources and fields and writes the fields to the item.</summary>
+    /// <summary>Records the sources and fields and writes the fields to the item. The people's details follow in the background.</summary>
     public void Save(string itemId, IReadOnlyList<ItemScrape> sources, IReadOnlyDictionary<string, ItemFieldRecord> fields)
     {
         var item = service.Store.GetItem(itemId) ?? throw new InvalidOperationException("项目不存在");
@@ -114,12 +114,16 @@ public sealed class ItemMetadataService(LibraryService service)
         if (written.Number != item.Number)
             service.Store.SetNumber(itemId, written.Number);
         service.Store.UpdateItem(written);
+        service.QueuePeople(sources);
     }
 
     private static ItemRecord Write(ItemRecord item, IReadOnlyDictionary<string, ItemFieldRecord> fields)
     {
         var values = fields.Values.Where(f => f is { Removed: false, Value: not null }).ToDictionary(f => f.Field, f => f.Value!);
         var written = MetaFields.Apply(item, values);
+        // A year taken out does not come back from the premiere.
+        if (fields.ContainsKey(MetaFields.Year) && !values.ContainsKey(MetaFields.Year))
+            written = written with { Year = null };
         return item.Kind == ItemKind.Session && MetaFields.ToNumber(values.GetValueOrDefault(MetaFields.SeasonNumber)) is { } number
             ? written with { Number = (int)number } : written;
     }
@@ -171,13 +175,12 @@ public sealed class ItemMetadataService(LibraryService service)
         return failures;
     }
 
-    /// <summary>Gets the people of the sources that are not recorded yet, or long ago. Best effort: failures are only logged.</summary>
+    /// <summary>Gets the people of the sources that are not recorded yet. Best effort: failures are only logged.</summary>
     public async Task SavePeopleAsync(IReadOnlyList<ItemScrape> sources, CancellationToken ct)
     {
-        if (service.FindPerson is not { } find)
-            return;
         var people = sources.SelectMany(s => MetaFields.ToPeople(s.Values.GetValueOrDefault(MetaFields.People)))
-            .SelectMany(p => p.Ids ?? new Dictionary<string, string>()).Select(p => (Site: p.Key, Id: p.Value)).Distinct().ToList();
+            .SelectMany(p => p.Ids ?? new Dictionary<string, string>()).Select(p => (Site: p.Key, Id: p.Value))
+            .Where(p => service.PersonProviders.ContainsKey(p.Site)).Distinct().ToList();
         var failed = 0;
         await Parallel.ForEachAsync(people, new ParallelOptions { MaxDegreeOfParallelism = PeopleAtOnce, CancellationToken = ct }, async (p, token) =>
         {
@@ -186,9 +189,7 @@ public sealed class ItemMetadataService(LibraryService service)
                 return;
             try
             {
-                if (service.Scrapes.GetPerson(p.Site, p.Id) is { } known && DateTimeOffset.UtcNow - known.FetchedAt < PersonAge)
-                    return;
-                if (await find(p.Site, p.Id, token) is { } person)
+                if (service.Scrapes.GetPerson(p.Site, p.Id) == null && await service.PersonProviders[p.Site].GetPersonAsync(p.Id, token) is { } person)
                     service.Scrapes.PutPerson(person with { Provider = p.Site, ProviderId = p.Id });
             }
             catch (Exception e) when (!token.IsCancellationRequested)

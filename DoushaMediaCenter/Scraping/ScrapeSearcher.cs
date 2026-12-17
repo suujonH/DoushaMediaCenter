@@ -38,33 +38,21 @@ public sealed partial class ScrapeSearcher(LibraryService service)
         if (tmdb)
             sources.AddRange(service.Providers.Where(p => !IsMetaTube(p.Key)).Select(p => AskProviderAsync(p, query, gate, progress, ct)));
         if (metaTube)
-            sources.Add(SearchMetaTubeAsync(query, gate, progress, ct));
+            sources.Add(AskAsync("MetaTube", "MetaTube", query, () => SearchMetaTubeAsync(query, ct), gate, progress, ct));
         var found = await Task.WhenAll(sources);
         return new SearchOutcome(found.SelectMany(o => o.Hits).DistinctBy(h => (h.Provider, h.Result.Id)).ToList(), found.SelectMany(o => o.Failures).ToList());
     }
 
-    private async Task<SearchOutcome> SearchMetaTubeAsync(string query, SemaphoreSlim gate, IProgress<string>? progress, CancellationToken ct)
+    private async Task<List<SourceHit>> SearchMetaTubeAsync(string query, CancellationToken ct)
     {
-        if (service.SearchAllMetaTube is { } searchAll)
-        {
-            return await AskAsync("MetaTube", "MetaTube", query, async () =>
-            {
-                var wanted = service.Settings.MetaTubeProviders;
-                return (await searchAll(query, ct)).Where(r => wanted.Count == 0 || wanted.Contains(r.Site, StringComparer.OrdinalIgnoreCase))
-                    .Select(r => MetaTubeHit(r.Site, r.Result)).ToList();
-            }, gate, progress, ct);
-        }
-        var sites = (await service.LoadProvidersAsync(ct)).Where(p => IsMetaTube(p.Key)).ToList();
-        if (sites.Count == 0)
-            return new SearchOutcome([], ["MetaTube：没有可用的站点"]);
-        var found = await Task.WhenAll(sites.Select(p => AskProviderAsync(p, query, gate, progress, ct)));
-        return new SearchOutcome(found.SelectMany(o => o.Hits).ToList(), found.SelectMany(o => o.Failures).ToList());
+        var wanted = service.Settings.MetaTubeProviders;
+        return (await service.SearchMetaTubeAsync(query, ct)).Where(h => wanted.Count == 0 || wanted.Contains(h.Provider, StringComparer.OrdinalIgnoreCase))
+            .Select(h => new SourceHit(h.Key, "MetaTube " + h.Provider, ScrapeKind.Movie, h.Result, null)).ToList();
     }
 
     private Task<SearchOutcome> AskProviderAsync(IMetadataProvider provider, string query, SemaphoreSlim gate, IProgress<string>? progress, CancellationToken ct) =>
         AskAsync(provider.Key, provider.Name, query, async () => (await provider.SearchAsync(query, null, ct))
-            .Select(r => IsMetaTube(provider.Key) ? MetaTubeHit(provider.Key[MetaTubePrefix.Length..], r)
-                : new SourceHit(provider.Key, provider.Name, provider.Kind, r, null)).ToList(), gate, progress, ct);
+            .Select(r => new SourceHit(provider.Key, provider.Name, provider.Kind, r, null)).ToList(), gate, progress, ct);
 
     private async Task<SearchOutcome> AskAsync(string key, string name, string query, Func<Task<List<SourceHit>>> search, SemaphoreSlim gate,
         IProgress<string>? progress, CancellationToken ct)
@@ -144,6 +132,11 @@ public sealed partial class ScrapeSearcher(LibraryService service)
             var (site, plain) = MetaTubeClient.SplitId(providerKey[MetaTubePrefix.Length..], id);
             (providerKey, id) = (MetaTubePrefix + site, plain);
         }
+        metadata = metadata with
+        {
+            Images = metadata.ImageList.Select(i => i with { Url = ScrapedImages.Stable(i.Url) }).ToList(),
+            People = metadata.PeopleList.Select(p => p.ImageUrl == null ? p : p with { ImageUrl = ScrapedImages.Stable(p.ImageUrl) }).ToList(),
+        };
         return new FetchedSource(ToScrape(providerKey, id, metadata, DateTimeOffset.UtcNow, null, null), metadata);
     }
 
@@ -176,12 +169,6 @@ public sealed partial class ScrapeSearcher(LibraryService service)
     }
 
     private static bool IsMetaTube(string key) => key.StartsWith(MetaTubePrefix, StringComparison.Ordinal);
-
-    private static SourceHit MetaTubeHit(string site, ScrapeSearchResult result)
-    {
-        var (actual, id) = MetaTubeClient.SplitId(site, result.Id);
-        return new SourceHit(MetaTubePrefix + actual, "MetaTube " + actual, ScrapeKind.Movie, result with { Id = id }, null);
-    }
 
     private static string Reason(Exception e) => e is OperationCanceledException ? "超时" : e.Message;
 }
