@@ -338,26 +338,6 @@ public sealed class LibraryTests : IDisposable
     }
 
     [Fact]
-    public void A_top_level_video_becomes_a_media_holding_it_in_its_place()
-    {
-        var (service, _) = Service();
-        var library = service.Store.CreateLibrary("电影", LibraryCategory.Video);
-        var first = service.Store.CreateItem(ItemRecord.New(library.Id, null, ItemKind.Collection, "前") with { SortOrder = -1 });
-        var video = service.Store.CreateItems([(ItemRecord.New(library.Id, null, ItemKind.Video, "封神") with { Year = 2023, SortOrder = -1 }, _db.AddVideo())])[0];
-        var last = service.Store.CreateItem(ItemRecord.New(library.Id, null, ItemKind.Collection, "后") with { SortOrder = -1 });
-        var image = service.Images.Import(Png(600, 900), imported: false, "p.png");
-        service.Store.SetImage(video.Id, ImageType.Primary, 0, image);
-
-        var media = service.WrapInMedia(video.Id);
-
-        Assert.Equal((ItemKind.Collection, "封神", 2023), (media.Kind, media.Name, media.Year));
-        Assert.Equal([first.Id, media.Id, last.Id], service.Store.ListChildren(library.Id, null).Select(i => i.Id));
-        Assert.Equal(video.Id, Assert.Single(service.Store.ListChildren(library.Id, media.Id)).Id);
-        Assert.Equal(image, service.Store.ListImages(media.Id).Single(i => i.Type == ImageType.Primary).Sha256);
-        Assert.Throws<InvalidOperationException>(() => service.WrapInMedia(video.Id));
-    }
-
-    [Fact]
     public async Task A_video_adopted_into_unsorted_on_completion_gets_its_cover_as_poster_but_other_items_are_left_alone()
     {
         var (service, _) = Service();

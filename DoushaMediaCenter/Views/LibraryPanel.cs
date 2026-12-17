@@ -405,8 +405,8 @@ public sealed class LibraryPanel : UserControl
         var addToLibrary = Item("添加媒体…", n => AddMedia(n, null));
         var properties = Item("属性…", n => _ = PropertiesAsync(n));
         // An item.
-        var addSession = Item("添加分组…", n => AddMedia(n, null));
-        var addVideo = Item("添加视频…", n => AddMedia(n, null));
+        var addSession = Item("添加分组…", n => AddMedia(n, null, add: ItemKind.Session));
+        var addVideo = Item("添加视频…", n => AddMedia(n, null, add: ItemKind.Video));
         var file = Item("添加媒体…", n => AddMedia(null, null, FilesOf(n!)));
         var streaming = new MenuItem { Header = "流媒体存储" };
         menu.Items.Add(streaming);
@@ -612,7 +612,7 @@ public sealed class LibraryPanel : UserControl
     private static List<string> FilesOf(LibraryNode node) => Flatten([node]).Select(n => n.File).OfType<string>().Distinct().ToList();
 
     // Also covers the file-drop path in OnDrop, which calls this.
-    private async void AddMedia(LibraryNode? at, IReadOnlyList<string>? paths, IReadOnlyList<string>? files = null)
+    private async void AddMedia(LibraryNode? at, IReadOnlyList<string>? paths, IReadOnlyList<string>? files = null, ItemKind? add = null)
     {
         if (!await StorageRequiredDialog.CheckAsync(this))
             return;
@@ -630,7 +630,7 @@ public sealed class LibraryPanel : UserControl
         // Nothing is meant for the top of 未分类: the window asks where to.
         if (libraryId == LibraryStore.UnsortedId && parentId == null)
             libraryId = null;
-        await AddMediaChooser.StartAsync(owner, _service, libraryId, parentId, paths, files: files);
+        await AddMediaChooser.StartAsync(owner, _service, libraryId, parentId, paths, files, add);
     }
 
     private void Edit(LibraryNode node)

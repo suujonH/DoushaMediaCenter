@@ -545,23 +545,6 @@ public sealed class ScraperTests
         Assert.Equal("http://nas:8080/base/v1/images/thumb/FANZA/ssis00001", m.ImageList.Single(i => i.Type == ImageType.Thumb).Url);
     }
 
-    [Theory]
-    [InlineData("https://www.themoviedb.org/tv/103540-percy/season/1?language=zh-CN", "TmdbSeries")]
-    [InlineData(" themoviedb.org/movie/603-the-matrix ", "TmdbMovie")]
-    [InlineData("https://www.themoviedb.org/person/6384", null)]
-    [InlineData("https://javbus.com/SSNI-776", "MetaTube:JavBus")]
-    [InlineData("https://video.dmm.co.jp/av/content/?id=ssis00001", "MetaTube:FANZA")]
-    [InlineData("https://www.caribbeancompr.com/moviepages/052121_002/index.html", "MetaTube:CaribbeancomPR")]
-    [InlineData("https://www.heyzo.com/moviepages/2189/index.html", null)]  // not in the list
-    [InlineData("https://notjavbus.com/SSNI-776", null)]
-    [InlineData("103540", null)]
-    [InlineData("SSNI-776", null)]
-    [InlineData("JavBus:SSNI-776", null)]
-    [InlineData("", null)]
-    public void AddressFindsItsProvider(string text, string? expected) =>
-        Assert.Equal(expected, ScrapeAddress.FindProvider(text,
-            ["TmdbMovie", "TmdbSeries", "MetaTube:JavBus", "MetaTube:FANZA", "MetaTube:Caribbeancom", "MetaTube:CaribbeancomPR"]));
-
     [Fact]
     public async Task MetaTubeTakesAddresses()
     {

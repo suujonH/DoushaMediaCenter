@@ -245,9 +245,6 @@ public sealed class ScrapeSettings
     /// <summary>MetaTube movie providers offered in 添加媒体 (empty = all the server lists).</summary>
     public List<string> MetaTubeProviders { get; set; } = [];
 
-    /// <summary>Provider key last used in 添加媒体, preselected next time.</summary>
-    public string? LastProvider { get; set; }
-
     [JsonIgnore]
     public string EffectiveLanguage =>
         string.IsNullOrWhiteSpace(Language) ? SystemLanguage() : Language.Trim();

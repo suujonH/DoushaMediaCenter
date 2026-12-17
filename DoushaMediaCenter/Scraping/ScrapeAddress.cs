@@ -5,9 +5,6 @@ namespace DoushaMediaCenter.Scraping;
 /// <summary>Web addresses of works, given in place of their ids.</summary>
 public static partial class ScrapeAddress
 {
-    [GeneratedRegex(@"^/(movie|tv)/\d", RegexOptions.IgnoreCase)]
-    private static partial Regex TmdbPath();
-
     [GeneratedRegex(@"[?&/]c?id=([^/&#]+)")]
     private static partial Regex DmmId();
 
@@ -24,22 +21,6 @@ public static partial class ScrapeAddress
             text = "https://" + text;
         }
         return Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.Host.Contains('.') ? uri : null;
-    }
-
-    /// <summary>Which of the provider keys the address belongs to; null for an id or an address of another site.</summary>
-    public static string? FindProvider(string? text, IEnumerable<string> keys)
-    {
-        if (Parse(text) is not { } uri)
-            return null;
-        if (IsHost(uri, "themoviedb.org"))
-        {
-            var match = TmdbPath().Match(uri.AbsolutePath);
-            if (!match.Success)
-                return null;
-            var key = match.Groups[1].Value.Equals("tv", StringComparison.OrdinalIgnoreCase) ? "TmdbSeries" : "TmdbMovie";
-            return keys.Contains(key) ? key : null;
-        }
-        return keys.FirstOrDefault(k => MetaTubeSites.Find(k) is { } site && IsHost(uri, site.Host));
     }
 
     /// <summary>The id in a FANZA address (video.dmm.co.jp is unknown to the server's lookup by address); null otherwise.</summary>
