@@ -473,6 +473,42 @@ public sealed class ScraperTests
     private static ScrapeSettings Meta(string? token = null) =>
         new() { MetaTubeUrl = "http://nas:8080/base/", MetaTubeToken = token };
 
+    [Theory]
+    [InlineData(null, "ABC-123 作品")]
+    [InlineData("[{番号}] {标题} ({年份})", "[ABC-123] 作品 (2021)")]
+    [InlineData("{标题} - {导演}", "作品")]  // no director
+    [InlineData("{系列}/{制作公司}/{厂牌} {演员} {日期} {网站} {别的}", "系列/片商/厂牌 女优(别名) 无名 2021-03-05 FANZA {别的}")]
+    [InlineData("{导演}", "full")]
+    public async Task MetaTubeTitleFollowsTheTemplate(string? template, string expected)
+    {
+        var (http, _) = Fake(MetaFixture);
+        var settings = Meta();
+        settings.MetaTubeTitle = template;
+        Assert.Equal(expected, (await new MetaTubeProvider(http, () => settings, "FANZA").GetByIdAsync("full")).Title);
+    }
+
+    [Theory]
+    [InlineData("SSIS-001 Other", "SSIS-001 Other")]
+    [InlineData("ssis-001Other", "SSIS-001 Other")]
+    [InlineData("Other SSIS-001", "Other SSIS-001")]
+    [InlineData("SSIS-001", "SSIS-001")]
+    [InlineData(null, "SSIS-001")]
+    public void ANumberIsNotSaidTwice(string? title, string expected) =>
+        Assert.Equal(expected, TitleTemplate.Format("", new Dictionary<string, string?> { [TitleTemplate.NumberName] = "SSIS-001", [TitleTemplate.TitleName] = title }));
+
+    [Fact]
+    public void ResultsAreGroupedByNumberElseTitle()
+    {
+        SourceHit Hit(string id, string? number, string title, ScrapeKind kind = ScrapeKind.Movie) =>
+            new("P" + id, "P", kind, new ScrapeSearchResult(id, $"{number} {title}".Trim(), null, null, title, Number: number), null);
+        var groups = HitGroups.Of(
+        [
+            Hit("1", null, "Night"), Hit("2", "SKY-209", "甲"), Hit("3", "sky209", "乙"), Hit("4", null, "甲"), Hit("5", "071319_870", "丙"), Hit("6", "071319-870", "丁"),
+            Hit("7", null, "ＮＩＧＨＴ"), Hit("8", null, "Night", ScrapeKind.Series), Hit("9", "SKY-210", "戊"),
+        ]);
+        Assert.Equal([("SKY-209", "2 3 4"), ("Night", "1 7")], groups.Select(g => (g.Name, string.Join(' ', g.Hits.Select(h => h.Result.Id)))));
+    }
+
     [Fact]
     public async Task MetaTubeListsMovieProvidersSorted()
     {

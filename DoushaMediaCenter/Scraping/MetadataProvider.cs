@@ -11,8 +11,9 @@ public enum ScrapeKind
 
 /// <summary>One search hit, enough to show poster, title and year in a list.</summary>
 /// <param name="Url">Its page on the site.</param>
+/// <param name="Number">番号.</param>
 public sealed record ScrapeSearchResult(string Id, string Title, int? Year, string? PosterUrl, string? OriginalTitle = null,
-    string? Overview = null, string? Url = null);
+    string? Overview = null, string? Url = null, string? Number = null);
 
 public sealed record ScrapedImage(ImageType Type, string Url, int? Width = null, int? Height = null, string? Language = null);
 

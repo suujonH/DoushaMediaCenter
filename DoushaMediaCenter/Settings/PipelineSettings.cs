@@ -245,6 +245,9 @@ public sealed class ScrapeSettings
     /// <summary>MetaTube movie providers offered in 添加媒体 (empty = all the server lists).</summary>
     public List<string> MetaTubeProviders { get; set; } = [];
 
+    /// <summary>How the title of a MetaTube work is made (<see cref="Scraping.TitleTemplate"/>); empty = the usual.</summary>
+    public string? MetaTubeTitle { get; set; }
+
     [JsonIgnore]
     public string EffectiveLanguage =>
         string.IsNullOrWhiteSpace(Language) ? SystemLanguage() : Language.Trim();

@@ -57,12 +57,13 @@ internal sealed class ItemPictures(LibraryService service, CancellationToken ct)
             return service.ScrapedImages.PathOf(image.Url);
         }, ct);
         return await Thumbnails.FromFileAsync(path, PreviewWidth(image.Width, image.Height, image.Type));
-    }, image.Width, image.Height);
+    }, image.Width, image.Height, () => service.ScrapedImages.PathOf(image.Url));
 
     private ImageCandidate Recorded(string sha, ImageType type, string source)
     {
         var size = service.ImageSize(sha);
-        return new ImageCandidate(sha, type, source, async () => await Thumbnails.FromFileAsync(service.Images.PathOf(sha), PreviewWidth(size?.Width, size?.Height, type)), size?.Width, size?.Height);
+        return new ImageCandidate(sha, type, source, async () => await Thumbnails.FromFileAsync(service.Images.PathOf(sha), PreviewWidth(size?.Width, size?.Height, type)), size?.Width, size?.Height,
+            () => service.Images.PathOf(sha));
     }
 }
 

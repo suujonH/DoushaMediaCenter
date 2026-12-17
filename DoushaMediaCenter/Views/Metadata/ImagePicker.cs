@@ -14,7 +14,8 @@ namespace DoushaMediaCenter.Views.Metadata;
 /// <param name="Key">Identifies the picture: its SHA-256, else its URL; "file:&lt;path&gt;" for one picked here.</param>
 /// <param name="Source">Name of the source, shown under it.</param>
 /// <param name="Load">A preview; called when the picture comes into view.</param>
-public sealed record ImageCandidate(string Key, ImageType Type, string Source, Func<Task<IImage?>> Load, int? Width, int? Height);
+/// <param name="File">Where the picture is once it was loaded, to tell its size.</param>
+public sealed record ImageCandidate(string Key, ImageType Type, string Source, Func<Task<IImage?>> Load, int? Width, int? Height, Func<string?>? File = null);
 
 /// <summary>
 /// Picks the pictures of an item: for each type the chosen ones, a file of the user's own, and all the sources found.
@@ -29,7 +30,11 @@ public sealed class ImagePicker : UserControl
 
     private readonly StackPanel _panel = new() { Spacing = 16 };
     private readonly SemaphoreSlim _loading = new(6);
-    private readonly Dictionary<string, Task<IImage?>> _previews = [];
+    private readonly Dictionary<string, Task<Preview>> _previews = [];
+
+    /// <param name="Size">Of the original in pixels.</param>
+    private sealed record Preview(IImage? Image, ImageImporter.ImageProbe? Size = null, long? Bytes = null);
+
     private List<ImageCandidate> _candidates = [];
     private Dictionary<ImageType, List<string>> _chosen = [];
 
@@ -85,7 +90,8 @@ public sealed class ImagePicker : UserControl
                                 (key.StartsWith(FilePrefix)
                                     ? OfFile(type, key[FilePrefix.Length..], null)
                                     : new ImageCandidate(key, type, "", () => Task.FromResult<IImage?>(null), null, null));
-                previews.Children.Add(new StackPanel { Spacing = 4, Children = { Picture(candidate, 160), Caption(candidate, 160), remove } });
+                var caption = Caption(candidate, 160);
+                previews.Children.Add(new StackPanel { Spacing = 4, Children = { Picture(candidate, 160, caption), caption, remove } });
             }
             previews.IsVisible = previews.Children.Count > 0;
             foreach (var (key, tile) in byKey)
@@ -100,10 +106,11 @@ public sealed class ImagePicker : UserControl
 
         Button Tile(ImageCandidate candidate)
         {
+            var caption = Caption(candidate, 110);
             var tile = new Button
             {
                 Padding = new Thickness(3), BorderThickness = new Thickness(2), Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand),
-                Content = new StackPanel { Spacing = 2, Children = { Picture(candidate, 110), Caption(candidate, 110) } },
+                Content = new StackPanel { Spacing = 2, Children = { Picture(candidate, 110, caption), caption } },
             };
             tile.Click += (_, _) => Choose(Pick(type, Chosen(type), candidate.Key));
             return byKey[candidate.Key] = tile;
@@ -171,7 +178,7 @@ public sealed class ImagePicker : UserControl
     }
 
     /// <summary>The picture in its final size from the start, loaded once it is in view.</summary>
-    private Control Picture(ImageCandidate candidate, double height)
+    private Control Picture(ImageCandidate candidate, double height, TextBlock caption)
     {
         var image = new Image { Stretch = Stretch.Uniform };
         var failed = new TextBlock
@@ -218,22 +225,26 @@ public sealed class ImagePicker : UserControl
                     _loading.Release();
                 }
             }
-            image.Source = await preview;
+            var loaded = await preview;
+            image.Source = loaded.Image;
+            caption.Text = CaptionText(candidate, loaded);
             failed.IsVisible = image.Source == null;
         };
         return frame;
     }
 
-    private static async Task<IImage?> LoadAsync(ImageCandidate candidate)
+    private static async Task<Preview> LoadAsync(ImageCandidate candidate)
     {
         try
         {
-            return await candidate.Load();
+            var image = await candidate.Load();
+            return image == null || candidate.File == null ? new Preview(image) : await Task.Run(() =>
+                candidate.File() is { } path && new FileInfo(path) is { Exists: true } file ? new Preview(image, Probe(path), file.Length) : new Preview(image));
         }
         catch (Exception e)
         {
             Log.Debug("Scrape", $"Preview of {candidate.Key} failed: {e.Message}");
-            return null;
+            return new Preview(null);
         }
     }
 
@@ -249,11 +260,19 @@ public sealed class ImagePicker : UserControl
         return Math.Round(Math.Clamp(height * ratio, 74, height * 2.5));
     }
 
-    private static Control Caption(ImageCandidate candidate, double height)
+    /// <summary>Pixels, bytes and source, each on its line, which is there before they are known so that nothing moves.</summary>
+    private static string CaptionText(ImageCandidate candidate, Preview? loaded)
+    {
+        // The file itself: a site may say another size than it sends.
+        var pixels = loaded?.Size is { } size ? $"{size.Width}×{size.Height}" : candidate is { Width: > 0 and var w, Height: > 0 and var h } ? $"{w}×{h}" : " ";
+        return $"{pixels}\n{(loaded?.Bytes is { } bytes ? Library.Size.Format(bytes) : " ")}\n{candidate.Source}";
+    }
+
+    private static TextBlock Caption(ImageCandidate candidate, double height)
     {
         var text = new TextBlock
         {
-            Text = (candidate is { Width: > 0 and var w, Height: > 0 and var h } ? $"{w}×{h}\n" : "") + candidate.Source, FontSize = 11, MaxLines = 2,
+            Text = CaptionText(candidate, null), FontSize = 11, MaxLines = 3,
             MaxWidth = WidthOf(candidate, height), HorizontalAlignment = HorizontalAlignment.Left, TextTrimming = TextTrimming.CharacterEllipsis,
             [!TextBlock.ForegroundProperty] = ChoiceBox.Gray,
         };
@@ -296,7 +315,7 @@ public sealed class ImagePicker : UserControl
     }
 
     private static ImageCandidate OfFile(ImageType type, string path, ImageImporter.ImageProbe? size) =>
-        new(FilePrefix + path, type, "上传", async () => await Thumbnails.FromFileAsync(path, 400), size?.Width, size?.Height);
+        new(FilePrefix + path, type, "上传", async () => await Thumbnails.FromFileAsync(path, 400), size?.Width, size?.Height, () => path);
 
     private static ImageImporter.ImageProbe? Probe(string path)
     {

@@ -57,10 +57,23 @@ public sealed partial class MetaTubeClient(HttpClient http, Func<ScrapeSettings>
             if (r.Str("id") is not { } id || (r.Str("provider") ?? provider) is not { } site)
                 continue;
             var title = r.Str("title");
-            list.Add(new MetaTubeHit(site, new ScrapeSearchResult(id, MetaTubeProvider.FormatTitle(r.Str("number"), title) ?? id,
-                ScrapeJson.ParseDate(r.Str("release_date"))?.Year, ImageUrl("primary", site, id), title, Url: r.Str("homepage"))));
+            list.Add(new MetaTubeHit(site, new ScrapeSearchResult(id, FormatTitle(r, site) ?? id,
+                ScrapeJson.ParseDate(r.Str("release_date"))?.Year, ImageUrl("primary", site, id), title, Url: r.Str("homepage"), Number: r.Str("number"))));
         }
         return list;
+    }
+
+    /// <summary>The title as the user's template has it. A search result does not say who made the work.</summary>
+    internal string? FormatTitle(JsonElement work, string site)
+    {
+        var date = ScrapeJson.ParseDate(work.Str("release_date"));
+        return TitleTemplate.Format(settings().MetaTubeTitle, new Dictionary<string, string?>
+        {
+            [TitleTemplate.NumberName] = work.Str("number"), [TitleTemplate.TitleName] = work.Str("title"),
+            ["制作公司"] = work.Str("maker"), ["厂牌"] = work.Str("label"), ["系列"] = work.Str("series"), ["导演"] = work.Str("director"),
+            ["演员"] = string.Join(" ", work.Strings("actors").Distinct()), ["年份"] = date?.Year.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["日期"] = MetaFields.OfDate(date), ["网站"] = site,
+        });
     }
 
     private static IEnumerable<JsonElement> Array(JsonElement data) => data.ValueKind == JsonValueKind.Array ? data.EnumerateArray() : [];
@@ -197,7 +210,7 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
         var providerId = $"{actual}:{realId}";
         return new ScrapedMetadata(
             providerId,
-            FormatTitle(m.Str("number"), title) ?? realId,
+            client.FormatTitle(m, actual) ?? realId,
             title,
             m.Str("summary"),
             date?.Year,
@@ -263,12 +276,4 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
         }
     }
 
-    internal static string? FormatTitle(string? number, string? title)
-    {
-        if (number is null)
-            return title;
-        if (title is null || title.Contains(number, StringComparison.OrdinalIgnoreCase))
-            return title ?? number;
-        return $"{number} {title}";
-    }
 }

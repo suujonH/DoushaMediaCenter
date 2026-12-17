@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.Scraping;
 using DoushaMediaCenter.Settings;
 
 namespace DoushaMediaCenter.Views.Settings;
@@ -35,6 +36,13 @@ public sealed class ScrapeSettingsView : UserControl
             scrape.MetaTubeProviders = (v ?? "").Split([',', '，', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             libraries.ResetProviders();
         }, "全部");
+        form.Text("标题模板", () => scrape.MetaTubeTitle, v =>
+        {
+            scrape.MetaTubeTitle = v;
+            // Titles found before were made with the old one.
+            libraries.ResetProviders();
+        }, TitleTemplate.Default);
+        form.Tip("可用：" + string.Join(" ", TitleTemplate.Names.Select(n => $"{{{n}}}")));
         AddTest(form, "MetaTube 服务", async () =>
         {
             var names = await libraries.ListMetaTubeProvidersAsync();

@@ -35,6 +35,7 @@ internal sealed class ScrapeView : UserControl
 
     private readonly TextBlock _found = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock _problem = new() { Foreground = Ui.Red, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+    private readonly WrapPanel _groupBar = new() { ItemSpacing = 6, LineSpacing = 6, Margin = new Thickness(4, 0, 0, 8) };
     private readonly WrapPanel _wall = new() { ItemSpacing = 10, LineSpacing = 10, Margin = new Thickness(4) };
     private readonly ScrollViewer _wallScroll;
     private readonly StackPanel _chosenList = new() { Spacing = 8 };
@@ -44,6 +45,9 @@ internal sealed class ScrapeView : UserControl
     private readonly Button _next;
     private readonly ProgressBar _fetching = new() { IsIndeterminate = true, Width = 120, MinWidth = 0, IsVisible = false, VerticalAlignment = VerticalAlignment.Center };
     private CancellationTokenSource? _busy;
+    // The choice is the one made by itself, which the next search may replace.
+    private bool _suggested = true;
+    private bool _choosing;
 
     /// <param name="tags">The likeliest first; it is in the box from the start.</param>
     /// <param name="next">Text of the button that takes the chosen sources.</param>
@@ -104,6 +108,7 @@ internal sealed class ScrapeView : UserControl
             Children =
             {
                 new DockPanel { HorizontalSpacing = 12, Margin = new Thickness(0, 0, 0, 10), Children = { Ui.Small("返回搜索", () => Show(_searchPage)).Left(), _found } }.Top(),
+                _groupBar.Top(),
                 new DockPanel
                 {
                     HorizontalSpacing = 12, Margin = new Thickness(0, 10, 0, 0),
@@ -243,7 +248,49 @@ internal sealed class ScrapeView : UserControl
         foreach (var hit in found.Hits)
             _wall.Children.Add(Card(hit));
         _wallScroll.Offset = default;
+
+        var groups = HitGroups.Of(found.Hits);
+        _groupBar.Children.Clear();
+        var kinds = found.Hits.GroupBy(h => h.Kind).ToList();
+        foreach (var kind in kinds)
+            // Films and series cannot be chosen together.
+            _groupBar.Children.Add(GroupButton("全部" + (kinds.Count == 1 ? "" : kind.Key == ScrapeKind.Series ? "剧集" : "电影"), kind.ToList()));
+        foreach (var group in groups)
+            _groupBar.Children.Add(GroupButton(group.Name, group.Hits));
+        if (_suggested)
+            Choose(groups.Count > 0 ? groups[0].Hits : []);
         MarkCards();
+    }
+
+    private ToggleButton GroupButton(string name, IReadOnlyList<SourceHit> hits)
+    {
+        var button = new ToggleButton
+        {
+            Content = new TextBlock { Text = $"{name} · {hits.Count}", MaxWidth = 320, TextTrimming = TextTrimming.CharacterEllipsis }, Tag = hits, FontSize = 12,
+            Padding = new Thickness(12, 4), CornerRadius = new CornerRadius(14),
+        };
+        button.Click += (_, _) =>
+        {
+            if (_busy == null)
+            {
+                ShowProblem([]);
+                _suggested = false;
+                Choose(hits);
+            }
+            MarkCards();
+        };
+        return button;
+    }
+
+    /// <summary>Exactly these and nothing else.</summary>
+    private void Choose(IReadOnlyList<SourceHit> hits)
+    {
+        _choosing = true;
+        _chosen.Clear();
+        foreach (var hit in hits)
+            _chosen.Add(hit);
+        _choosing = false;
+        ShowChosen();
     }
 
     private void ShowProblem(IReadOnlyList<string> lines)
@@ -327,6 +374,7 @@ internal sealed class ScrapeView : UserControl
         if (_busy != null)
             return;
         ShowProblem([]);
+        _suggested = false;
         if (_chosen.FirstOrDefault(c => KeyOf(c) == KeyOf(hit)) is { } there)
             _chosen.Remove(there);
         else if (_chosen.Count > 0 && _chosen[0].Kind != hit.Kind)
@@ -346,10 +394,15 @@ internal sealed class ScrapeView : UserControl
                 card.BorderBrush = Brushes.Transparent;
             card.Opacity = _chosen.Count > 0 && _chosen[0].Kind != hit.Kind ? 0.4 : 1;
         }
+        var chosen = _chosen.Select(KeyOf).ToHashSet();
+        foreach (var button in _groupBar.Children.OfType<ToggleButton>())
+            button.IsChecked = chosen.SetEquals(((IReadOnlyList<SourceHit>)button.Tag!).Select(KeyOf));
     }
 
     private void ShowChosen()
     {
+        if (_choosing)
+            return;
         _chosenList.Children.Clear();
         foreach (var hit in _chosen)
         {
@@ -359,7 +412,7 @@ internal sealed class ScrapeView : UserControl
                 Children =
                 {
                     Poster(hit, 48, 70).Left(),
-                    new StackPanel { Orientation = Orientation.Horizontal, Children = { Ui.OpenPage(hit.Result.Url), Ui.Sign(Ui.CrossPath, "移除", () => _chosen.Remove(hit)) } }.Right(),
+                    new StackPanel { Orientation = Orientation.Horizontal, Children = { Ui.OpenPage(hit.Result.Url), Ui.Sign(Ui.CrossPath, "移除", () => Toggle(hit)) } }.Right(),
                     new StackPanel
                     {
                         VerticalAlignment = VerticalAlignment.Center, Spacing = 2,
