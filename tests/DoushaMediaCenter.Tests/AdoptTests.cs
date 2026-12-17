@@ -406,9 +406,19 @@ public sealed class AdoptTests : IDisposable
             Key = f.Key, Scope = ProbeScope.Full, SourceDuration = 2, MaxKbps = 0, Spans = [(0, 2)],
             Frames = [new ProbeFrame(0, 1, 90), new ProbeFrame(1, 1, 96)], Created = DateTimeOffset.UtcNow,
         });
+        var (set, other, wanted) = (f.WriteEncode(), f.WriteEncode(f.Key with { Crf = 30 }), f.Key with { Crf = 31 });
+        f.WriteEncode(wanted);
+        f.Quality.Pending.Put(new PendingEncode(wanted, f.Source, 1, "clip.mkv", PlanCrf.Read(f.Transcode.CreatePlan(f.Sha, f.Settings.Value.FindPreset(null)))!,
+            record.Rung, 2, true, DateTimeOffset.UtcNow));
 
         f.Tasks.Enqueue(new AdoptUploadTask(f.Service, record, f.Streaming!, "clip.mkv"));
-        await Eventually(() => f.Record.State == AdoptionState.Uploaded && !Directory.Exists(f.PackageDir), "the upload");
+        await Eventually(() => f.Record.State == AdoptionState.Uploaded && !Directory.Exists(f.PackageDir) && !File.Exists(set) && !File.Exists(other),
+            "the upload");
+        // The local encodes are gone, what was measured is not; one that is about to be set stays.
+        Assert.True(f.Quality.HasFull(f.Key));
+        Assert.True(f.Quality.HasEncode(wanted));
+        Assert.True(f.Service.IsUploaded(f.Key));
+        Assert.False(f.Service.IsUploaded(wanted));
         // The local encode's own measurement is the output's VMAF.
         Assert.Equal([new OutputVmaf("720p", 90, 93, 96)], f.Transcode.Store.ListVmaf()[jobId].Vmaf);
         Assert.Equal("0", f.Text("SELECT count(*) FROM PendingPurge"));

@@ -894,9 +894,9 @@ public sealed class ImportWindow : ChromeWindow
         {
             try
             {
-                done = QualityStore.Default.HasFull(key) && QualityStore.Default.HasEncode(key);
+                done = QualityStore.Default.HasFull(key) && (QualityStore.Default.HasEncode(key) || App.Current.Adoptions.IsUploaded(key));
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             {
                 done = false;
             }
@@ -1065,6 +1065,12 @@ public sealed class ImportWindow : ChromeWindow
             // A short test of the same key goes first.
             if (QualityProbeTask.Find(key) is { Scope: ProbeScope.Sample } test)
                 await test.Completion;
+            if (App.Current.Adoptions.IsUploaded(key))
+            {
+                if (!_closed)
+                    Choose(row, q.Id, crf);
+                return;
+            }
             if (!QualityStore.Default.HasFull(key) || !QualityStore.Default.HasEncode(key))
             {
                 if (_closed || StartProbeFor(row, q, crf, encoder, ProbeScope.Full, set: true) is not { } task || await task.Completion != TaskState.Completed)

@@ -58,6 +58,9 @@ public sealed class PendingEncodes(QualityStore store, string directory)
             return Read(PathOf(key));
     }
 
+    /// <summary>Whether the encode at this path is remembered: queued, running or about to be set.</summary>
+    internal bool IsPending(string encodePath) => File.Exists(Path.ChangeExtension(encodePath, Extension));
+
     /// <summary>The remembered encode of the file that is to be set, if any.</summary>
     public PendingEncode? WantedOf(string sha256)
     {

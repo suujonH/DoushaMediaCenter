@@ -140,6 +140,23 @@ public sealed partial class AdoptionService
         return total;
     }
 
+    /// <summary>
+    /// The setting was uploaded: the file's kept whole-file encodes are not needed any more, the set one included. Their
+    /// measurements stay.
+    /// </summary>
+    internal void DropEncodes(AdoptionRecord uploaded)
+    {
+        if (Store.Get(uploaded.Sha256) is not { State: AdoptionState.Uploaded } record || record.Id != uploaded.Id)
+            return;  // set anew meanwhile
+        var total = _quality.DeleteEncodes(uploaded.Sha256);
+        if (total > 0)
+            Log.Info("Adopt", $"已上传，删除本地 {total} 个整片编码");
+    }
+
+    /// <summary>The encode is the file's transcode and uploaded already, so it need not be made again.</summary>
+    public bool IsUploaded(QualityKey key) =>
+        Store.Get(key.Sha256) is { State: AdoptionState.Uploaded } record && record.EncodePath == _quality.EncodePathOf(key);
+
     /// <summary>Resumes after a restart: packaging starts over, uploads go back to Ready.</summary>
     public void Start() => _ = Task.Run(() =>
     {

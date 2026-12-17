@@ -228,16 +228,22 @@ public sealed class QualityStore(string directory)
     }
 
     /// <summary>Deletes the kept encodes of a file except <paramref name="keepPath"/>; the records stay. Returns the count deleted.</summary>
-    public int DeleteEncodesExcept(string sha256, string? keepPath)
+    public int DeleteEncodesExcept(string sha256, string? keepPath) =>
+        DeleteEncodes(sha256, keepPath == null ? null : Path.GetFullPath(keepPath), keepPending: false);
+
+    /// <summary>Deletes all kept encodes of a file but one that is about to be set; the records stay. Returns the count deleted.</summary>
+    public int DeleteEncodes(string sha256) => DeleteEncodes(sha256, null, keepPending: true);
+
+    private int DeleteEncodes(string sha256, string? keep, bool keepPending)
     {
         var folder = FolderOf(sha256);
         if (!Directory.Exists(folder))
             return 0;
-        var keep = keepPath == null ? null : Path.GetFullPath(keepPath);
         var deleted = 0;
         foreach (var file in Directory.EnumerateFiles(folder, "*.mp4").ToList())
         {
-            if (keep != null && string.Equals(Path.GetFullPath(file), keep, StringComparison.OrdinalIgnoreCase))
+            if (keep != null && string.Equals(Path.GetFullPath(file), keep, StringComparison.OrdinalIgnoreCase)
+                || keepPending && Pending.IsPending(file))
                 continue;
             try
             {

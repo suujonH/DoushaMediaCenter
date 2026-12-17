@@ -33,7 +33,7 @@
 | 排队 | MediaCenter | Confirm + Bucket 完成 → Queued。没有任何可用的流媒体存储时不发任务；文件所在媒体库未设置流媒体位置时，该任务留在队列并写明原因，不影响后面的任务。 |
 | 领取 | 转码 Worker | 源 URL = 预签名（归档对象或 `source/<sha256>`）；输出存储 = 该媒体单独指定的流媒体存储，否则所在媒体库的（由 MediaCenter 决定）；输出前缀 `media/<jobId>-<attempt>/`（每次领取不同）。记 `TranscodeJob.OutputStorageId`。 |
 | 完成 | MediaCenter | 一个事务：任务 Completed；新增 `TranscodeOutput`（Id = `<jobId>-<attempt>`）；`File.OutputId` 指向新产物，旧产物 Retired 并排入清理（1 小时后删前缀）；释放等待该 sha 的旧归档回收站；文件不在任何条目 → 在「未分类」库建 Video 条目（真实 uuid，替换后不变）。删除 `source/<sha256>`。触发发布。 |
-| 本机转码设置 | 用户 / MediaCenter | 导入窗口可批量 GPU 测试（取样段数、时长、跳过比例和 CRF 可设）与整片转码（保留编码结果）；「设置」后本地封装成与 Worker 相同的产物布局，任务按初始 CRF 待确认并显示「入库后开始」；导入「确定」时删除该文件其他保留的整片编码；文件进入「未分类」以外的库后自动确认（归档、分发、排队），并把本地包上传到 media/adopt-<guid>/、写 TranscodeOutput 先行播放；Worker 完成后按「完成」规则替换并清理。 |
+| 本机转码设置 | 用户 / MediaCenter | 导入窗口可批量 GPU 测试（取样段数、时长、跳过比例和 CRF 可设）与整片转码（保留编码结果）；「设置」后本地封装成与 Worker 相同的产物布局，任务按初始 CRF 待确认并显示「入库后开始」；导入「确定」时删除该文件其他保留的整片编码，上传完成后全部删除（测量记录保留）；文件进入「未分类」以外的库后自动确认（归档、分发、排队），并把本地包上传到 media/adopt-<guid>/、写 TranscodeOutput 先行播放；Worker 完成后按「完成」规则替换并清理。 |
 | 失败 / 失联 / 暂停 / 取消 | MediaCenter | 状态同 §4 约定；本次领取的输出前缀排入清理（10 分钟后删除，等 Worker 收到 409 停手）。 |
 | 删除（转码列表右键） | 用户 | 停止该文件的所有处理，删除任务、归档和 HLS，移除「未分类」条目；`TranscodeOutput` 标为 Retired，VMAF、码率信息、媒体信息、媒体库条目和本地原文件保留。存储不可达时由 `PurgeService` 继续重试。 |
 | 整理 | 用户 | 媒体库面板：「未分类」只含已转码条目；拖入媒体后归档按固定格式重命名（`ArchiveOrganizer`，只按 DB 计算，移动后改 DB，规则见 §5）。导入窗口里「设置」了本机整片转码的文件也会先进「未分类」。 |

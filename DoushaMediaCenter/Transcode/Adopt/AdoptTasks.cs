@@ -137,6 +137,7 @@ internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord reco
                 if (owner.MeasuredVmaf(record) is { } v)
                     owner.Transcode.Store.SaveVmaf(outputId, [v]);
                 AdoptionService.DeleteDirectory(record.PackagePath);
+                owner.DropEncodes(record);
                 owner.RequestCheck();  // completes the job
             }
             else
