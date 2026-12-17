@@ -67,7 +67,8 @@ public sealed class BitrateView : UserControl
         _count.IsVisible = false;
         _panel.ShowCurves([], []);
         _panel.Show(null);
-        _panel.Placeholder = sha256 == null ? "选择一个视频" : "正在读取…";
+        _panel.Placeholder = "正在读取…";
+        ((Control)Content!).IsVisible = sha256 != null;
         if (sha256 != null)
         {
             _ = LoadAsync(sha256, version);

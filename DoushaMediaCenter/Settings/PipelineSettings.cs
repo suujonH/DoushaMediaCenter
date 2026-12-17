@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json.Serialization;
+using DoushaMediaCenter.Data;
 
 namespace DoushaMediaCenter.Settings;
 
@@ -88,6 +89,12 @@ public sealed class StorageSettings
 
     /// <summary>S3 media bucket: transcode output (media/&lt;sha256&gt;/).</summary>
     public S3Location Media { get; set; } = new();
+
+    /// <summary>
+    /// Where files go whose library sets no location of its own. Image always names the storage with the picture role
+    /// (<see cref="Storages.StorageStore.ImageStorage"/>).
+    /// </summary>
+    public LibraryLocations DefaultLocations { get; set; } = new();
 
     [JsonIgnore]
     public string EffectiveWorkingDirectory => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,

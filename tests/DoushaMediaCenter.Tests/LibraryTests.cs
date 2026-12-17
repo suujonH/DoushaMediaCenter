@@ -95,8 +95,13 @@ public sealed class LibraryTests : IDisposable
         Assert.Equal(3, store.ListItems(shows.Id).Count);
         Assert.Throws<InvalidOperationException>(() => store.MoveItem(box.Id, shows.Id, a.Id, 0));
 
-        store.DeleteLibrary(shows.Id);
+        // A library can only be deleted once it is empty.
+        Assert.Throws<InvalidOperationException>(() => store.DeleteLibrary(shows.Id));
+        Assert.Equal(3, store.ListItems(shows.Id).Count);
+        store.DeleteItem(box.Id);
         Assert.Null(store.GetItem(a.Id));
+        store.DeleteLibrary(shows.Id);
+        Assert.Null(store.GetLibrary(shows.Id));
     }
 
     [Fact]
@@ -421,10 +426,8 @@ public sealed class LibraryTests : IDisposable
         Assert.Equal(box.Id, store.GetItem(inner.Id)!.ParentId);
     }
 
-    [Theory]
-    [InlineData("item")]
-    [InlineData("library")]
-    public void Deleting_a_tree_is_final_and_takes_its_videos_out_of_the_catalog(string what)
+    [Fact]
+    public void Deleting_a_tree_is_final_and_takes_its_videos_out_of_the_catalog()
     {
         var store = new LibraryStore(_db.Database);
         var lib = store.CreateLibrary("剧集", LibraryCategory.Video);
@@ -449,10 +452,7 @@ public sealed class LibraryTests : IDisposable
         HashSet<string> Published() => publisher.LoadEntries(publisher.LoadLibraries()).Select(e => e.Sha256).ToHashSet();
         Assert.Equal(new HashSet<string> { done, shared }, Published());
 
-        if (what == "item")
-            store.DeleteItem(box.Id);
-        else
-            store.DeleteLibrary(lib.Id);
+        store.DeleteItem(box.Id);
 
         Assert.Equal([shared], Published());
         Assert.Empty(Unsorted(store));

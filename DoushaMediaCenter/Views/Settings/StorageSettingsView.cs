@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Storages;
 
@@ -13,6 +14,7 @@ public sealed class StorageSettingsView : UserControl
 {
     private readonly StorageStore _storages = App.Current.Storages;
     private readonly StackPanel _rows = new() { Spacing = 4 };
+    private readonly StackPanel _defaults = new() { Spacing = 8 };
     private readonly TextBlock _warning = new() { Foreground = new SolidColorBrush(Color.Parse("#E5484D")), Text = "未设置归档存储，无法添加媒体" };
 
     public StorageSettingsView()
@@ -29,6 +31,8 @@ public sealed class StorageSettingsView : UserControl
         form.Panel.Children.Add(add);
         form.Panel.Children.Add(_warning);
         form.Panel.Children.Add(_rows);
+        form.Section("默认位置");
+        form.Panel.Children.Add(_defaults);
         Content = form.Panel;
 
         Refresh();
@@ -63,6 +67,34 @@ public sealed class StorageSettingsView : UserControl
         _rows.Children.Clear();
         foreach (var storage in list)
             _rows.Children.Add(BuildRow(storage));
+
+        // The default locations of the libraries.
+        var defaults = _storages.Defaults();
+        _defaults.Children.Clear();
+        AddDefault(StorageChoice.Streaming, list, defaults.Streaming, id => SetDefaults(d => d with { Streaming = id }));
+        AddDefault(StorageChoice.Image, list, defaults.Image, _storages.SetImageStorage);
+        AddDefault(StorageChoice.Audio, list, defaults.Audio, id => SetDefaults(d => d with { Audio = id }));
+        AddDefault(StorageChoice.Subtitle, list, defaults.Subtitle, id => SetDefaults(d => d with { Subtitle = id }));
+    }
+
+    private void AddDefault(string header, IReadOnlyList<StorageRecord> storages, string? current, Action<string> set)
+    {
+        var box = StorageChoice.Box(storages, current);
+        box.SelectionChanged += (_, _) =>
+        {
+            if (box.SelectedItem is StorageChoice choice)
+                set(choice.Id);
+        };
+        _defaults.Children.Add(new SettingItem { Header = header, Content = box });
+    }
+
+    private static void SetDefaults(Func<LibraryLocations, LibraryLocations> change)
+    {
+        var storage = App.Current.Pipeline.Value.Storage;
+        storage.DefaultLocations = change(storage.DefaultLocations);
+        App.Current.Pipeline.Save();
+        // Uploads that were waiting for a location start.
+        App.Current.SettingsChanged();
     }
 
     private Control BuildRow(StorageRecord storage)

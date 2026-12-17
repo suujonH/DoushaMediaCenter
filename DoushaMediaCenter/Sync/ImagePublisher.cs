@@ -4,141 +4,153 @@ using DoushaMediaCenter.Catalog;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Storages;
+using Microsoft.Data.Sqlite;
 
 namespace DoushaMediaCenter.Sync;
 
 /// <summary>
-/// Uploads scaled copies of the pictures referenced by synced rows to the default streaming storage
-/// (<c>images/&lt;sha256&gt;/&lt;side&gt;</c>) so the remote backend can serve them. Upload failures propagate;
-/// the next sync retries.
+/// Uploads scaled copies of the pictures in use (of items, library covers, image items) to the image location of their
+/// library (<c>images/&lt;sha256&gt;/&lt;side&gt;</c>); a picture used by two libraries may go to two storages. Nothing is
+/// deleted when a location changes. Upload failures propagate; the next sync retries.
 /// </summary>
+/// <param name="scaledRoot">Where the scaled copies are kept; null = beside the image cache.</param>
 [SupportedOSPlatform("windows")]
 public sealed class ImagePublisher(ResourceDatabase database, StorageStore storages, Func<StorageRecord, IStorageClient> factory,
-    Func<string, byte[]?> readImage) : ISyncImages
+    Func<string, byte[]?> readImage, string? scaledRoot = null) : ISyncImages
 {
     public const string CacheControl = "public, max-age=31536000, immutable";
 
     private static int _warnedNoStorage;
 
     private readonly ImageUploadStore _uploads = new(database);
+    private readonly LibraryStore _library = new(database);
+    private readonly ScaledImages _scaled = new(readImage, scaledRoot);
+
+    /// <param name="Library">Id of the library that uses the picture; "" when unknown: the default location.</param>
+    private readonly record struct Need(string Sha, int Side, string Library);
 
     public static string Key(string sha256, int side) => $"images/{sha256}/{side}";
 
-    public Task EnsureForChangesAsync(IReadOnlyList<SyncChange> changes, CancellationToken ct)
+    public Task EnsureForChangesAsync(IReadOnlyList<SyncChange> changes, CancellationToken ct) => EnsureAsync(needs =>
     {
-        var needs = new HashSet<(string Sha, int Side)>();
         foreach (var change in changes)
             if (change.Op == "U" && change.Row is { } row)
                 Collect(needs, change.Table, row);
-        return UploadAsync(needs, ct);
-    }
+    }, ct);
 
-    public Task EnsureForRowsAsync(string table, IReadOnlyList<JsonObject> rows, CancellationToken ct)
+    public Task EnsureForRowsAsync(string table, IReadOnlyList<JsonObject> rows, CancellationToken ct) => EnsureAsync(needs =>
     {
-        var needs = new HashSet<(string Sha, int Side)>();
         foreach (var row in rows)
             Collect(needs, table, row);
-        return UploadAsync(needs, ct);
-    }
+    }, ct);
 
-    public Task EnsureAllAsync(CancellationToken ct)
+    public Task EnsureAllAsync(CancellationToken ct) => EnsureAsync(needs => InUse(needs), ct);
+
+    private Task EnsureAsync(Action<HashSet<Need>> collect, CancellationToken ct)
     {
-        var needs = new HashSet<(string Sha, int Side)>();
-        using (var connection = database.Open())
-        {
-            foreach (var sha in Strings(connection, "SELECT Sha256 FROM ItemImage"))
-                needs.Add((sha, ImageScaler.ItemImageSide));
-            foreach (var sha in Strings(connection,
-                         "SELECT f.Sha256 FROM ItemFile f JOIN Item i ON i.Id = f.ItemId WHERE f.Role = 'Source' AND i.Kind = 'Image'"))
-                AddPhoto(needs, sha);
-        }
+        var needs = new HashSet<Need>();
+        collect(needs);
         return UploadAsync(needs, ct);
     }
 
-    private void Collect(HashSet<(string Sha, int Side)> needs, string table, JsonObject row)
+    private void Collect(HashSet<Need> needs, string table, JsonObject row)
     {
         switch (table)
         {
             case "ItemImage":
                 if (Text(row, "Sha256") is { } image)
-                    needs.Add((image, ImageScaler.ItemImageSide));
+                    needs.Add(new(image, ImageScaler.ItemImageSide, LibraryOf(Text(row, "ItemId"))));
                 break;
             case "ItemFile":
-                if (Text(row, "Role") == "Source" && Text(row, "Sha256") is { } sha && Text(row, "ItemId") is { } itemId
-                    && ScalarText("SELECT Kind FROM Item WHERE Id = $id", itemId) == "Image")
-                    AddPhoto(needs, sha);
+                if (Text(row, "Role") == LibraryStore.SourceRole && Text(row, "Sha256") is { } sha && Text(row, "ItemId") is { } itemId
+                    && _library.GetItem(itemId) is { Kind: ItemKind.Image } item)
+                    AddPhoto(needs, sha, item.LibraryId);
                 break;
+            // An item may have moved to a library with another image location, and a library may have got another one.
             case "Item":
-                if (Text(row, "Kind") == "Image" && Text(row, "Id") is { } id
-                    && ScalarText("SELECT Sha256 FROM ItemFile WHERE ItemId = $id AND Role = 'Source'", id) is { } source)
-                    AddPhoto(needs, source);
+                if (Text(row, "Id") is { } id)
+                    InUse(needs, "i.Id = $id", id);
+                break;
+            case "Library":
+                if (Text(row, "Id") is { } library)
+                    InUse(needs, "i.LibraryId = $id", library, covers: true);
                 break;
         }
     }
 
-    private static void AddPhoto(HashSet<(string Sha, int Side)> needs, string sha)
+    /// <summary>The pictures in use, of all libraries or of the items and the library that fit.</summary>
+    private void InUse(HashSet<Need> needs, string items = "1", string? id = null, bool covers = false)
     {
-        needs.Add((sha, ImageScaler.ItemImageSide));
-        needs.Add((sha, ImageScaler.PhotoSide));
+        using var connection = database.Open();
+        foreach (var (sha, library) in Pairs(connection, $"SELECT m.Sha256, i.LibraryId FROM ItemImage m JOIN Item i ON i.Id = m.ItemId WHERE {items}", id))
+            needs.Add(new(sha, ImageScaler.ItemImageSide, library));
+        foreach (var (sha, library) in Pairs(connection,
+                     "SELECT f.Sha256, i.LibraryId FROM ItemFile f JOIN Item i ON i.Id = f.ItemId " +
+                     $"WHERE f.Role = 'Source' AND i.Kind = 'Image' AND {items}", id))
+            AddPhoto(needs, sha, library);
+        if (id == null || covers)
+            foreach (var (sha, library) in Pairs(connection, "SELECT Sha256, LibraryId FROM LibraryImage WHERE $id IS NULL OR LibraryId = $id", id))
+                needs.Add(new(sha, ImageScaler.ItemImageSide, library));
     }
+
+    private static void AddPhoto(HashSet<Need> needs, string sha, string library)
+    {
+        needs.Add(new(sha, ImageScaler.ItemImageSide, library));
+        needs.Add(new(sha, ImageScaler.PhotoSide, library));
+    }
+
+    private static List<(string Sha, string Library)> Pairs(SqliteConnection connection, string sql, string? id)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$id", (object?)id ?? DBNull.Value);
+        using var reader = command.ExecuteReader();
+        var result = new List<(string, string)>();
+        while (reader.Read())
+            result.Add((reader.GetString(0), reader.GetString(1)));
+        return result;
+    }
+
+    private string LibraryOf(string? itemId) => itemId == null ? "" : _library.GetItem(itemId)?.LibraryId ?? "";
 
     private static string? Text(JsonObject row, string name) =>
         row[name] is JsonValue value && value.TryGetValue<string>(out var text) && !string.IsNullOrEmpty(text) ? text : null;
 
-    private string? ScalarText(string sql, string id)
-    {
-        using var connection = database.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.AddWithValue("$id", id);
-        return command.ExecuteScalar() as string;
-    }
-
-    private static List<string> Strings(Microsoft.Data.Sqlite.SqliteConnection connection, string sql)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        var result = new List<string>();
-        using var reader = command.ExecuteReader();
-        while (reader.Read())
-            result.Add(reader.GetString(0));
-        return result;
-    }
-
-    private async Task UploadAsync(HashSet<(string Sha, int Side)> needs, CancellationToken ct)
+    private async Task UploadAsync(HashSet<Need> needs, CancellationToken ct)
     {
         if (needs.Count == 0)
             return;
-        if (storages.ImageStorage is not { } storage)
-        {
-            if (Interlocked.Exchange(ref _warnedNoStorage, 1) == 0)
-                Log.Warning("Sync", "没有可用的流媒体存储，图片未上传");
-            return;
-        }
+        var targets = needs.Select(n => n.Library).Distinct()
+            .ToDictionary(l => l, l => StreamingTarget.ForLibrary(storages, l.Length == 0 ? null : _library.GetLibrary(l), x => x.Image));
+        if (targets.Values.Any(t => t == null) && Interlocked.Exchange(ref _warnedNoStorage, 1) == 0)
+            Log.Warning("Sync", "有媒体库没有可用的图片存储，图片未上传");
 
-        IStorageClient? client = null;
+        var clients = new Dictionary<string, IStorageClient>();
         try
         {
-            foreach (var (sha, side) in needs.OrderBy(n => n.Sha, StringComparer.Ordinal).ThenBy(n => n.Side))
+            foreach (var (sha, side, storage) in needs.Where(n => targets[n.Library] != null)
+                         .Select(n => (n.Sha, n.Side, Storage: targets[n.Library]!)).DistinctBy(n => (n.Sha, n.Side, n.Storage.Id))
+                         .OrderBy(n => n.Sha, StringComparer.Ordinal).ThenBy(n => n.Side))
             {
                 ct.ThrowIfCancellationRequested();
                 if (_uploads.Has(sha, side, storage.Id))
                     continue;
-                if (readImage(sha) is not { } bytes)
+                if (_scaled.Get(sha, side, out var missing) is not { } scaled)
                 {
-                    Log.Warning("Sync", $"图片 {sha} 不在本地缓存，跳过");
+                    if (missing)
+                        Log.Warning("Sync", $"图片 {sha} 不在本地缓存，跳过");
                     continue;
                 }
-                if (ImageScaler.Scale(bytes, side) is not { } scaled)
-                    continue;
-                client ??= factory(storage);
+                if (!clients.TryGetValue(storage.Id, out var client))
+                    clients[storage.Id] = client = factory(storage);
                 await client.PutBytesAsync(Key(sha, side), scaled.Data, scaled.Mime, CacheControl, ct);
                 _uploads.Mark(sha, side, storage.Id, scaled.Mime, scaled.Width, scaled.Height);
             }
         }
         finally
         {
-            client?.Dispose();
+            foreach (var client in clients.Values)
+                client.Dispose();
         }
     }
 }

@@ -13,11 +13,12 @@ public sealed class LayoutSettings
     /// <summary>Preview panel: only the subtitles that show are listed (Active), else all (ALL).</summary>
     public bool MetadataActiveSubtitles { get; set; }
 
-    /// <summary>Docked panels; null means the default layout.</summary>
-    public LayoutNode? Root { get; set; }
+    /// <summary>The panels for each kind of choice in 媒体库; one never shown starts as the layout that was shown before it.</summary>
+    public Dictionary<LayoutKind, PanelLayout> Layouts { get; set; } = [];
 
-    /// <summary>Panels that were in floating windows; they come back docked in the main documents area.</summary>
-    public List<string> Floating { get; set; } = [];
+    /// <summary>The one layout of earlier versions: each of <see cref="Layouts"/> starts as it.</summary>
+    public LayoutNode? Root { get; set; }
+    public List<string>? Floating { get; set; }
 
     /// <summary>Size in the normal (not maximized) state.</summary>
     public double? WindowWidth { get; set; }
@@ -37,6 +38,23 @@ public sealed class LayoutSettings
 
     /// <summary>Maximized when closed; a minimized window keeps the state it had before.</summary>
     public bool Maximized { get; set; }
+}
+
+/// <summary>What is chosen in 媒体库: a library, 媒体 or 分组; a single video; or 未分类 itself.</summary>
+public enum LayoutKind
+{
+    Media,
+    Video,
+    Unsorted,
+}
+
+public sealed class PanelLayout
+{
+    /// <summary>Docked panels; null = none.</summary>
+    public LayoutNode? Root { get; set; }
+
+    /// <summary>Panels that were in floating windows; without their window they are docked in the first panel group.</summary>
+    public List<string> Floating { get; set; } = [];
 }
 
 /// <summary>

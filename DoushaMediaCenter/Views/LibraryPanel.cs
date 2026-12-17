@@ -16,6 +16,7 @@ using Avalonia.VisualTree;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.MediaLibrary;
+using DoushaMediaCenter.Settings;
 
 namespace DoushaMediaCenter.Views;
 
@@ -146,10 +147,13 @@ public sealed class LibraryPanel : UserControl
     /// </summary>
     public event Action<LibraryScope?, string?>? ScopeChanged;
 
+    /// <summary>The user chose a node here, after <see cref="ScopeChanged"/>: what kind it is, and a video's own file.</summary>
+    public event Action<LayoutKind, string?>? Chosen;
+
     private bool _reloading;
     // The selection is being set from the list, which must keep showing what it shows.
     private bool _revealing;
-    // The selected node came from the list, not from a click here.
+    // The list showed another video since the last click here.
     private bool _revealed;
     private bool _raising;
     // The node whose files the list shows: not always the selected one.
@@ -161,6 +165,8 @@ public sealed class LibraryPanel : UserControl
         _revealed = false;
         _listKey = node == null ? null : LibraryNode.ListLevel(LibraryNode.PathTo(_roots, n => n == node)).Key;
         RaiseScope(node is { Item.IsContainer: false } ? node.File ?? "" : null);
+        if (node != null)
+            Chosen?.Invoke(node.Kind, node.File);
     }
 
     /// <summary>Selects the video with this file and opens the way to it; the list keeps what it shows.</summary>
@@ -169,6 +175,7 @@ public sealed class LibraryPanel : UserControl
         // The list selects a file as part of following a choice made here.
         if (_raising || Selected?.File == sha256)
             return;
+        _revealed = true;
         var shown = _listKey == null ? null : Flatten(_roots).FirstOrDefault(n => n.Key == _listKey);
         IReadOnlyList<LibraryNode> path = [];
         if (shown != null && Flatten([shown]).FirstOrDefault(n => n.File == sha256) is { } near)
@@ -188,7 +195,6 @@ public sealed class LibraryPanel : UserControl
         {
             _revealing = false;
         }
-        _revealed = true;
         // Once the opened branches are laid out.
         Dispatcher.UIThread.Post(() => _tree.TreeContainerFromItem(path[^1])?.BringIntoView(), DispatcherPriority.Background);
     }
@@ -462,12 +468,14 @@ public sealed class LibraryPanel : UserControl
         }
     }
 
-    /// <summary>属性 of a library: name, category and streaming location; deleting it is offered there too.</summary>
+    /// <summary>属性 of a library: name, category, cover and locations; deleting an empty one is offered there too.</summary>
     private async Task PropertiesAsync(LibraryNode? node)
     {
         if (node?.Library is not { } library || TopLevel.GetTopLevel(this) is not Window owner)
             return;
-        var dialog = new LibraryPropertiesDialog(library, Flatten(node.Children).Count(), App.Current.Storages.List());
+        var cover = _service.Store.GetLibraryImage(library.Id);
+        var dialog = new LibraryPropertiesDialog(library, node.Children.Count > 0, App.Current.Storages.List(), App.Current.Storages.Defaults(),
+            cover == null ? null : _service.Images.PathOf(cover));
         switch (await dialog.ShowDialog<LibraryPropertiesDialog.Outcome>(owner))
         {
             case LibraryPropertiesDialog.Outcome.Saved:
@@ -475,13 +483,37 @@ public sealed class LibraryPanel : UserControl
                 {
                     if (!IsUnsorted(node) && (dialog.NameText != library.Name || dialog.Category != library.Category))
                         _service.Store.UpdateLibrary(library.Id, dialog.NameText, dialog.Category);
-                    if (dialog.StreamingStorageId != library.StreamingStorageId)
-                        SetStreaming(() => _service.Store.SetLibraryStreamingStorage(library.Id, dialog.StreamingStorageId));
+                    var locations = dialog.Locations;
+                    if (locations == library.Locations)
+                        return;
+                    SetStreaming(() =>
+                    {
+                        if (IsUnsorted(node))
+                            _service.Store.SetLibraryStreamingStorage(library.Id, locations.Streaming);
+                        else
+                            _service.Store.SetLocations(library.Id, locations);
+                    });
                 });
+                if (dialog.CoverChanged)
+                    await SetCoverAsync(library.Id, dialog.Cover);
                 break;
             case LibraryPropertiesDialog.Outcome.Delete:
-                await DeleteAsync(node);
+                if (await new ConfirmDialog("删除", $"删除媒体库“{library.Name}”？").ShowDialog<bool>(owner))
+                    Run(() => _service.Store.DeleteLibrary(library.Id));
                 break;
+        }
+    }
+
+    private async Task SetCoverAsync(string libraryId, string? file)
+    {
+        try
+        {
+            _service.Store.SetLibraryImage(libraryId, file == null ? null : await _service.Images.ImportFileAsync(file));
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            SetSummary("设置封面失败：" + e.Message);
+            Log.Error("Library", e.Message);
         }
     }
 
@@ -536,7 +568,7 @@ public sealed class LibraryPanel : UserControl
             return choice;
         }
         var storages = App.Current.Storages.List();
-        var inherited = StreamingTarget.ForLibrary(storages, _service.Store.GetLibrary(item.LibraryId)?.StreamingStorageId);
+        var inherited = StreamingTarget.ForLibrary(App.Current.Storages, _service.Store.GetLibrary(item.LibraryId), l => l.Streaming);
         parent.Items.Add(Choice($"跟随媒体库（{inherited?.Name ?? "未设置"}）", null));
         foreach (var storage in storages.Where(s => s.CanStream))
             parent.Items.Add(Choice(storage.Name, storage.Id));
@@ -586,13 +618,9 @@ public sealed class LibraryPanel : UserControl
 
     private async Task DeleteAsync(LibraryNode? node)
     {
-        if (node == null || (node.Library != null && IsUnsorted(node)) || TopLevel.GetTopLevel(this) is not Window owner)
+        if (node?.Item == null || TopLevel.GetTopLevel(this) is not Window owner)
             return;
-        var what = node.Library != null ? $"媒体库“{node.Title}”及其中所有项目" : $"“{node.Title}”" + (node.Children.Count > 0 ? "及其子项目" : "");
-        if (node.Library is { } library)
-            await DeleteVideos.ItemsAsync(owner, what, node.Children.Select(c => c.Key).ToList(), () => _service.Store.DeleteLibrary(library.Id));
-        else
-            await DeleteVideos.ItemsAsync(owner, what, [node.Key]);
+        await DeleteVideos.ItemsAsync(owner, $"“{node.Title}”" + (node.Children.Count > 0 ? "及其子项目" : ""), [node.Key]);
     }
 
     private IList<LibraryNode> SiblingsOf(LibraryNode node) =>
@@ -766,6 +794,8 @@ public sealed class LibraryNode(LibraryRecord? library, ItemRecord? item, string
     public ItemRecord? Item { get; } = item;
     public string Key => Library?.Id ?? Item!.Id;
     public string Title => Library?.Name ?? Item!.Name;
+    public LayoutKind Kind => Library?.Id == LibraryStore.UnsortedId ? LayoutKind.Unsorted
+        : Library != null || Item!.IsContainer ? LayoutKind.Media : LayoutKind.Video;
     public string? Detail { get; } = detail;
     /// <summary>Hash of the file the item was made from; null when it has none.</summary>
     public string? File { get; init; }

@@ -525,8 +525,9 @@ public sealed class JobStageTests : IDisposable
         var parent = FileUnder(ItemKind.Collection, null);
         var library = new LibraryStore(_db.Database);
         var id = QueueConfirmed();
-        // Two usable storages: nothing can be picked automatically any more.
+        // No default location, and with two usable storages none is picked.
         var other = _storages.AddStreaming(makeDefault: false, bucket: "other-bucket");
+        _storages.Settings.DefaultLocations = new();
         var worker = Worker();
         Assert.Null(_dispatch.Claim(worker, new ClaimRequest(1)));
         var waiting = Store.Get(id)!;

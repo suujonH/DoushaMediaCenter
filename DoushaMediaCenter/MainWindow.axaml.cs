@@ -24,7 +24,7 @@ public partial class MainWindow : ChromeWindow
 
     private readonly MpvPlayer _player = new();
     private SettingsWindow? _settingsWindow;
-    private IRootDock? _layout;
+    private LayoutSwitcher _layouts = null!;
     private PlayerPanel _playerPanel = null!;
     private MetadataPanel _metadataPanel = null!;
     private TranscodePanel _transcodePanel = null!;
@@ -58,7 +58,6 @@ public partial class MainWindow : ChromeWindow
                 libraryPanel.Reveal(job.Sha256);
         };
         transcodePanel.ShowAllRequested += libraryPanel.ClearSelection;
-        libraryPanel.SelectUnsorted();
         var panels = new[]
         {
             playerDockable,
@@ -72,14 +71,14 @@ public partial class MainWindow : ChromeWindow
         }.ToDictionary(d => d.Id);
 
         var saved = App.Current.Layout.Value;
-        var layout = MainDockLayout.Restore(factory, saved, panels) ?? MainDockLayout.CreateDefault(factory, playerDockable);
-        factory.InitLayout(layout);
+        _layouts = new LayoutSwitcher(factory, saved, panels, LayoutKind.Unsorted);
+        factory.InitLayout(_layouts.Root);
         Dock.Factory = factory;
-        Dock.Layout = layout;
-        _layout = layout;
+        Dock.Layout = _layouts.Root;
+        _layouts.Attach(this);
         RestoreWindowSize(saved);
 
-        var layoutController = new LayoutController(factory, layout);
+        var layoutController = new LayoutController(factory, _layouts.Root);
         layoutController.Register(playerDockable, "媒体", "播放器");
         layoutController.Register(panels[MainDockLayout.MetadataId], "媒体", "元数据");
         layoutController.Register(panels[MainDockLayout.BitrateId], "媒体", "码率图");
@@ -112,24 +111,46 @@ public partial class MainWindow : ChromeWindow
                 if (_shownJob != null && transcodePanel.AllJobs.All(j => j.Id != _shownJob.Id))
                 {
                     _shownJob = null;
-                    _metadataPanel.ShowRecorded(null);
                     _playerPanel.Clear();
-                    _bitrateView.Show(null, null);
+                    ShowNothing();
                 }
                 return;
             }
-            if (job.Id == _shownJob?.Id && job.Sha256 == _shownJob.Sha256)
+            _layouts.Request(LayoutKind.Video);
+            if (job.Id == _shownJob?.Id && job.Sha256 == _shownJob.Sha256 && !_playerPanel.Blank)
                 return;
             ShowJob(job);
         };
+        // A library, 媒体, 分组 or 未分类 is no video, and a video without a job has nothing to show.
+        libraryPanel.Chosen += (kind, file) =>
+        {
+            _layouts.Request(kind);
+            if (kind == LayoutKind.Video && file != null && file == _shownJob?.Sha256)
+                return;
+            transcodePanel.ClearSelection();
+            ShowNothing();
+        };
+        ShowNothing();
+        libraryPanel.SelectUnsorted();
         OpenMenuItem.Click += async (_, _) => await OpenForPlaybackAsync();
 
         SettingsMenuItem.Click += (_, _) => ShowSettings();
         AboutMenuItem.Click += (_, _) => new AboutWindow().ShowDialog(this);
 
         if (initialPath != null)
+        {
+            _metadataPanel.ShowRecorded(null);
+            _playerPanel.Blank = false;
             _player.Open(initialPath);
+        }
+    }
 
+    /// <summary>Blanks the panels about a single video.</summary>
+    private void ShowNothing()
+    {
+        _playerPanel.Blank = true;
+        _metadataPanel.ShowRecorded(() => []);
+        _bitrateView.Show(null, null);
     }
 
     /// <summary>Plays a file without adding it to the transcode list.</summary>
@@ -141,6 +162,7 @@ public partial class MainWindow : ChromeWindow
         });
         if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
         {
+            _transcodePanel.ClearSelection();
             _shownJob = null;
             _bitrateView.Show(null, null);
             _metadataPanel.ShowRecorded(null);
@@ -263,10 +285,10 @@ public partial class MainWindow : ChromeWindow
     protected override void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
-        if (e.Cancel || _layout == null)
+        if (e.Cancel)
             return;
         var settings = App.Current.Layout;
-        MainDockLayout.Capture(_layout, settings.Value);
+        _layouts.Store();
         var placement = settings.Value;
         placement.Maximized = _maximized;
         placement.WindowWidth = _normalWidth;

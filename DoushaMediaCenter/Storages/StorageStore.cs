@@ -18,6 +18,9 @@ public sealed class StorageStore(AppDatabase database)
 
     public event Action? Changed;
 
+    /// <summary>Where files go whose library sets no location of its own (设置 › 存储).</summary>
+    public Func<LibraryLocations> Defaults { get; set; } = () => new();
+
     public IReadOnlyList<StorageRecord> List() => Query($"SELECT {Columns} FROM Storage ORDER BY SortOrder, CreatedAt");
 
     public StorageRecord? Get(string id) =>
@@ -27,8 +30,9 @@ public sealed class StorageStore(AppDatabase database)
         Query($"SELECT {Columns} FROM Storage WHERE IsArchive = 1").FirstOrDefault();
 
     /// <summary>
-    /// Holds the pictures of all libraries; the backend also looks here for outputs without a storage. Not a user setting:
-    /// the first storage with external access gets the role and keeps it while it can stream.
+    /// Holds the pictures of the libraries without an image location of their own; the backend also looks here for outputs
+    /// without a storage. The first storage with external access gets the role and keeps it while it can stream, unless
+    /// the user picks another one.
     /// </summary>
     public StorageRecord? ImageStorage =>
         Query($"SELECT {Columns} FROM Storage WHERE IsDefaultStreaming = 1").FirstOrDefault(s => s.CanStream);

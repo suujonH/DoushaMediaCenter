@@ -55,10 +55,25 @@ public partial class PlayerPanel : UserControl
         };
     }
 
+    private bool _blank = true;
+
+    /// <summary>Nothing is shown and the video is paused; files can still be dropped. A video still loaded shows up again when it is cued.</summary>
+    public bool Blank
+    {
+        get => _blank;
+        set
+        {
+            _blank = value;
+            if (value && _player.State.IsLoaded)
+                _player.Pause();
+            Apply(_player.State);
+        }
+    }
+
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (!_player.State.IsLoaded && !(e.Key == Key.Space && _cue != null))
+        if (_blank || !_player.State.IsLoaded && !(e.Key == Key.Space && _cue != null))
             return;
 
         switch (e.Key)
@@ -98,8 +113,11 @@ public partial class PlayerPanel : UserControl
 
     private void Apply(PlaybackState state)
     {
-        Poster.IsVisible = !state.IsLoaded && Poster.Source != null;
-        ErrorText.IsVisible = !state.IsLoaded && _cueError;
+        Background = _blank ? null : Brushes.Black;
+        VideoArea.Background = _blank ? Brushes.Transparent : Brushes.Black;
+        Video.IsVisible = TransportBar.IsVisible = !_blank;
+        Poster.IsVisible = !_blank && !state.IsLoaded && Poster.Source != null;
+        ErrorText.IsVisible = !_blank && !state.IsLoaded && _cueError;
         TransportBar.IsEnabled = state.IsLoaded || _cue != null;
         // Before a cued video is opened, the bar uses its recorded length; dragging opens it there, paused.
         var cued = !state.IsLoaded && _cue is { Duration: not null };
@@ -109,7 +127,7 @@ public partial class PlayerPanel : UserControl
         PlayPauseIcon.Data = !state.IsLoaded || state.IsPaused ? PlayGeometry : PauseGeometry;
         TimeText.Text = $"{Format(position, duration)} / {Format(duration, duration)}";
         // A cued job keeps its own name even when its NAS copy (named by hash) is what plays.
-        TitleChanged?.Invoke(_cue != null && (_loadedKey == _cue.Key || !state.IsLoaded) ? _cue.Title
+        TitleChanged?.Invoke(_blank ? null : _cue != null && (_loadedKey == _cue.Key || !state.IsLoaded) ? _cue.Title
             : state.IsLoaded && state.Path != null ? Path.GetFileName(state.Path) : null);
 
         ChapterTicks.Set(state.IsLoaded ? state.Chapters : [], state.Duration);
@@ -200,6 +218,7 @@ public partial class PlayerPanel : UserControl
     /// </summary>
     public void CueVideo(string key, string title, Func<string?> locate, Task<string?> poster, TimeSpan? duration = null)
     {
+        Blank = false;
         if (key == _loadedKey && _player.State.IsLoaded)
             return;
         var cue = _cue = new Cue(key, title, locate, duration is { Ticks: > 0 } ? duration : null);
@@ -220,6 +239,7 @@ public partial class PlayerPanel : UserControl
     /// <summary>Drops the cued (or loaded) video: an empty player, as at startup.</summary>
     public void Clear()
     {
+        Blank = true;
         _cue = null;
         _loadedKey = null;
         _cueSeek = null;
@@ -232,6 +252,7 @@ public partial class PlayerPanel : UserControl
     /// <summary>Opens a file directly (just for viewing, not from the transcode list), paused on its first frame.</summary>
     public void OpenDirect(string path)
     {
+        Blank = false;
         _cue = null;
         _loadedKey = null;
         SetPoster(null);
@@ -260,6 +281,8 @@ public partial class PlayerPanel : UserControl
 
     private void PlayOrToggle()
     {
+        if (_blank)
+            return;
         if (_player.State.IsLoaded || _cue == null)
         {
             if (!_player.State.IsLoaded)
@@ -346,7 +369,7 @@ public partial class PlayerPanel : UserControl
 
     private void OnVideoAreaPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(VideoArea).Properties.IsLeftButtonPressed || (!_player.State.IsLoaded && _cue == null))
+        if (!e.GetCurrentPoint(VideoArea).Properties.IsLeftButtonPressed || _blank || (!_player.State.IsLoaded && _cue == null))
             return;
         Focus();
         PlayOrToggle();

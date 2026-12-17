@@ -1,4 +1,5 @@
 using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Storages;
 
 namespace DoushaMediaCenter.Tests;
@@ -177,9 +178,13 @@ public sealed class TestStorages
         Store = new StorageStore(db.App);
         ArchiveRoot = Path.Combine(db.Directory, "nas");
         Directory.CreateDirectory(ArchiveRoot);
+        // As the app does: the default locations follow the storages.
+        Store.Defaults = () => Settings.DefaultLocations;
+        Store.Changed += () => StreamingTarget.FillDefaults(Store, Settings);
     }
 
     public StorageStore Store { get; }
+    public StorageSettings Settings { get; } = new();
     public string ArchiveRoot { get; }
 
     /// <summary>The one fake client behind every non-local storage.</summary>

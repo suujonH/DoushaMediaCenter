@@ -2,6 +2,8 @@ using DoushaMediaCenter.Storages;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using DoushaMediaCenter.Controls;
 using DoushaMediaCenter.Data;
 
@@ -55,7 +57,7 @@ public sealed class NamePromptDialog : ChromeWindow
     public LibraryCategory Category => (_category?.SelectedItem as CategoryChoice)?.Value ?? LibraryCategory.Video;
 }
 
-/// <summary>属性 of a media library: name and category, and deleting it. Returns what the user chose.</summary>
+/// <summary>属性 of a media library: name, category, cover and where its files are uploaded, and deleting it. Returns what the user chose.</summary>
 public sealed class LibraryPropertiesDialog : ChromeWindow
 {
     public enum Outcome
@@ -65,12 +67,19 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
         Delete,
     }
 
+    private readonly LibraryRecord _library;
     private readonly TextBox _name;
     private readonly ComboBox _category;
-    private readonly ComboBox _streaming;
+    private readonly ComboBox _streaming, _image, _audio, _subtitle;
+    private readonly Image _cover = new() { MaxWidth = 160, MaxHeight = 90 };
+    private readonly Button _removeCover = new() { Content = "移除", Padding = new Thickness(12, 5), VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _error = new() { Foreground = Brush.Parse("#E5484D"), FontSize = 12, IsVisible = false };
 
-    public LibraryPropertiesDialog(LibraryRecord library, int itemCount, IReadOnlyList<StorageRecord> storages)
+    /// <param name="defaults">Shown for the kinds of file the library sets no location for.</param>
+    /// <param name="cover">File of the cover it has now.</param>
+    public LibraryPropertiesDialog(LibraryRecord library, bool hasItems, IReadOnlyList<StorageRecord> storages, LibraryLocations defaults, string? cover)
     {
+        _library = library;
         Title = "属性";
         SizeToContent = SizeToContent.WidthAndHeight;
         CanResize = false;
@@ -83,14 +92,35 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
         {
             ItemsSource = CategoryChoice.All, SelectedItem = CategoryChoice.All.First(x => x.Value == library.Category), Width = 260,
         };
-        var choices = StreamingChoice.For(library.StreamingStorageId, storages);
-        _streaming = new ComboBox { ItemsSource = choices, SelectedItem = choices.First(c => c.IsCurrent), Width = 260 };
+        _streaming = StorageChoice.Box(storages, library.StreamingStorageId, defaults.Streaming);
+        _image = StorageChoice.Box(storages, library.ImageStorageId, defaults.Image);
+        _audio = StorageChoice.Box(storages, library.AudioStorageId, defaults.Audio);
+        _subtitle = StorageChoice.Box(storages, library.SubtitleStorageId, defaults.Subtitle);
+
+        var choose = new Button { Content = "选择…", Padding = new Thickness(12, 5), VerticalAlignment = VerticalAlignment.Center };
+        choose.Click += async (_, _) => await ChooseCoverAsync();
+        _removeCover.Click += (_, _) =>
+        {
+            CoverChanged = true;
+            ShowCover(null);
+        };
+        ShowCover(cover);
+
         // 未分类 only has a streaming location; it cannot be renamed or deleted.
         var unsorted = library.Id == LibraryStore.UnsortedId;
         _name.IsEnabled = _category.IsEnabled = !unsorted;
         var ok = new Button { Content = "确定", IsDefault = true, Padding = new Thickness(16, 5), Classes = { "accent" } };
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(16, 5) };
-        var delete = new Button { Content = "删除媒体库…", Padding = new Thickness(12, 5), IsVisible = !unsorted };
+        var delete = new Button
+        {
+            Content = "删除", Padding = new Thickness(16, 5), IsVisible = !unsorted, IsEnabled = !hasItems,
+            Resources = new ResourceDictionary
+            {
+                ["ButtonBackground"] = Brush.Parse("#E5484D"), ["ButtonBackgroundPointerOver"] = Brush.Parse("#EC5D5E"),
+                ["ButtonBackgroundPressed"] = Brush.Parse("#CE3B3F"), ["ButtonForeground"] = Brushes.White,
+                ["ButtonForegroundPointerOver"] = Brushes.White, ["ButtonForegroundPressed"] = Brushes.White,
+            },
+        };
         ok.Click += (_, _) =>
         {
             if (!string.IsNullOrWhiteSpace(_name.Text))
@@ -104,19 +134,33 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
         DockPanel.SetDock(right, Avalonia.Controls.Dock.Right);
         buttons.Children.Add(delete);
         buttons.Children.Add(right);
-        Content = new StackPanel
+        var rows = new StackPanel
         {
-            Spacing = 12,
+            Spacing = 8,
             Margin = new Thickness(24, 16, 24, 20),
             Children =
             {
                 new SettingItem { Header = "名称", Content = _name },
                 new SettingItem { Header = "类别", Content = _category },
-                new SettingItem { Header = "流媒体位置", Content = _streaming },
-                new SettingItem { Header = "项目", Content = new TextBlock { Text = itemCount.ToString(), VerticalAlignment = VerticalAlignment.Center } },
-                buttons,
             },
         };
+        if (!unsorted)
+            rows.Children.Add(new SettingItem
+            {
+                Header = "封面", Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _cover, choose, _removeCover } },
+            });
+        rows.Children.Add(_error);
+        rows.Children.Add(new TextBlock { Text = "存储位置", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 4, 0, 0) });
+        rows.Children.Add(new SettingItem { Header = StorageChoice.Streaming, Content = _streaming });
+        if (!unsorted)
+        {
+            rows.Children.Add(new SettingItem { Header = StorageChoice.Image, Content = _image });
+            rows.Children.Add(new SettingItem { Header = StorageChoice.Audio, Content = _audio });
+            rows.Children.Add(new SettingItem { Header = StorageChoice.Subtitle, Content = _subtitle });
+        }
+        buttons.Margin = new Thickness(0, 8, 0, 0);
+        rows.Children.Add(buttons);
+        Content = rows;
         Opened += (_, _) =>
         {
             _name.Focus();
@@ -128,25 +172,73 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
 
     public LibraryCategory Category => (_category.SelectedItem as CategoryChoice)?.Value ?? LibraryCategory.Video;
 
-    public string? StreamingStorageId => (_streaming.SelectedItem as StreamingChoice)?.Id;
+    /// <summary>The locations as chosen; a kind left as it was keeps following the default.</summary>
+    public LibraryLocations Locations => new(StorageChoice.Of(_streaming, _library.StreamingStorageId), StorageChoice.Of(_image, _library.ImageStorageId),
+        StorageChoice.Of(_audio, _library.AudioStorageId), StorageChoice.Of(_subtitle, _library.SubtitleStorageId));
+
+    public bool CoverChanged { get; private set; }
+
+    /// <summary>File of the new cover; null = removed.</summary>
+    public string? Cover { get; private set; }
+
+    private async Task ChooseCoverAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择封面", FileTypeFilter = [FilePickerFileTypes.ImageAll, FilePickerFileTypes.All],
+        });
+        if (files.FirstOrDefault()?.TryGetLocalPath() is { } path)
+            await SetCoverAsync(path);
+    }
+
+    internal async Task SetCoverAsync(string path)
+    {
+        try
+        {
+            if (MediaLibrary.ImageImporter.Probe(await File.ReadAllBytesAsync(path)) == null)
+                throw new InvalidDataException("不是可识别的图片");
+            _error.IsVisible = false;
+            CoverChanged = true;
+            ShowCover(path);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            _error.Text = e.Message;
+            _error.IsVisible = true;
+        }
+    }
+
+    private async void ShowCover(string? path)
+    {
+        Cover = path;
+        _cover.Source = null;
+        _cover.IsVisible = _removeCover.IsVisible = path != null;
+        var picture = await Thumbnails.FromFileAsync(path, 320);
+        if (Cover == path)
+            _cover.Source = picture;
+    }
 }
 
-/// <summary>A streaming location offered for a library: "not set" (which uses the only usable storage) or one storage.</summary>
-public sealed record StreamingChoice(string? Id, string Name, bool IsCurrent)
+/// <summary>A storage offered as the location of one kind of file; only those that can be used are.</summary>
+public sealed record StorageChoice(string Id, string Name)
 {
-    public static IReadOnlyList<StreamingChoice> For(string? current, IReadOnlyList<StorageRecord> storages)
+    public const string Streaming = "流媒体资源", Image = "图片", Audio = "音频", Subtitle = "字幕与歌词";
+
+    /// <param name="own">The storage that is set; with none (or a deleted one) <paramref name="fallback"/> is shown as chosen.</param>
+    public static ComboBox Box(IReadOnlyList<StorageRecord> storages, string? own, string? fallback = null)
     {
-        // A deleted storage counts as not set.
-        var set = storages.FirstOrDefault(s => s.Id == current);
-        var list = new List<StreamingChoice>
+        var set = storages.FirstOrDefault(s => s.Id == own) ?? storages.FirstOrDefault(s => s.Id == fallback);
+        var choices = storages.Where(s => s.CanStream).Select(s => new StorageChoice(s.Id, s.Name)).ToList();
+        var chosen = choices.FirstOrDefault(c => c.Id == set?.Id);
+        return new ComboBox
         {
-            new(null, StreamingTarget.Automatic(storages) is { } only ? $"自动（{only.Name}）" : "未设置", set == null),
+            ItemsSource = choices, SelectedItem = chosen, Tag = chosen, Width = 260,
+            PlaceholderText = set == null ? "未设置" : set.Name + "（未开启外部访问）",
         };
-        list.AddRange(storages.Where(s => s.CanStream).Select(s => new StreamingChoice(s.Id, s.Name, s.Id == set?.Id)));
-        if (set is { CanStream: false })
-            list.Add(new(set.Id, set.Name + "（未开启外部访问）", true));
-        return list;
     }
+
+    /// <summary>The storage chosen in the box; <paramref name="own"/> when the choice was not changed.</summary>
+    public static string? Of(ComboBox box, string? own) => Equals(box.SelectedItem, box.Tag) ? own : (box.SelectedItem as StorageChoice)?.Id;
 
     public override string ToString() => Name;
 }

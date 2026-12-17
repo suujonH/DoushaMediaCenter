@@ -189,8 +189,8 @@ public partial class TranscodePanel : UserControl
     }
 
     /// <summary>
-    /// Lists only the jobs of these files (null = all), following the 媒体库 choice. A single one is selected too, as is
-    /// <paramref name="file"/>, the video chosen there (nothing is, when it has no job).
+    /// Lists only the jobs of these files (null = all), following the 媒体库 choice. <paramref name="file"/>, the video
+    /// chosen there, is selected (nothing is, when it has no job).
     /// </summary>
     public void ShowOnly(LibraryScope? scope, string? file = null)
     {
@@ -208,9 +208,9 @@ public partial class TranscodePanel : UserControl
                 Jobs.ScrollIntoView(chosen);
             }
         }
-        else if (scope is { AllBut: false, Files.Count: 1 } && _rows.Count == 1)
-            Jobs.SelectedItem = _rows[0];
     }
+
+    public void ClearSelection() => Jobs.SelectedItems?.Clear();
 
     private void ShowAll()
     {

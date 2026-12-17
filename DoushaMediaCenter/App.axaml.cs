@@ -60,6 +60,9 @@ public partial class App : Application
         LegacyMigration.MigrateStorages(Storages, Database, Pipeline);
         LegacyMigration.MigrateLibraryStreaming(Storages, Database);
         Storages.EnsureImageStorage();
+        Storages.Defaults = () => Pipeline.Value.Storage.DefaultLocations;
+        FillDefaultLocations();
+        Storages.Changed += FillDefaultLocations;
         Transcode = new TranscodeService(Database, Pipeline, Tasks, Files, Storages);
         Transcode.GpuOnly = () => Pipeline.Value.GpuOnly;
         Purge = new PurgeStore(Database);
@@ -110,6 +113,12 @@ public partial class App : Application
         Transcode.Store.ContentChanged += Publishing.Kick;
         Libraries.Store.Changed += Publishing.Kick;
         Mcp = new McpHost(this);
+    }
+
+    private void FillDefaultLocations()
+    {
+        if (StreamingTarget.FillDefaults(Storages, Pipeline.Value.Storage))
+            Pipeline.Save();
     }
 
     /// <summary>The poster is taken from the source file, which may go afterwards.</summary>

@@ -157,12 +157,20 @@ public sealed class LibraryStore(ResourceDatabase database)
     /// <summary>Sets or (null) removes the library's picture. The image must have an ImageInfo row.</summary>
     public void SetLibraryImage(string id, string? sha256, ImageType type = ImageType.Primary)
     {
-        if (sha256 == null)
-            Execute("DELETE FROM LibraryImage WHERE LibraryId = $id AND Type = $type", ("$id", id), ("$type", type.ToString()));
-        else
-            Execute("INSERT INTO LibraryImage (LibraryId, Type, Ordinal, Sha256) VALUES ($id, $type, 0, $sha) " +
-                    "ON CONFLICT (LibraryId, Type, Ordinal) DO UPDATE SET Sha256 = excluded.Sha256",
-                ("$id", id), ("$type", type.ToString()), ("$sha", sha256));
+        using (var connection = database.Open())
+        using (var transaction = connection.BeginTransaction())
+        {
+            if (sha256 == null)
+                Run(connection, "DELETE FROM LibraryImage WHERE LibraryId = $id AND Type = $type", ("$id", id), ("$type", type.ToString()));
+            else
+                Run(connection, "INSERT INTO LibraryImage (LibraryId, Type, Ordinal, Sha256) VALUES ($id, $type, 0, $sha) " +
+                                "ON CONFLICT (LibraryId, Type, Ordinal) DO UPDATE SET Sha256 = excluded.Sha256",
+                    ("$id", id), ("$type", type.ToString()), ("$sha", sha256));
+            // LibraryImage itself is not in the ChangeLog: the library counts as changed, which uploads its picture.
+            Run(connection, "UPDATE Library SET Name = Name WHERE Id = $id", ("$id", id));
+            transaction.Commit();
+        }
+        Changed?.Invoke();
     }
 
     /// <summary>Where the library's media stream from; null = not set.</summary>
@@ -172,11 +180,20 @@ public sealed class LibraryStore(ResourceDatabase database)
     /// <summary>The library a file belongs to; a file in no library counts as 未分类.</summary>
     public LibraryRecord? LibraryOf(string sha256) => GetLibrary(PrimaryItemOf(sha256)?.LibraryId ?? UnsortedId);
 
-    /// <summary>Deletes the library and all its items; the files and their transcodes stay recorded, in no library.</summary>
+    /// <summary>Deletes an empty library; one with items is refused.</summary>
     public void DeleteLibrary(string id)
     {
         RequireNotUnsorted(id);
-        Delete("DELETE FROM Library WHERE Id = $id", id);
+        using (var connection = database.Open())
+        {
+            if (Run(connection, "DELETE FROM Library WHERE Id = $id AND NOT EXISTS (SELECT 1 FROM Item WHERE LibraryId = $id)", ("$id", id)) == 0)
+            {
+                if (Scalar(connection, "SELECT 1 FROM Library WHERE Id = $id", ("$id", id)) != null)
+                    throw new InvalidOperationException("媒体库里还有项目，不能删除");
+                return;
+            }
+        }
+        Changed?.Invoke();
     }
 
     /// <summary>Gives the libraries the order of <paramref name="ids"/>.</summary>
