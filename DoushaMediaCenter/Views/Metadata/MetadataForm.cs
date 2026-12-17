@@ -1,0 +1,273 @@
+using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
+using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using DoushaMediaCenter.Data;
+using DoushaMediaCenter.Scraping;
+
+namespace DoushaMediaCenter.Views.Metadata;
+
+/// <summary>
+/// Edits the metadata of a media, group or video: the fields some source or the user has a value for, by category. The other
+/// sources' values are gray beside each; a field can be removed (hover its name) and added again (添加, at the bottom).
+/// </summary>
+public sealed class MetadataForm : UserControl
+{
+    private readonly StackPanel _panel = new() { Spacing = 6 };
+    private readonly Dictionary<FormField, ChoiceBox> _boxes = [];
+    private MetadataFormModel _model = new(MetaLevel.Media, [], new Dictionary<string, ItemFieldRecord>());
+    private Control? _adding;
+
+    public MetadataForm()
+    {
+        // Like the pin of the metadata panel: fades in while the name is hovered, out when left.
+        Styles.Add(new Style(x => x.OfType<Button>().Class("remove"))
+        {
+            Setters =
+            {
+                new Setter(BackgroundProperty, Brushes.Transparent),
+                new Setter(OpacityProperty, 0.0),
+                new Setter(TransitionsProperty, new Transitions { new DoubleTransition { Property = OpacityProperty, Duration = TimeSpan.FromSeconds(0.2) } }),
+            },
+        });
+        Styles.Add(new Style(x => x.OfType<Border>().Class("name").Class(":pointerover").Descendant().OfType<Button>().Class("remove"))
+        {
+            Setters = { new Setter(OpacityProperty, 1.0) },
+        });
+        Styles.Add(new Style(x => x.OfType<TextBlock>().Class("gray"))
+        {
+            Setters = { new Setter(ForegroundProperty, ChoiceBox.Gray) },
+        });
+        Styles.Add(new Style(x => x.OfType<TextBlock>().Class("gray").Class(":pointerover"))
+        {
+            Setters = { new Setter(ForegroundProperty, new DynamicResourceExtension("SystemControlForegroundBaseHighBrush")) },
+        });
+        Content = _panel;
+        Build();
+    }
+
+    /// <param name="sources">With the name shown for each, in the user's order.</param>
+    /// <param name="fields">What is stored for the item; empty for a new one.</param>
+    public void Load(MetaLevel level, IReadOnlyList<(string Name, ItemScrape Scrape)> sources, IReadOnlyDictionary<string, ItemFieldRecord> fields)
+    {
+        _model = new MetadataFormModel(level, sources, fields);
+        Build();
+    }
+
+    /// <summary>The fields with their values and sources, and the markers of those removed.</summary>
+    public IReadOnlyDictionary<string, ItemFieldRecord> Read() => _model.Read();
+
+    private void Build()
+    {
+        _panel.Children.Clear();
+        _boxes.Clear();
+        _adding = null;
+        var fields = _model.Shown;
+        // One layout for every row, so the boxes line up; no room for hints when no source can say anything.
+        var hints = fields.Any(f => f.Hints && f.Choices.Count > 0);
+        foreach (var category in fields.GroupBy(f => f.Field.Category))
+        {
+            _panel.Children.Add(new TextBlock
+            {
+                Text = category.Key, FontWeight = FontWeight.SemiBold, FontSize = 15, Margin = new Thickness(0, _panel.Children.Count == 0 ? 0 : 10, 0, 2),
+                [!TextBlock.ForegroundProperty] = new DynamicResourceExtension("SystemControlForegroundAccentBrush"),
+            });
+            foreach (var field in category)
+                _panel.Children.Add(Row(field, hints));
+        }
+        if (_model.Hidden.Count > 0)
+            _panel.Children.Add(AddButton());
+    }
+
+    private Control Row(FormField field, bool hints)
+    {
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions(hints ? "136,3*,2*" : "136,*"), ColumnSpacing = 10 };
+        row.Children.Add(NameCell(field));
+
+        var box = new ChoiceBox(field.IsMultiline) { VerticalAlignment = VerticalAlignment.Top };
+        _boxes[field] = box;
+        box.Box.PlaceholderText = Placeholder(field.Field.Kind);
+        if (field.IsMultiline)
+        {
+            box.Box.MinHeight = 76;
+            box.Box.MaxHeight = 200;
+            box.Box.TextWrapping = field.Field.Kind == MetaKind.People ? TextWrapping.NoWrap : TextWrapping.Wrap;
+        }
+        var choices = field.Choices.Select((c, i) => new Choice(MetaFields.Display(field.Field, c.Value), Sources(c), c, Best: i == 0)).ToList();
+        box.Choices = choices;
+        box.Current = () => choices.FirstOrDefault(c => c.Value == field.Current);
+        box.SetText(field.Text);
+        Grid.SetColumn(box, 1);
+        row.Children.Add(box);
+
+        var hint = new TextBlock
+        {
+            Classes = { "gray" }, FontSize = 12, Cursor = new Cursor(StandardCursorType.Hand), Background = Brushes.Transparent,
+            TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            TextWrapping = field.IsMultiline ? TextWrapping.Wrap : TextWrapping.NoWrap, MaxLines = field.IsMultiline ? 4 : 1, Margin = new Thickness(0, 8, 0, 0),
+        };
+        hint.Tapped += (_, _) => box.Open();
+        Grid.SetColumn(hint, 2);
+        if (hints)
+            row.Children.Add(hint);
+
+        void ShowHints()
+        {
+            var others = field.Others;
+            hint.IsVisible = others.Count > 0;
+            hint.Text = string.Join(" · ", others.Select(c => $"{Sources(c)}：{Short(field.Field, c.Value, 60)}"));
+            ToolTip.SetTip(hint, new TextBlock
+            {
+                Text = string.Join("\n", others.Select(c => $"{Sources(c)}：{Short(field.Field, c.Value, 600)}")), TextWrapping = TextWrapping.Wrap, MaxWidth = 480,
+            });
+        }
+        ShowHints();
+        box.Typed += text =>
+        {
+            // Not valid: marked until it is, and back to the last valid value when the box is left.
+            DataValidationErrors.SetErrors(box.Box, field.SetText(text) ? null : ["格式：" + Placeholder(field.Field.Kind)]);
+            ShowHints();
+        };
+        box.Taken += choice =>
+        {
+            field.Take((FieldChoice)choice.Value);
+            DataValidationErrors.SetErrors(box.Box, null);
+            ShowHints();
+        };
+        box.Box.LostFocus += (_, _) =>
+        {
+            if (box.IsOpen)
+                return;
+            DataValidationErrors.SetErrors(box.Box, null);
+            box.SetText(field.Text);
+        };
+        return row;
+    }
+
+    /// <summary>The name, with the button that removes the field.</summary>
+    private Control NameCell(FormField field)
+    {
+        var line = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 4, Height = 32,
+            Children = { new TextBlock { Text = field.Field.Name, VerticalAlignment = VerticalAlignment.Center } },
+        };
+        if (field.Field.Key != MetaFields.Title)
+        {
+            var remove = new Button
+            {
+                Classes = { "remove" }, Padding = new Thickness(0), Width = 18, Height = 18, CornerRadius = new CornerRadius(3), IsTabStop = false,
+                VerticalAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
+                Content = new PathIcon
+                {
+                    Width = 10, Height = 10, [!ForegroundProperty] = ChoiceBox.Gray,
+                    Data = Geometry.Parse("M5.4,4 L12,10.6 L18.6,4 L20,5.4 L13.4,12 L20,18.6 L18.6,20 L12,13.4 L5.4,20 L4,18.6 L10.6,12 L4,5.4 Z"),
+                },
+            };
+            ToolTip.SetTip(remove, "删除");
+            remove.Click += async (_, _) => await RemoveAsync(field);
+            line.Children.Add(remove);
+        }
+        return new Border { Classes = { "name" }, Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Top, Child = line };
+    }
+
+    private async Task RemoveAsync(FormField field)
+    {
+        if (field.Value != null && (TopLevel.GetTopLevel(this) is not Window owner ||
+                                    !await new ConfirmDialog("删除", $"删除“{field.Field.Name}”？").ShowDialog<bool>(owner)))
+            return;
+        _model.Remove(field);
+        Build();
+    }
+
+    // Adding a field
+
+    private Control AddButton()
+    {
+        var add = new TextBlock
+        {
+            Classes = { "gray" }, Text = "添加", Cursor = new Cursor(StandardCursorType.Hand), Background = Brushes.Transparent,
+            Padding = new Thickness(0, 6, 24, 6), Margin = new Thickness(0, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        add.Tapped += (_, _) => StartAdding();
+        return add;
+    }
+
+    private void StartAdding()
+    {
+        if (_adding != null)
+            return;
+        var box = new ChoiceBox
+        {
+            Choices = _model.Hidden.Select(f => new Choice(f.Name, f.Category, f)).ToList(), Width = 220, HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        box.Box.PlaceholderText = "名称";
+        _adding = box;
+        _panel.Children.Insert(_panel.Children.Count - 1, box);
+
+        void Finish(MetaField? field)
+        {
+            if (_adding != box)
+                return;
+            _adding = null;
+            _panel.Children.Remove(box);
+            if (field == null)
+                return;
+            var added = _model.Add(field);
+            Build();
+            // Its row is up in its category.
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_boxes.GetValueOrDefault(added) is not { } row)
+                    return;
+                row.BringIntoView();
+                row.Box.Focus();
+            }, DispatcherPriority.Loaded);
+        }
+        box.Taken += choice => Finish((MetaField)choice.Value);
+        box.Escaped += e =>
+        {
+            e.Handled = true;
+            Finish(null);
+        };
+        box.Box.LostFocus += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            // Only when the focus went elsewhere in the window, not when the window lost it or the list was clicked.
+            if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is { } focused && focused != box.Box && !box.IsOpen)
+                Finish(_model.Hidden.FirstOrDefault(f => f.Name == box.Box.Text?.Trim()));
+        });
+        Dispatcher.UIThread.Post(() =>
+        {
+            UpdateLayout();
+            box.BringIntoView();
+            box.Open();
+        }, DispatcherPriority.Loaded);
+    }
+
+    // Text
+
+    private static string Sources(FieldChoice choice) => string.Join("、", choice.Sources.Distinct());
+
+    /// <summary>On one line; people by name only.</summary>
+    internal static string Short(MetaField field, string value, int length)
+    {
+        var text = field.Kind == MetaKind.People ? string.Join("、", MetaFields.ToPeople(value).Select(p => p.Name)) : MetaFields.Display(field, value);
+        text = string.Join(" ", text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return text.Length > length ? text[..length] + "…" : text;
+    }
+
+    private static string? Placeholder(MetaKind kind) => kind switch
+    {
+        MetaKind.Number => "数字",
+        MetaKind.Date => "yyyy-MM-dd",
+        MetaKind.List => "用逗号分隔",
+        MetaKind.People => "每行一人：姓名 | 角色 | 类型（Actor/Director/Writer）",
+        MetaKind.Ids => "如 Tmdb=603, Imdb=tt0133093",
+        _ => null,
+    };
+}
