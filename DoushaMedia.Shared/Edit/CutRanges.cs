@@ -20,6 +20,27 @@ public static class CutRanges
         return lo > 0 && t - points[lo - 1] <= points[lo] - t ? points[lo - 1] : points[lo];
     }
 
+    /// <summary>The allowed cut point after (or before) t, or null when there is none. A point t already stands on is passed over.</summary>
+    public static double? Step(IReadOnlyList<double>? points, double t, double fps, double duration, bool forward)
+    {
+        // The player reports frame times rounded, so "on a point" allows a part of a frame.
+        var near = Tolerance(fps);
+        if (points == null || points.Count == 0)
+        {
+            if (fps <= 0)
+                return null;
+            var frame = forward ? Math.Floor((t + near) * fps) + 1 : Math.Ceiling((t - near) * fps) - 1;
+            return frame >= 0 && frame / fps <= duration ? frame / fps : null;
+        }
+        foreach (var p in forward ? points : points.Reverse())
+            if (forward ? p > t + near : p < t - near)
+                return p;
+        return null;
+    }
+
+    /// <summary>How far a reported position may be from a cut point and still show its frame.</summary>
+    public static double Tolerance(double fps) => fps > 0 ? 0.25 / fps : 0.001;
+
     /// <summary>Typical distance between allowed cut points (median), or one frame when any frame is allowed.</summary>
     public static double Spacing(IReadOnlyList<double>? points, double fps)
     {

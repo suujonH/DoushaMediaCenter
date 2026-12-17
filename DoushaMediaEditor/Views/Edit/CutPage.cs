@@ -48,6 +48,9 @@ public sealed class CutPage : UserControl, IEditPage
         VerticalAlignment = VerticalAlignment.Center, Text = "00:00:00.000 / 00:00:00.000", Margin = new Thickness(8, 0, 0, 0),
         FontFamily = new FontFamily("Consolas, Cascadia Mono, monospace"),
     };
+    private readonly Button _prevCut = new() { Content = "←", Width = 48, Height = 32, Focusable = false };
+    private readonly Button _nextCut = new() { Content = "→", Width = 48, Height = 32, Focusable = false };
+    private readonly TextBlock _cutText = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _playbar = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly Button _markIn = new() { Content = "起点", Padding = new Thickness(16, 5), Focusable = false };
     private readonly Button _markOut = new() { Content = "终点", Padding = new Thickness(16, 5), Focusable = false };
@@ -84,6 +87,9 @@ public sealed class CutPage : UserControl, IEditPage
     // Allowed cut points (audio and video cut at the same moment); null = any frame. Marks wait until it is known.
     private IReadOnlyList<double>? _grid;
     private bool _gridReady;
+
+    // The cut point last jumped to: where the player is going until it reports being there.
+    private (double At, long Time)? _jump;
 
     private EditService Svc => App.Current.Edit;
     private double Duration => _geometry.Duration;
@@ -137,13 +143,18 @@ public sealed class CutPage : UserControl, IEditPage
             Background = Brushes.Black, ClipToBounds = true,
             Children = { new VideoView { Player = _player, IsHitTestVisible = false } },
         };
-        foreach (var b in new[] { _prevFrame, _play, _nextFrame })
+        foreach (var b in new[] { _prevFrame, _play, _nextFrame, _prevCut, _nextCut })
         {
             b.HorizontalContentAlignment = HorizontalAlignment.Center;
             b.VerticalContentAlignment = VerticalAlignment.Center;
             _playbar.Children.Add(b);
         }
+        ToolTip.SetTip(_prevFrame, "上一帧");
+        ToolTip.SetTip(_nextFrame, "下一帧");
+        ToolTip.SetTip(_prevCut, "上一个可剪切的点（←）");
+        ToolTip.SetTip(_nextCut, "下一个可剪切的点（→）");
         _playbar.Children.Add(_time);
+        _playbar.Children.Add(_cutText);
         foreach (var c in new Control[] { _markIn, _markOut, _add, _markText, _skip })
             _markRow.Children.Add(c);
 
@@ -230,6 +241,8 @@ public sealed class CutPage : UserControl, IEditPage
             if (_player.State.IsLoaded)
                 _player.SeekFrame(forward: true);
         };
+        _prevCut.Click += (_, _) => JumpToCut(forward: false);
+        _nextCut.Click += (_, _) => JumpToCut(forward: true);
         _timeline.SeekRequested += t => SeekTo(t);
         _markIn.Click += (_, _) => MarkIn();
         _markOut.Click += (_, _) => MarkOut();
@@ -268,6 +281,9 @@ public sealed class CutPage : UserControl, IEditPage
                 break;
             case Key.O when !_review && _runCts == null:
                 MarkOut();
+                break;
+            case Key.Left or Key.Right when !_review && _runCts == null:
+                JumpToCut(forward: e.Key == Key.Right);
                 break;
             case Key.Space:
                 if (_player.State.IsLoaded)
@@ -316,6 +332,7 @@ public sealed class CutPage : UserControl, IEditPage
     /// <summary>Seeks in the timeline of the file that plays now.</summary>
     private void SeekTo(double seconds)
     {
+        _jump = null;
         var length = _player.State.Duration.TotalSeconds;
         var max = length > 0 ? length : _showCut ? CutRanges.KeptDuration(_cutRemoved, Duration) : Duration;
         _player.Seek(TimeSpan.FromSeconds(Math.Clamp(seconds, 0, Math.Max(0, max))));
@@ -334,6 +351,7 @@ public sealed class CutPage : UserControl, IEditPage
         var position = state.Position.TotalSeconds;
         _time.Text = $"{Format(position)} / {Format(state.Duration.TotalSeconds)}";
         _timeline.Position = position;
+        ShowCutPoint();
         // Playing into a removed range jumps to its end (not more than a few times a second while mpv catches up).
         if (_skip.IsChecked == true && !_review && state.IsLoaded && !state.IsPaused
             && CutRanges.SkipTarget(_removed, position) is { } target
@@ -390,13 +408,53 @@ public sealed class CutPage : UserControl, IEditPage
         Refresh();
     }
 
+    /// <summary>The position marking works from: a jump the player has not finished counts as done, so quick key presses add up.</summary>
+    private double MarkPosition()
+    {
+        var position = _player.State.Position.TotalSeconds;
+        if (_jump is not { } jump)
+            return position;
+        if (Math.Abs(position - jump.At) <= 2 * CutRanges.Tolerance(_geometry.Fps) || Environment.TickCount64 - jump.Time < 500)
+            return jump.At;
+        _jump = null;
+        return position;
+    }
+
+    private void JumpToCut(bool forward)
+    {
+        if (_review || _runCts != null || !_gridReady || !_player.State.IsLoaded)
+            return;
+        _player.Pause();
+        if (CutRanges.Step(_grid, MarkPosition(), _geometry.Fps, Duration, forward) is not { } t)
+            return;
+        SeekTo(t);
+        _jump = (t, Environment.TickCount64);
+        ShowCutPoint();
+    }
+
+    /// <summary>Says whether the shown frame can be cut at, else where a mark made now would go.</summary>
+    private void ShowCutPoint()
+    {
+        if (_review || !_gridReady || !_player.State.IsLoaded)
+        {
+            _cutText.Text = "";
+            return;
+        }
+        var position = MarkPosition();
+        var cut = CutRanges.Snap(_grid, position, _geometry.Fps);
+        var here = Math.Abs(cut - position) <= CutRanges.Tolerance(_geometry.Fps);
+        _cutText.Text = here ? "可剪切" : $"将切在 {Format(cut)}（{cut - position:+0.00;-0.00} 秒）";
+        _cutText.Opacity = here ? 1 : 0.6;
+    }
+
     /// <summary>The playhead moved to the nearest allowed cut point, so the marked frame is the one shown.</summary>
     private double? SnapHere()
     {
         if (_review || _runCts != null || !_gridReady || !_player.State.IsLoaded)
             return null;
-        var t = CutRanges.Snap(_grid, _player.State.Position.TotalSeconds, _geometry.Fps);
+        var t = CutRanges.Snap(_grid, MarkPosition(), _geometry.Fps);
         SeekTo(t);
+        _jump = (t, Environment.TickCount64);
         return t;
     }
 
@@ -634,6 +692,9 @@ public sealed class CutPage : UserControl, IEditPage
         _list.IsEnabled = !running && marking;
         _timeline.IsEnabled = !running;
         _playbar.IsEnabled = !running;
+        _prevCut.IsVisible = _nextCut.IsVisible = marking;
+        _prevCut.IsEnabled = _nextCut.IsEnabled = _gridReady;
+        ShowCutPoint();
         _output.IsVisible = marking;
         _output.IsEnabled = !running && _removed.Count > 0;
         _cancel.IsVisible = running;

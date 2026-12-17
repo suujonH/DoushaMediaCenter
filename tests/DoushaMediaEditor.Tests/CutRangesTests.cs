@@ -60,6 +60,27 @@ public sealed class CutRangesTests
     }
 
     [Fact]
+    public void Step_goes_to_the_next_allowed_point_or_frame()
+    {
+        double[] points = [0, 0.5333, 0.7667, 1.3];
+        double? Next(double t) => CutRanges.Step(points, t, 30, 1.3, forward: true);
+        double? Previous(double t) => CutRanges.Step(points, t, 30, 1.3, forward: false);
+        Assert.Equal(0.5333, Next(0.2));
+        Assert.Equal(0.7667, Next(0.533)); // the player rounds: this is the point itself
+        Assert.Equal(0.7667, Next(0.5333));
+        Assert.Null(Next(1.3));
+        Assert.Equal(0.5333, Previous(0.7667));
+        Assert.Equal(0.5333, Previous(0.767));
+        Assert.Equal(0.7667, Previous(1.2));
+        Assert.Null(Previous(0));
+
+        Assert.Equal(31 / 30.0, CutRanges.Step(null, 1.0, 30, 5, forward: true)!.Value, 6);
+        Assert.Equal(29 / 30.0, CutRanges.Step(null, 1.0, 30, 5, forward: false)!.Value, 6);
+        Assert.Null(CutRanges.Step(null, 0, 30, 5, forward: false));
+        Assert.Null(CutRanges.Step(null, 5, 30, 5, forward: true));
+    }
+
+    [Fact]
     public void Snap_picks_the_nearest_allowed_point_or_frame()
     {
         double[] points = [0, 0.5333, 0.7667, 1.3];
