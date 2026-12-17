@@ -307,7 +307,7 @@ CREATE TABLE Trickplay (                           -- 进度条缩略图（拼�
 
 ### Jellyfin 映射（Backend）
 - Library → CollectionFolder（View）。Category 只决定 CollectionType（Video→movies/tvshows 由内容判断，Music→music，Photo→photos，Mixed→mixed）。
-- Item.Kind：Collection 含 Session → Series/Season；Library 直属 Video → Movie；Session 下 Video → Episode（IndexNumber = 同级 Video 的序号）；Collection 直属 Video → Movie（BoxSet 子项）。
+- Item.Kind：Collection 含 Session → Series/Season；Library 直属 Video → Movie；Session 下 Video → Episode（IndexNumber = 同级 Video 的序号）；Collection 直属 Video → Movie（BoxSet 子项），缺少的简介、年份、分级、评分、类型、制作公司、演职员和背景图取自该 Collection，且它只有这一个 Video 时图片也用 Collection 的。
 - 补充（Backend 实现）：不含 Session 的 Collection 在库根为 BoxSet、嵌套时为 Folder；不在 Collection 下的 Session 为 Folder；Session 外的 Image/Audio 为 Photo/Audio；Mixed 库 CollectionType 为 null（Kotlin SDK 无 mixed）；字幕以 External 流提供，不进 master playlist。
 - Session 下的 Image / Audio：**Jellyfin 兼容接口不返回**（手机/TV 回退为只显示视频的 Season）；扩展 API 返回完整内容。
 - 播放：`/Items/{id}/PlaybackInfo` 返回单一 HLS 源；`/Videos/{id}/master.m3u8` 由 VideoRendition/AudioTrack/SubtitleTrack 生成，media playlist 与文件走 S3 预签名或代理。
