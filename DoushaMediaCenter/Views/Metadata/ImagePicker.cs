@@ -334,15 +334,27 @@ internal sealed class ImagePicker : UserControl
         Improve();
     }
 
-    /// <summary>Nobody chose yet: the suggested pictures are replaced by the best version there is of each.</summary>
+    private bool IsFailed(string key) => _seen.GetValueOrDefault(key) is { IsCompletedSuccessfully: true, Result.Preview: null };
+
+    /// <summary>Nothing to choose: it cannot be shown. One in use still is, so that it can be taken away.</summary>
+    private bool IsOffered(string key) => !IsFailed(key) || Chosen(_type).Contains(key);
+
+    /// <summary>
+    /// Nobody chose yet: the suggested pictures are replaced by the best version there is of each, one that cannot be shown by the
+    /// first of its type that can.
+    /// </summary>
     private void Improve()
     {
         if (_suggest is not { } suggest)
             return;
-        var better = _chosen.ToDictionary(c => c.Key, c => c.Value.Select(k => _groups.FirstOrDefault(g => g.Members.Any(m => m.Picture.Key == k))?.Best ?? k).Distinct().ToList());
+        // When none can be shown, it is the connection.
+        var replace = _groups.Any(g => !IsFailed(g.Best));
+        var better = _chosen.ToDictionary(c => c.Key, c => c.Value.Select(k => !replace || !IsFailed(k) ? _groups.FirstOrDefault(g => g.Members.Any(m => m.Picture.Key == k))?.Best ?? k
+            : PictureGroup.Sort(_groups.Where(g => g.Types.Contains(c.Key) && !IsFailed(g.Best)), ImageSizes.Ratio(c.Key, _poster)).FirstOrDefault()?.Best).OfType<string>().Distinct().ToList());
         if (better.All(b => b.Value.SequenceEqual(_chosen[b.Key])))
             return;
         _chosen = better;
+        _index = Math.Clamp(_index, 0, Math.Max(0, Chosen(_type).Count - 1));
         _loaded = Read();
         suggest();
         ShowTypes();
@@ -389,9 +401,10 @@ internal sealed class ImagePicker : UserControl
     {
         var offset = _offersScroll.Offset;
         _offers.Children.Clear();
-        var uploads = Uploads(_type);
-        var mine = PictureGroup.Sort(_groups.Where(g => g.Types.Contains(_type)), Ratio);
-        var others = PictureGroup.Sort(_groups.Where(g => !g.Types.Contains(_type)), Ratio);
+        var uploads = Uploads(_type).Where(IsOffered).ToList();
+        var offered = _groups.Where(g => g.Members.Any(m => IsOffered(m.Picture.Key))).ToList();
+        var mine = PictureGroup.Sort(offered.Where(g => g.Types.Contains(_type)), Ratio);
+        var others = PictureGroup.Sort(offered.Where(g => !g.Types.Contains(_type)), Ratio);
         Section((Chosen(_type).LastOrDefault(uploads.Contains) ?? uploads.LastOrDefault()) is { } upload ? [Tile(upload, [upload], "上传", null)] : [], mine, _allOwn, () => _allOwn = true);
         if (others.Count > 0)
         {
@@ -477,6 +490,7 @@ internal sealed class ImagePicker : UserControl
                     return;
             }
             Show(await SeeAsync(key, _type));
+            tile.IsVisible = group == null || IsOffered(key);
         }
     }
 
