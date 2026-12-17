@@ -85,7 +85,7 @@ public sealed class WorkerSection : UserControl
                 _body.Children.Add(new SelectableTextBlock { Text = url });
             _body.Children.Add(new TextBlock { Text = $"版本 {worker.BackendVersion}", Opacity = 0.6, FontSize = 12 });
             var row = Buttons(edit, DeleteButton(worker));
-            if (_latest != null && _latest != worker.BackendVersion)
+            if (_latest != null)
             {
                 var latest = _latest;
                 var update = new Button { Content = $"更新到 {latest}", Padding = new Thickness(16, 5), Classes = { "accent" } };
@@ -96,18 +96,18 @@ public sealed class WorkerSection : UserControl
             if (!_checked)
             {
                 _checked = true;
-                _ = CheckLatestAsync();
+                _ = CheckLatestAsync(worker);
             }
         }
         if (_error != null)
             _body.Children.Add(new TextBlock { Text = _error, Foreground = ErrorBrush, FontSize = 12, TextWrapping = TextWrapping.Wrap });
     }
 
-    private async Task CheckLatestAsync()
+    private async Task CheckLatestAsync(WorkerDeployment worker)
     {
         try
         {
-            var latest = await App.Current.WorkerBundle.LatestVersionAsync(CancellationToken.None);
+            var latest = await App.Current.WorkerBundle.UpdateForAsync(worker, CancellationToken.None);
             if (latest == null)
                 return;
             _latest = latest;

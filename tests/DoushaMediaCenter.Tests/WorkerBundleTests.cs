@@ -144,10 +144,18 @@ public sealed class WorkerBundleTests : IDisposable
     }
 
     [Fact]
-    public async Task LatestVersionReturnsTagOrNull()
+    public async Task An_update_is_offered_only_when_something_is_newer()
     {
-        Assert.Equal("v0.6.0", await Bundle(GithubStub()).LatestVersionAsync(CancellationToken.None));
+        static WorkerDeployment Deployed(string backend, string web) => new() { BackendVersion = backend, WebVersion = web };
+        var bundle = Bundle(GithubStub());
+        // As recorded after an update: the manifest's version has no v, the web's is its tag.
+        Assert.Null(await bundle.UpdateForAsync(Deployed("0.6.0", "v1.2.3"), CancellationToken.None));
+        Assert.Equal("v0.6.0", await bundle.UpdateForAsync(Deployed("0.5.0", "v1.2.3"), CancellationToken.None));
+        Assert.Equal("网页 v1.2.3", await bundle.UpdateForAsync(Deployed("0.6.0", "v1.2.2"), CancellationToken.None));
+
+        var local = Bundle(GithubStub(), new CloudflareSettings { BundleDirectory = _root });
+        Assert.Null(await local.UpdateForAsync(Deployed("0.5.0", "x"), CancellationToken.None));
         var failing = new StubHandler(_ => (HttpStatusCode.InternalServerError, []));
-        Assert.Null(await Bundle(failing).LatestVersionAsync(CancellationToken.None));
+        Assert.Null(await Bundle(failing).UpdateForAsync(Deployed("0.5.0", "x"), CancellationToken.None));
     }
 }

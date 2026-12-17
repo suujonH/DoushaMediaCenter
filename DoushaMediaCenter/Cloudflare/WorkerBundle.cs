@@ -40,13 +40,30 @@ public sealed class WorkerBundle(HttpClient http, Func<CloudflareSettings> setti
         return files;
     }
 
-    /// <summary>Latest tag of the backend repo; any failure yields null.</summary>
-    public async Task<string?> LatestVersionAsync(CancellationToken ct)
+    /// <summary>
+    /// What an update would bring to the deployed Worker ("v0.6.1", or "网页 v0.3.2" when only the web is newer); null when it
+    /// has the latest of both, when they come from a local folder, or when GitHub cannot be asked.
+    /// </summary>
+    public async Task<string?> UpdateForAsync(WorkerDeployment worker, CancellationToken ct)
+    {
+        var current = settings();
+        if (!string.IsNullOrWhiteSpace(current.BundleDirectory))
+            return null;
+        if (await LatestVersionAsync(current.BackendRepo, ct) is { } backend && !Same(backend, worker.BackendVersion))
+            return backend;
+        return await LatestVersionAsync(current.WebRepo, ct) is { } web && !Same(web, worker.WebVersion) ? "网页 " + web : null;
+    }
+
+    /// <summary>The tag is "v0.6.1", the backend's manifest says "0.6.1".</summary>
+    private static bool Same(string tag, string? deployed) => tag.TrimStart('v') == deployed?.TrimStart('v');
+
+    /// <summary>Latest tag of a repo; any failure yields null.</summary>
+    private async Task<string?> LatestVersionAsync(string repo, CancellationToken ct)
     {
         JsonDocument doc;
         try
         {
-            doc = await GetReleaseAsync(settings().BackendRepo, ct);
+            doc = await GetReleaseAsync(repo, ct);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
