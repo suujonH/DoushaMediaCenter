@@ -57,6 +57,28 @@ public class MetadataFormTests
     }
 
     [Fact]
+    public void The_pages_of_all_sources_are_listed_and_can_be_edited()
+    {
+        var model = new MetadataFormModel(MetaLevel.Media,
+        [
+            Source("A", (MetaFields.Title, "一"), (MetaFields.Year, "2021"), (MetaFields.SourceUrls, """["https://a.test/1"]""")),
+            Source("B", (MetaFields.Title, "二"), (MetaFields.Year, "2021"), (MetaFields.SourceUrls, """["https://b.test/1"]""")),
+        ], None);
+        Assert.Equal((false, true), (Field(model, MetaFields.Title).Agreed, Field(model, MetaFields.Year).Agreed));
+        Assert.True(Field(model, MetaFields.Year).SetText("2020"));
+        Assert.False(Field(model, MetaFields.Year).Agreed);
+
+        var urls = Field(model, MetaFields.SourceUrls);
+        Assert.Equal("https://a.test/1\nhttps://b.test/1", urls.Text);
+        Assert.DoesNotContain(urls, model.Conflicts);
+        Assert.False(urls.SetText("https://a.test/1\nfile:///c:/x"));
+        Assert.True(urls.SetText("https://b.test/1\nhttps://c.test/a,b"));
+        Assert.Equal(["https://b.test/1", "https://c.test/a,b"], MetaFields.ToList(model.Read()[MetaFields.SourceUrls].Value));
+        Assert.True(urls.SetText(""));
+        Assert.Equal(new ItemFieldRecord(MetaFields.SourceUrls, null, ScrapeStore.Manual), model.Read()[MetaFields.SourceUrls]);
+    }
+
+    [Fact]
     public void The_stored_value_wins_and_stays_as_it_is()
     {
         var stored = new Dictionary<string, ItemFieldRecord>

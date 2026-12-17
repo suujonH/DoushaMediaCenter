@@ -246,7 +246,7 @@ public sealed class ItemMetadataTests : IDisposable
     public async Task Refresh_updates_what_follows_the_sources_and_keeps_a_failed_ones_record()
     {
         _site.Pages["/3/movie/603"] = """{"id":603,"title":"旧名","overview":"旧","tagline":"旧"}""";
-        _site.Pages["/v1/movies/FANZA/x"] = """{"data":{"id":"x","number":"X-001","title":"别的","summary":"甲","provider":"FANZA"}}""";
+        _site.Pages["/v1/movies/FANZA/x"] = """{"data":{"id":"x","number":"X-001","title":"别的","summary":"甲","homepage":"https://site.test/x","provider":"FANZA"}}""";
         var (sources, _) = await new ScrapeSearcher(_service).FetchAsync([("TmdbMovie", "603"), ("MetaTube:FANZA", "x")], null, default);
         var library = _service.Store.CreateLibrary("电影", LibraryCategory.Video);
         var added = await _service.AddWorkAsync(library.Id, null, sources[0].Metadata,
@@ -254,7 +254,8 @@ public sealed class ItemMetadataTests : IDisposable
         var id = added.Root.Id;
         Assert.Equal(2, _service.Scrapes.ListScrapes(id).Count);
         Assert.Equal("X-001", _service.Scrapes.ListFields(id)[MetaFields.Number].Value);
-        Assert.Equal("x", MetaFields.ToIds(_service.Scrapes.ListFields(id)[MetaFields.ProviderIds].Value)["MetaTube"].Split(':')[1]);
+        Assert.Equal(["Tmdb"], MetaFields.ToIds(_service.Scrapes.ListFields(id)[MetaFields.ProviderIds].Value).Keys);
+        Assert.Equal(["https://www.themoviedb.org/movie/603", "https://site.test/x"], MetaFields.ToList(_service.Scrapes.ListFields(id)[MetaFields.SourceUrls].Value));
         var fields = _service.Scrapes.ListFields(id).ToDictionary();
         fields[MetaFields.Overview] = new(MetaFields.Overview, "自己写的", ScrapeStore.Manual);
         fields[MetaFields.Tagline] = new(MetaFields.Tagline, null, null, Removed: true, Hints: false);

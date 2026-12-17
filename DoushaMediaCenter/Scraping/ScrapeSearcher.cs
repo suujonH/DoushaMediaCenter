@@ -47,7 +47,7 @@ public sealed partial class ScrapeSearcher(LibraryService service)
     {
         var wanted = service.Settings.MetaTubeProviders;
         return (await service.SearchMetaTubeAsync(query, ct)).Where(h => wanted.Count == 0 || wanted.Contains(h.Provider, StringComparer.OrdinalIgnoreCase))
-            .Select(h => new SourceHit(h.Key, "MetaTube " + h.Provider, ScrapeKind.Movie, h.Result, null)).ToList();
+            .Select(h => new SourceHit(h.Key, h.Provider, ScrapeKind.Movie, h.Result, null)).ToList();
     }
 
     private Task<SearchOutcome> AskProviderAsync(IMetadataProvider provider, string query, SemaphoreSlim gate, IProgress<string>? progress, CancellationToken ct) =>

@@ -68,7 +68,7 @@ internal sealed class ItemPictures(LibraryService service, CancellationToken ct)
 
 internal static class SourceNames
 {
-    public static string Of(LibraryService service, string provider) => service.FindProvider(provider)?.Name ?? provider;
+    public static string Of(LibraryService service, string provider) => service.FindProvider(provider)?.Name ?? provider[(provider.IndexOf(':') + 1)..];
 
     public static IReadOnlyList<(string Name, ItemScrape Scrape)> With(LibraryService service, IReadOnlyList<ItemScrape> sources) =>
         sources.Select(s => (Of(service, s.Provider), s)).ToList();

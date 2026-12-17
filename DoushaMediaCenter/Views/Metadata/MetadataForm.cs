@@ -9,6 +9,7 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Scraping;
+using DoushaMediaCenter.Views.Scrape;
 
 namespace DoushaMediaCenter.Views.Metadata;
 
@@ -106,6 +107,13 @@ public sealed class MetadataForm : UserControl
     {
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions(hints ? "136,3*,2*" : "136,*"), ColumnSpacing = 10 };
         row.Children.Add(NameCell(field));
+        if (field.Field.Kind == MetaKind.Urls)
+        {
+            var urls = Addresses(field);
+            Grid.SetColumn(urls, 1);
+            row.Children.Add(urls);
+            return row;
+        }
 
         var box = new ChoiceBox(field.IsMultiline) { VerticalAlignment = VerticalAlignment.Top };
         _boxes[field] = box;
@@ -131,13 +139,21 @@ public sealed class MetadataForm : UserControl
         };
         hint.Tapped += (_, _) => box.Open();
         Grid.SetColumn(hint, 2);
+        var agreed = new PathIcon
+        {
+            Width = 14, Height = 14, Margin = new Thickness(0, 9, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Foreground = Ui.Green, Data = Geometry.Parse(Ui.CheckPath),
+        };
+        ToolTip.SetTip(agreed, "所有来源相同");
+        Grid.SetColumn(agreed, 2);
         if (hints)
-            row.Children.Add(hint);
+            row.Children.AddRange([hint, agreed]);
 
         void ShowHints()
         {
             var others = field.Others;
             hint.IsVisible = others.Count > 0;
+            agreed.IsVisible = field.Agreed;
             hint.Text = string.Join(" · ", others.Select(c => $"{Sources(c)}：{Short(field.Field, c.Value, 60)}"));
             ToolTip.SetTip(hint, new TextBlock
             {
@@ -172,6 +188,64 @@ public sealed class MetadataForm : UserControl
             Judged?.Invoke();
         };
         return row;
+    }
+
+    /// <summary>One line per address, which opens it, with a button that removes it; a box for another.</summary>
+    private Control Addresses(FormField field)
+    {
+        var list = new StackPanel { Spacing = 4 };
+        var add = new TextBox { PlaceholderText = "添加网址" };
+        add.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter || string.IsNullOrWhiteSpace(add.Text))
+                return;
+            // Not the window's 下一步.
+            e.Handled = true;
+            Add();
+        };
+        add.TextChanged += (_, _) => DataValidationErrors.SetErrors(add, null);
+        add.LostFocus += (_, _) => Add();
+        Show();
+        return new StackPanel { Spacing = 4, Children = { list, add } };
+
+        void Add()
+        {
+            var url = add.Text?.Trim() ?? "";
+            if (url.Length == 0)
+                return;
+            if (!MetaFields.IsWeb(url))
+            {
+                DataValidationErrors.SetErrors(add, ["格式：https://…"]);
+                return;
+            }
+            add.Text = "";
+            Set(MetaFields.ToList(field.Value).Append(url));
+        }
+
+        void Set(IEnumerable<string> urls)
+        {
+            field.SetText(string.Join("\n", urls.Distinct()));
+            Show();
+        }
+
+        void Show()
+        {
+            list.Children.Clear();
+            foreach (var url in MetaFields.ToList(field.Value))
+            {
+                var link = new TextBlock
+                {
+                    Text = url, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left,
+                    Cursor = new Cursor(StandardCursorType.Hand), Background = Brushes.Transparent, [!TextBlock.ForegroundProperty] = Ui.Accent,
+                };
+                ToolTip.SetTip(link, url);
+                link.Tapped += (_, _) => _ = Library.ShellOpen.OpenAsync(url);
+                list.Children.Add(new DockPanel
+                {
+                    Height = 32, HorizontalSpacing = 8, Children = { Ui.Sign(Ui.CrossPath, "删除", () => Set(MetaFields.ToList(field.Value).Where(u => u != url))).Right(), link },
+                });
+            }
+        }
     }
 
     /// <summary>The name, with the button that removes the field.</summary>

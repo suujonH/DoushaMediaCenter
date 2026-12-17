@@ -40,7 +40,7 @@ public sealed class ItemMetadataService(LibraryService service)
                 fields[key] = new ItemFieldRecord(key, own, ScrapeStore.Manual, Hints: hints);
             else if (old is { Removed: true } or { Source: ScrapeStore.Manual })
                 fields[key] = old;
-            else if (old != null && Chosen(field, old, asStored ? before : null, sources) is { } value)
+            else if (old != null && field.Kind != MetaKind.Urls && Chosen(field, old, asStored ? before : null, sources) is { } value)
                 fields[key] = old with { Value = value };
             else if (Default(field, sources) is { } most)
                 fields[key] = new ItemFieldRecord(key, most.Value, most.Source, Hints: hints);
@@ -95,6 +95,8 @@ public sealed class ItemMetadataService(LibraryService service)
         {
             var current = fields.GetValueOrDefault(key)?.Value;
             if (MetaFields.Find(key) is not { } field || (field.Levels & level) == 0 || Same(field, current, value))
+                continue;
+            if (field.Kind == MetaKind.Urls && current != null)
                 continue;
             if (field.Kind == MetaKind.Ids && MetaFields.ToIds(current) is var all && MetaFields.ToIds(value).All(p => all.GetValueOrDefault(p.Key) == p.Value))
                 continue;

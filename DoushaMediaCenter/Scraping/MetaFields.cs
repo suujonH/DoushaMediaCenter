@@ -18,6 +18,8 @@ public enum MetaKind
     People,
     /// <summary>JSON object: site → id.</summary>
     Ids,
+    /// <summary>JSON array of web addresses; those of all sources together.</summary>
+    Urls,
 }
 
 [Flags]
@@ -44,7 +46,7 @@ public static class MetaFields
         Runtime = "Runtime", Rating = "OfficialRating", Community = "CommunityRating", Votes = "VoteCount", Critic = "CriticRating",
         Popularity = "Popularity", Genres = "Genres", Tags = "Tags", Collection = "Collection", People = "People", Studios = "Studios",
         Labels = "Labels", Networks = "Networks", Countries = "Countries", OriginalLanguage = "OriginalLanguage", Languages = "Languages",
-        Budget = "Budget", Revenue = "Revenue", Homepage = "Homepage", Trailers = "Trailers", ProviderIds = "ProviderIds";
+        Budget = "Budget", Revenue = "Revenue", Homepage = "Homepage", Trailers = "Trailers", ProviderIds = "ProviderIds", SourceUrls = "SourceUrls";
 
     private const string Basic = "基本", Release = "发行", Review = "评价", Sorting = "分类", Production = "制作", Links = "链接";
 
@@ -86,6 +88,7 @@ public static class MetaFields
         new(Homepage, "官网", Links, MetaKind.Text, MetaLevel.Media | MetaLevel.Video),
         new(Trailers, "预告片", Links, MetaKind.List),
         new(ProviderIds, "外部编号", Links, MetaKind.Ids),
+        new(SourceUrls, "数据来源", Links, MetaKind.Urls),
     ];
 
     private static readonly Dictionary<string, MetaField> ByKey = All.ToDictionary(f => f.Key);
@@ -135,6 +138,9 @@ public static class MetaFields
 
     public static IReadOnlyDictionary<string, string> ToIds(string? value) => Read<Dictionary<string, string>>(value) ?? [];
 
+    /// <summary>Addresses come from the sites or are typed: nothing else is kept as one or handed to Windows.</summary>
+    public static bool IsWeb(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
+
     private static T? Read<T>(string? value) where T : class
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -149,11 +155,12 @@ public static class MetaFields
         }
     }
 
-    /// <summary>The value as shown and typed: lists with commas, one person per line as "姓名 | 角色 | 类型", ids as "Tmdb=603".</summary>
+    /// <summary>The value as shown and typed: lists with commas, addresses one per line, one person per line as "姓名 | 角色 | 类型", ids as "Tmdb=603".</summary>
     public static string Display(MetaField field, string? value) => field.Kind switch
     {
         MetaKind.List => string.Join(", ", ToList(value)),
         MetaKind.People => string.Join("\n", ToPeople(value).Select(p => $"{p.Name} | {p.Role} | {p.Type}")),
+        MetaKind.Urls => string.Join("\n", ToList(value)),
         MetaKind.Ids => string.Join(", ", ToIds(value).Select(p => $"{p.Key}={p.Value}")),
         _ => value ?? "",
     };
@@ -171,6 +178,9 @@ public static class MetaFields
                 return OfDate(ToDate(text.Trim()));
             case MetaKind.List:
                 return OfList(Split(text));
+            case MetaKind.Urls:
+                var urls = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                return urls.All(IsWeb) ? OfList(urls) : null;
             case MetaKind.Ids:
                 var ids = new Dictionary<string, string>();
                 foreach (var pair in Split(text))
@@ -221,6 +231,7 @@ public static class MetaFields
         Set(Studios, OfList(m.Studios));
         Set(People, OfPeople(m.People));
         Set(ProviderIds, OfIds(m.ProviderIds));
+        Set(SourceUrls, IsWeb(m.Url) ? OfList([m.Url!]) : null);
         return values;
     }
 

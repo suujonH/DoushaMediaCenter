@@ -177,8 +177,16 @@ public sealed class ItemEditorWindow : ChromeWindow
     /// <summary>The sources are others now: what follows them does, what was typed stays.</summary>
     private void SetSources(List<ItemScrape> sources)
     {
+        var known = _sources.Select(s => s.SourceKey).ToHashSet();
         _imagesChanged |= _pane.ImagesChanged;
         var (fields, images) = (_pane.Fields, _pane.Images);
+        // Pages of new sources join a list that was edited by hand, too.
+        if (fields.GetValueOrDefault(MetaFields.SourceUrls) is { Source: ScrapeStore.Manual, Removed: false } urls)
+            fields = new Dictionary<string, ItemFieldRecord>(fields)
+            {
+                [urls.Field] = urls with { Value = MetaFields.OfList(MetaFields.ToList(urls.Value).Concat(sources.Where(s => !known.Contains(s.SourceKey))
+                    .SelectMany(s => MetaFields.ToList(s.Values.GetValueOrDefault(urls.Field))))) },
+            };
         _sources = sources;
         _sourcesChanged = true;
         Show(fields, images);
@@ -275,7 +283,7 @@ public sealed class ItemEditorWindow : ChromeWindow
                     Ui.Gray(source.ProviderId),
                 },
             };
-            if (source.Url is { } url && Ui.IsWeb(url))
+            if (source.Url is { } url && MetaFields.IsWeb(url))
             {
                 var link = new TextBlock
                 {

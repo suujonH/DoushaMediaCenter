@@ -53,6 +53,9 @@ internal sealed class FormField
     /// <summary>What other sources say instead, shown beside the value.</summary>
     public IReadOnlyList<FieldChoice> Others => !Hints ? [] : Choices.Where(c => Value is not { } value || !Same(c.Value, value)).ToList();
 
+    /// <summary>Nothing else was found: every source that has the field says the current value.</summary>
+    public bool Agreed => Hints && Choices.Count == 1 && Current != null;
+
     /// <summary>Takes what was typed; false when it is not valid for the field, which then keeps its value.</summary>
     public bool SetText(string? text)
     {

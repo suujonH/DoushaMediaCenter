@@ -10,12 +10,17 @@ public sealed record FieldChoice(string Value, IReadOnlyList<string> Sources)
 public static class FieldChoices
 {
     /// <param name="sources">Name and values of each source, in the order they were chosen; the first of equals is only a suggestion (<see cref="Tie"/>).</param>
-    public static IReadOnlyList<FieldChoice> Of(MetaField field, IEnumerable<(string Name, IReadOnlyDictionary<string, string> Values)> sources) =>
-        sources.Where(s => !string.IsNullOrWhiteSpace(s.Values.GetValueOrDefault(field.Key)))
-            .GroupBy(s => Same(field, s.Values[field.Key]))
+    public static IReadOnlyList<FieldChoice> Of(MetaField field, IEnumerable<(string Name, IReadOnlyDictionary<string, string> Values)> sources)
+    {
+        var having = sources.Where(s => !string.IsNullOrWhiteSpace(s.Values.GetValueOrDefault(field.Key))).ToList();
+        if (field.Kind == MetaKind.Urls)
+            // Every source has its own page: nothing to choose between.
+            return MetaFields.OfList(having.SelectMany(s => MetaFields.ToList(s.Values[field.Key]))) is { } all ? [new FieldChoice(all, having.Select(s => s.Name).ToList())] : [];
+        return having.GroupBy(s => Same(field, s.Values[field.Key]))
             .Select(g => new FieldChoice(g.First().Values[field.Key], g.Select(s => s.Name).ToList()))
             // Stable: equal counts keep the order of the sources.
             .OrderByDescending(c => c.Count).ToList();
+    }
 
     /// <summary>
     /// The values between which no majority decides, as one string that is the same whatever the order of the sources;
@@ -40,7 +45,7 @@ public static class FieldChoices
     {
         IEnumerable<string> parts = field.Kind switch
         {
-            MetaKind.List => MetaFields.ToList(value).Order(StringComparer.OrdinalIgnoreCase),
+            MetaKind.List or MetaKind.Urls => MetaFields.ToList(value).Order(StringComparer.OrdinalIgnoreCase),
             MetaKind.People => MetaFields.ToPeople(value).Select(p => $"{p.Name}|{p.Role}|{p.Type}"),
             MetaKind.Ids => MetaFields.ToIds(value).OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase).Select(p => $"{p.Key}={p.Value}"),
             _ => [value],

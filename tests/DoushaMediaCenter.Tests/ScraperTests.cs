@@ -488,7 +488,7 @@ public sealed class ScraperTests
         var (http, h) = Fake(MetaFixture);
         var p = new MetaTubeProvider(http, () => Meta("secret"), "FANZA");
         Assert.Equal("MetaTube:FANZA", p.Key);
-        Assert.Equal("MetaTube FANZA", p.Name);
+        Assert.Equal("FANZA", p.Name);
         Assert.Equal(ScrapeKind.Movie, p.Kind);
 
         var results = await p.SearchAsync("SSIS-001", null);
@@ -539,7 +539,7 @@ public sealed class ScraperTests
         Assert.Equal(["S1"], m.StudioList);
         Assert.Equal(new PersonInfo("Actor One", null, "Actor"), m.PeopleList[0]);
         Assert.Equal(new PersonInfo("Some Director", null, "Director"), m.PeopleList[^1]);
-        Assert.Equal("FANZA:ssis00001", m.ProviderIdMap["MetaTube"]);
+        Assert.Empty(m.ProviderIdMap);
         Assert.Equal("http://nas:8080/base/v1/images/primary/FANZA/ssis00001", m.ImageList.Single(i => i.Type == ImageType.Primary).Url);
         Assert.Equal("http://nas:8080/base/v1/images/backdrop/FANZA/ssis00001", m.ImageList.Single(i => i.Type == ImageType.Backdrop).Url);
         Assert.Equal("http://nas:8080/base/v1/images/thumb/FANZA/ssis00001", m.ImageList.Single(i => i.Type == ImageType.Thumb).Url);

@@ -162,7 +162,8 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
     }
 
     public string Key => "MetaTube:" + provider;
-    public string Name => "MetaTube " + provider;
+    /// <summary>The site: MetaTube is only how it is asked.</summary>
+    public string Name => provider;
     public ScrapeKind Kind => ScrapeKind.Movie;
 
     public async Task<IReadOnlyList<ScrapeSearchResult>> SearchAsync(string query, int? year, CancellationToken cancellationToken = default)
@@ -206,7 +207,7 @@ public sealed class MetaTubeProvider(MetaTubeClient client, string provider) : I
             m.Strings("genres").ToList(),
             m.Str("maker") is { } maker ? [maker] : [],
             people,
-            new Dictionary<string, string> { ["MetaTube"] = providerId },
+            null,
             Images(m, actual, realId),
             Extra: ScrapeJson.Extra(
                 (MetaFields.Number, m.Str("number")),
