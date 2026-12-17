@@ -194,6 +194,10 @@ public sealed class ItemEditorWindow : ChromeWindow
                 [urls.Field] = urls with { Value = MetaFields.OfList(MetaFields.ToList(urls.Value).Concat(sources.Where(s => !known.Contains(s.SourceKey))
                     .SelectMany(s => MetaFields.ToList(s.Values.GetValueOrDefault(urls.Field))))) },
             };
+        // A name that is scraped goes before a typed one.
+        if (fields.GetValueOrDefault(MetaFields.Title) is { Source: ScrapeStore.Manual }
+            && sources.Any(s => !known.Contains(s.SourceKey) && !string.IsNullOrWhiteSpace(s.Values.GetValueOrDefault(MetaFields.Title))))
+            fields = fields.Where(f => f.Key != MetaFields.Title).ToDictionary();
         _sources = sources;
         _sourcesChanged = true;
         Show(fields, images, extras);

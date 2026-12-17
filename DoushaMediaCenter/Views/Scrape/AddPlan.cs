@@ -43,7 +43,7 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
     private Func<IReadOnlyList<ItemScrape>> _find = () => [];
     private IReadOnlyList<ItemFieldRecord> _own = [];
     private Waiting? _waiting;
-    private IReadOnlyList<ItemScrape>? _sources;
+    private IReadOnlyList<ItemScrape>? _found, _sources;
     private IReadOnlyDictionary<string, ItemFieldRecord>? _fields;
     private IReadOnlyDictionary<string, ItemFieldRecord>? _edited;
     private IReadOnlyDictionary<ImageType, IReadOnlyList<string>>? _images, _suggested;
@@ -74,7 +74,10 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
     /// <summary>The item of 未分类 this one replaces.</summary>
     public string? WaitingId => _waiting?.ItemId;
 
-    public IReadOnlyList<ItemScrape> Sources => _sources ??= _find().Concat(_waiting?.Sources ?? []).DistinctBy(s => s.SourceKey).ToList();
+    /// <summary>Those scraped now.</summary>
+    private IReadOnlyList<ItemScrape> Found => _found ??= _find();
+
+    public IReadOnlyList<ItemScrape> Sources => _sources ??= Found.Concat(_waiting?.Sources ?? []).DistinctBy(s => s.SourceKey).ToList();
 
     public string Title => Fields.GetValueOrDefault(MetaFields.Title)?.Value ?? "";
 
@@ -89,14 +92,13 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
             foreach (var (key, edited) in _edited ?? new Dictionary<string, ItemFieldRecord>())
                 if (edited.Source != null || edited.Removed)
                     kept[key] = edited;
-            var fields = new ItemMetadataService(service).Defaults(Level, Sources, kept, null).ToDictionary();
+            var metadata = new ItemMetadataService(service);
+            var fields = metadata.Defaults(Level, Sources, kept, null).ToDictionary();
+            // The name that is scraped goes before any the video had in 未分类.
+            if (_edited?.GetValueOrDefault(MetaFields.Title)?.Source == null && metadata.Defaults(Level, Found, null, null).GetValueOrDefault(MetaFields.Title) is { } scraped)
+                fields[MetaFields.Title] = scraped;
             foreach (var own in _own)
-            {
-                if (own.Source == ScrapeStore.Manual && !kept.ContainsKey(own.Field))
-                    fields[own.Field] = own;
-                else
-                    fields.TryAdd(own.Field, own);
-            }
+                fields.TryAdd(own.Field, own);
             return _fields = fields;
         }
     }
@@ -160,13 +162,13 @@ internal sealed class AddNode(LibraryService service, MetaLevel level, int seaso
     public ItemChoice Choice => new(Sources, Fields, Images, IsEdited || _waiting is { } w && (w.ImagesChosen || w.Fields.Count > 0), Extras);
 
     /// <param name="key">Says whether anything is different from last time.</param>
-    /// <param name="own">Values for what no source says (no Source), or instead of it (Manual).</param>
+    /// <param name="own">Values for what no source says.</param>
     internal void Update(string key, Func<IReadOnlyList<ItemScrape>> find, IReadOnlyList<ItemFieldRecord> own, Waiting? waiting = null)
     {
         key += "\n" + waiting?.Key + "\n" + string.Join("\n", own);
         if (key == _key)
             return;
-        (_key, _find, _own, _waiting, _sources, _fields, _suggested) = (key, find, own, waiting, null, null, null);
+        (_key, _find, _own, _waiting, _found, _sources, _fields, _suggested) = (key, find, own, waiting, null, null, null, null);
         Version++;
     }
 }
@@ -389,9 +391,8 @@ internal sealed class AddPlan
             else if (HasEpisodes && (IsSeries || !IsScraped))
                 EpisodeNode(node, file.Season, file.Episode, waiting);
             else if (IsScraped)
-                // Several files of one film: the name is what tells them apart.
-                node.Update($"{_sourcesVersion}", () => Sources.Select(s => s.Scrape).ToList(), videos.Count == 1 ? Own(Guess)
-                    : [new ItemFieldRecord(MetaFields.Title, Path.GetFileNameWithoutExtension(file.Name), ScrapeStore.Manual)], waiting);
+                node.Update($"{_sourcesVersion}", () => Sources.Select(s => s.Scrape).ToList(),
+                    Own(videos.Count == 1 ? Guess : Path.GetFileNameWithoutExtension(file.Name)), waiting);
             else
                 node.Update("", () => [], Own(videos.Count == 1 ? NameOf(file) : Path.GetFileNameWithoutExtension(file.Name)), waiting);
             return node;

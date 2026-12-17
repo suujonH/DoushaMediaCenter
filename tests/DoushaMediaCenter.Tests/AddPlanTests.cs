@@ -221,6 +221,8 @@ public sealed class AddPlanTests : IDisposable
         await _service.SetImagesAsync(waiting.Id, new Dictionary<ImageType, IReadOnlyList<string>> { [ImageType.Primary] = ["https://x.test/own.png"] });
         var own = _service.Store.ListImages(waiting.Id)[0].Sha256;
 
+        // A name typed there gives way to the scraped one, but not to the file's.
+        _service.Store.UpdateItem(_service.Store.GetItem(waiting.Id)! with { Name = "起的名字" });
         // The name a bare one has is only its file's.
         var first = Scraped(false, sources: [Film("1", "片一", "a")]);
         first.AddFiles([bare]);
@@ -230,6 +232,10 @@ public sealed class AddPlanTests : IDisposable
         var plan = Scraped(false, sources: [Film("2", "片二", "a")]);
         plan.AddFiles([typed]);
         Assert.Equal([own], plan.Videos[0].Images[ImageType.Primary]);
+        Assert.Equal(("片二", "片二"), (plan.MediaNode!.Title, plan.Videos[0].Title));
+        var byHand = new AddPlan(_service, _library.Id, null, scraped: false);
+        byHand.AddFiles([typed]);
+        Assert.Equal("起的名字", byHand.Videos[0].Title);
         await plan.SaveAsync(null, default);
         Assert.Empty(Children(null, unsorted));
         var media = Children(null)[1];
