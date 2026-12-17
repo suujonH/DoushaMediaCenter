@@ -14,14 +14,12 @@ public sealed class ImageImporter(ResourceDatabase database, HttpClient http)
     private readonly FileStore _files = new(database);
     private readonly MediaInfoStore _media = new(database);
 
-    /// <summary>Downloads and records an image (scraped poster, backdrop…).</summary>
-    public async Task<string> DownloadAsync(string url, CancellationToken cancellationToken = default)
+    internal async Task<byte[]> FetchAsync(string url, CancellationToken cancellationToken)
     {
         using var response = await http.GetAsync(url, cancellationToken);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"下载图片失败（HTTP {(int)response.StatusCode}）：{url}");
-        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        return Import(bytes, imported: false, Path.GetFileName(new Uri(url).AbsolutePath));
+        return await response.Content.ReadAsByteArrayAsync(cancellationToken);
     }
 
     /// <summary>Records a picture file the user chose (counts as added by the user).</summary>
@@ -34,6 +32,15 @@ public sealed class ImageImporter(ResourceDatabase database, HttpClient http)
     /// <summary>Stores <paramref name="bytes"/> if they decode as an image; throws <see cref="InvalidDataException"/> otherwise.</summary>
     public string Import(byte[] bytes, bool imported, string nameHint = "")
     {
+        var (image, info) = Cache(bytes, nameHint);
+        _files.Upsert(new FileRecord(image.Sha256, bytes.Length, DateTimeOffset.UtcNow, image.Mime), imported);
+        _media.SaveImage(image.Sha256, info.Format, info.Width, info.Height, info.BitDepth, info.HasAlpha, info.FrameCount);
+        return image.Sha256;
+    }
+
+    /// <summary>Puts the bytes into the <see cref="ImageCache"/> without recording a file; the address is left empty.</summary>
+    internal (ScrapedImageRecord Image, ImageProbe Info) Cache(byte[] bytes, string nameHint)
+    {
         var info = Probe(bytes) ?? throw new InvalidDataException("不是可识别的图片");
         var sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
         var mime = MimeType.Detect(bytes.AsSpan(0, Math.Min(bytes.Length, MimeType.HeadLength)), nameHint);
@@ -43,11 +50,17 @@ public sealed class ImageImporter(ResourceDatabase database, HttpClient http)
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             var temp = target + $".{Guid.NewGuid():N}.tmp";
             File.WriteAllBytes(temp, bytes);
-            File.Move(temp, target, overwrite: true);
+            try
+            {
+                File.Move(temp, target, overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException && File.Exists(target))
+            {
+                // Stored by another download of the same picture, which is being read already.
+                File.Delete(temp);
+            }
         }
-        _files.Upsert(new FileRecord(sha256, bytes.Length, DateTimeOffset.UtcNow, mime), imported);
-        _media.SaveImage(sha256, info.Format, info.Width, info.Height, info.BitDepth, info.HasAlpha, info.FrameCount);
-        return sha256;
+        return (new ScrapedImageRecord("", sha256, mime, bytes.Length, info.Width, info.Height), info);
     }
 
     /// <summary>Bytes of a recorded image from the cache; null if it is not there.</summary>

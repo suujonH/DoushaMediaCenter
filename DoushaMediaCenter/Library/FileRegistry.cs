@@ -1,5 +1,6 @@
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
+using DoushaMediaCenter.MediaLibrary;
 using DoushaMediaCenter.Tasks;
 
 namespace DoushaMediaCenter.Library;
@@ -9,6 +10,7 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
 {
     private readonly MetadataGroup.Stores _stores =
         new(new FileStore(database), new MediaInfoStore(database), PacketSizeStore.Default);
+    private readonly NfoImporter _nfo = new(new ScrapeStore(database));
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, MetadataGroup> _active = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The running metadata group of a file (full path, case-insensitive), or null.</summary>
@@ -46,7 +48,17 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
     public async Task RegisterAllAsync(IEnumerable<string> paths)
     {
         foreach (var path in paths)
-            _ = await StartAsync(path);
+        {
+            if (await StartAsync(path) is (_, { } group))
+                _ = group.Completion.ContinueWith(_ => ImportNfo(group), TaskScheduler.Default);
+        }
+    }
+
+    /// <summary>A hashed file has its record, whatever became of the rest of its metadata.</summary>
+    private void ImportNfo(MetadataGroup group)
+    {
+        if (group.Sha256 is { } sha256)
+            _nfo.Import(sha256, group.FilePath);
     }
 
     /// <summary>
@@ -62,6 +74,7 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
         if (group == null)
             return sha256;
         var state = await group.Completion;
+        await Task.Run(() => ImportNfo(group));
         return state == TaskState.Completed && (!requireVideo || group.Probe?.Video != null) ? group.Sha256 : null;
     }
 
@@ -83,6 +96,7 @@ public sealed class FileRegistry(ResourceDatabase database, TaskCenter tasks)
                 // Same content wherever it is now (only size and last-write time are compared); dropped
                 // again by the user, so it counts as added even if it was only a derived file before.
                 await Task.Run(() => _stores.Files.MarkImported(cached));
+                await Task.Run(() => _nfo.Import(cached, path));
                 if (await Task.Run(() => _stores.MediaInfo.Has(cached)))
                 {
                     Log.Debug("Files", $"Already recorded, skipped: {path}");
