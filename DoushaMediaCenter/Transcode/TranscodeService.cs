@@ -620,10 +620,10 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             Log.Warning("Transcode", $"Not added, not a readable video: {path}");
             return null;
         }
-        Library.LocalPaths.Remember(sha256, path);
+        Library.LocalPaths.Seen(sha256, path);
         try
         {
-            var id = await Task.Run(() => AddRecorded(sha256, path, preset, confirm));
+            var id = await Task.Run(() => Finished(sha256) ?? AddRecorded(sha256, path, preset, confirm));
             // Grab the preview frame now, while the original is surely at hand.
             _ = PreviewAsync(sha256, () => path);
             return id;
@@ -652,7 +652,26 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
         }
     }
 
-    /// <summary>Adds a recorded file; a file already in the list (not finished) is not added twice.</summary>
+    /// <summary>An encode of the file (sha) is queued or running and will be set as its transcode.</summary>
+    internal Func<string, bool> EncodeWanted { get; set; } = _ => false;
+
+    /// <summary>The job of a file that is done and for which nothing new was asked: giving the file again changes nothing.</summary>
+    private string? Finished(string sha256)
+    {
+        if (Latest(sha256) is not { State: JobState.Completed } job || Store.CurrentOutput(sha256) == null || EncodeWanted(sha256))
+            return null;
+        Log.Info("Transcode", $"Already transcoded: {job.FileName}");
+        return job.Id;
+    }
+
+    /// <summary>The file's active job, else its newest one.</summary>
+    private TranscodeJobRecord? Latest(string sha256) =>
+        Store.FindActive(sha256) ?? Store.List().FirstOrDefault(j => j.Sha256 == sha256);
+
+    /// <summary>
+    /// Adds a recorded file. One already in the list is not added twice: an active job stays as it is, a failed or canceled
+    /// one is used again.
+    /// </summary>
     public string AddRecorded(string sha256, string? path, TranscodePreset preset, bool confirm)
     {
         if (AddBlockedReason is { } blocked)
@@ -671,12 +690,27 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             // Check and insert together: two callers for one file (import window, MCP) must not both add a job.
             if (Store.FindActive(sha256) is { } raced)
                 return raced.Id;
-            var plan = CreatePlan(sha256, preset);
-            id = Guid.CreateVersion7().ToString();
-            name = path != null ? Path.GetFileName(path) : sha256;
-            Store.Add(id, sha256, name, path, preset.Name, plan, JobState.Pending);
+            if (Latest(sha256) is { State: JobState.Failed or JobState.Canceled } ended)
+            {
+                (id, name) = (ended.Id, ended.FileName);
+                if (ended.Preset != preset.Name)
+                    Store.SetPlan(id, preset.Name, CreatePlan(sha256, preset));
+                if (path != null && (ended.SourcePath == null || !File.Exists(ended.SourcePath)))
+                    Store.SetSource(id, path, name);
+                // As after adding: it waits for 开始.
+                Store.SetState(id, JobState.Pending);
+                Store.ResetStages(id, JobStage.Confirm, JobStage.Transcode, JobStage.Process);
+                Log.Info("Transcode", $"Back in the transcode list: {name}");
+            }
+            else
+            {
+                var plan = CreatePlan(sha256, preset);
+                id = Guid.CreateVersion7().ToString();
+                name = path != null ? Path.GetFileName(path) : sha256;
+                Store.Add(id, sha256, name, path, preset.Name, plan, JobState.Pending);
+                Log.Info("Transcode", $"Added {name} with preset {preset.Name}");
+            }
         }
-        Log.Info("Transcode", $"Added {name} with preset {preset.Name}");
         // Nothing is archived or uploaded until 开始: edits (repair, cut, settings, covers) stay on this computer.
         if (confirm)
             Confirm(id);

@@ -243,6 +243,61 @@ public sealed class GpuOnlyTests : IDisposable
     }
 
     [Fact]
+    public void Adding_a_failed_file_again_uses_its_job()
+    {
+        var id = Add();
+        _service.FailLocal(id, JobStage.Transcode, "x");
+        Assert.Equal(id, Add(confirm: false));
+        var job = Assert.Single(Store.List());
+        Assert.Equal((JobState.Pending, null, StageState.NotStarted), (job.State, job.Error, job.Stage(JobStage.Confirm).State));
+
+        _service.FailLocal(id, JobStage.Transcode, "x");
+        Assert.Equal(id, Add(confirm: true));
+        Assert.Equal(StageState.Done, Assert.Single(Store.List()).Stage(JobStage.Confirm).State);
+    }
+
+    [Fact]
+    public async Task The_same_file_from_another_place_changes_nothing()
+    {
+        var id = Add();
+        Library.LocalPaths.Remember(_sha, _source);
+        var record = PutPackage(id);
+        _adoptions.CheckNow();
+        await Eventually(() => Store.Get(id)!.State == JobState.Completed, "the upload");
+
+        var copy = Path.Combine(_db.Directory, "elsewhere", "other name.mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+        File.Copy(_source, copy);
+        // Known by size and time, as a file read before.
+        _db.Execute("UPDATE File SET LastModified = $at WHERE Sha256 = $sha",
+            ("$at", new DateTimeOffset(File.GetLastWriteTimeUtc(copy)).ToUnixTimeMilliseconds()), ("$sha", _sha));
+        Assert.Equal(id, await _service.AddFileAsync(copy, _settings.Value.FindPreset(null), confirm: true));
+        Assert.Equal(("clip.mkv", JobState.Completed), (Assert.Single(Store.List()).FileName, Store.Get(id)!.State));
+        Assert.Equal(_source, Library.LocalPaths.Find(_sha));
+
+        // Moved away: the new place counts.
+        File.Delete(_source);
+        Library.LocalPaths.Seen(_sha, copy);
+        Assert.Equal(copy, Library.LocalPaths.Find(_sha));
+    }
+
+    [Fact]
+    public void The_window_opens_with_the_quality_the_file_was_made_with()
+    {
+        QualityRecord Record(string quality, double crf, ProbeScope scope, int day) => new()
+        {
+            Key = new QualityKey(_sha, quality, crf, ProbeEncoder.Gpu), Scope = scope, SourceDuration = 60, MaxKbps = 0, Spans = [], Frames = [],
+            Created = new DateTimeOffset(2026, 1, day, 0, 0, 0, TimeSpan.Zero),
+        };
+        var setting = PutPackage(Add(confirm: false)) with { Quality = "720", Crf = 24 };
+        QualityRecord[] records = [Record("480", 30, ProbeScope.Sample, 3), Record("1080", 22, ProbeScope.Full, 1)];
+        Assert.Equal(("720", 24.0), AdoptionService.LastChoice(setting, records));
+        Assert.Equal(("1080", 22.0), AdoptionService.LastChoice(setting with { State = AdoptionState.Failed }, records));
+        Assert.Equal(("480", 30.0), AdoptionService.LastChoice(null, records[..1]));
+        Assert.Null(AdoptionService.LastChoice(null, []));
+    }
+
+    [Fact]
     public async Task Jobs_started_for_a_worker_change_over()
     {
         var id = Add(confirm: false);

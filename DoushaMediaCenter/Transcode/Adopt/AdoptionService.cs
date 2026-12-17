@@ -47,6 +47,7 @@ public sealed partial class AdoptionService
         Purge = purge;
         _tasks = tasks;
         _quality = quality ?? QualityStore.Default;
+        Transcode.EncodeWanted = sha => _quality.Pending.WantedOf(sha) != null;
         _root = root ?? Path.Combine(AppContext.BaseDirectory, "cache", "adopted");
         Store = new AdoptionStore(database);
         Store.Changed += () => Changed?.Invoke();
@@ -95,7 +96,7 @@ public sealed partial class AdoptionService
         if (existing?.State is AdoptionState.Packaging or AdoptionState.Uploading)
             throw new InvalidOperationException("上一次设置还在处理中");
 
-        Library.LocalPaths.Remember(sha, request.SourcePath);
+        Library.LocalPaths.Seen(sha, request.SourcePath);
         var jobId = Transcode.AddRecorded(sha, request.SourcePath, Transcode.Settings.Value.FindPreset(null), confirm: false);
         // The Worker encodes the source again on its CPU at the CRF of this encode; the other rungs of the codec move with it.
         if (PlanCrf.Read(Transcode.Store.Get(jobId)!.Plan) is { } plan)

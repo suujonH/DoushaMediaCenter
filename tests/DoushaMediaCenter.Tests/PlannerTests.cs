@@ -20,6 +20,19 @@ public class PlannerTests
     }
 
     [Fact]
+    public void A_largest_size_gives_smaller_files_their_own_best()
+    {
+        static VideoRung R(int box, string codec) => new($"{box}-{codec}", codec, box * 16 / 9, box, 22, 0);
+        VideoRung[] full = [R(1080, "h264"), R(1080, "h265"), R(720, "h264"), R(720, "h265")], small = [R(720, "h265"), R(480, "h265")];
+        Assert.Equal("1080-h265", TranscodePlanner.AtMost(full, 1080, "h265")!.Id);
+        Assert.Equal("720-h265", TranscodePlanner.AtMost(small, 1080, "h265")!.Id);
+        Assert.Equal("720-h264", TranscodePlanner.AtMost(full, 720, "h264")!.Id);
+        Assert.Equal("720-h265", TranscodePlanner.AtMost(small, 1080, "h264")!.Id);
+        Assert.Equal("480-h265", TranscodePlanner.AtMost(small, 240, "h265")!.Id);
+        Assert.Null(TranscodePlanner.AtMost([], 1080, "h265"));
+    }
+
+    [Fact]
     public void Ladder_drops_rung_with_less_than_one_and_a_half_times_fewer_pixels()
     {
         // 1440×810 → 1280×720 has only 1.27× fewer pixels: dropped.

@@ -6,10 +6,16 @@ using DoushaMediaCenter.Controls;
 
 namespace DoushaMediaCenter.Views;
 
-/// <summary>Right-click 转码整片: the one CRF for all selected files. Closes with it, or null.</summary>
+/// <summary>A largest size for several files; smaller files get the largest they have.</summary>
+public sealed record SizeLimit(int Box, string Codec)
+{
+    public override string ToString() => $"{Box}p · {Codec switch { "h265" => "H.265", "h264" => "H.264", var c => c.ToUpperInvariant() }}";
+}
+
+/// <summary>Right-click 转码整片: one largest size and one CRF for all selected files. Closes with them, or null.</summary>
 public sealed class FullEncodeDialog : ChromeWindow
 {
-    private FullEncodeDialog(string summary, decimal crf, decimal max)
+    private FullEncodeDialog(string summary, IReadOnlyList<SizeLimit> sizes, SizeLimit size, decimal crf, decimal max)
     {
         Title = "转码整片";
         SizeToContent = SizeToContent.WidthAndHeight;
@@ -19,10 +25,12 @@ public sealed class FullEncodeDialog : ChromeWindow
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var box = new NumericUpDown { Minimum = 0, Maximum = max, Increment = 1, FormatString = "0.#", Width = 130, Value = crf };
+        var limit = new ComboBox { ItemsSource = sizes, SelectedItem = size, MinWidth = 130 };
+        ToolTip.SetTip(limit, "达不到的视频用自己能达到的最大分辨率");
         var ok = new Button { Content = "开始转码", IsDefault = true, Padding = new Thickness(16, 5), Classes = { "accent" } };
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(16, 5) };
         box.ValueChanged += (_, _) => ok.IsEnabled = box.Value != null;
-        ok.Click += (_, _) => Close((double?)box.Value);
+        ok.Click += (_, _) => Close(box.Value is { } v ? ((SizeLimit, double)?)((SizeLimit)limit.SelectedItem!, (double)v) : null);
         cancel.Click += (_, _) => Close(null);
         Opened += (_, _) => Dispatcher.UIThread.Post(() => box.Focus(), DispatcherPriority.Loaded);
         Content = new StackPanel
@@ -31,6 +39,7 @@ public sealed class FullEncodeDialog : ChromeWindow
             Children =
             {
                 new TextBlock { Text = summary },
+                new SettingItem { Header = "最大分辨率", Content = limit },
                 new SettingItem { Header = "CRF", Content = box },
                 new TextBlock { Text = "完成后自动设为转码结果", FontSize = 12, Opacity = 0.7 },
                 new StackPanel
@@ -41,6 +50,7 @@ public sealed class FullEncodeDialog : ChromeWindow
         };
     }
 
-    public static Task<double?> ShowAsync(Window owner, string summary, decimal crf, decimal max) =>
-        new FullEncodeDialog(summary, crf, max).ShowDialog<double?>(owner);
+    public static Task<(SizeLimit Size, double Crf)?> ShowAsync(Window owner, string summary, IReadOnlyList<SizeLimit> sizes, SizeLimit size,
+        decimal crf, decimal max) =>
+        new FullEncodeDialog(summary, sizes, size, crf, max).ShowDialog<(SizeLimit, double)?>(owner);
 }

@@ -29,6 +29,24 @@ public static class LocalPaths
         }
     }
 
+    /// <summary>
+    /// The user showed this content at <paramref name="path"/>. A known path that still holds a file of the same size stays:
+    /// another copy of the same file changes nothing.
+    /// </summary>
+    public static void Seen(string sha256, string path)
+    {
+        try
+        {
+            if (Find(sha256) is { } known && new FileInfo(known).Length == new FileInfo(path).Length)
+                return;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Cannot be compared: the path just seen counts.
+        }
+        Remember(sha256, path);
+    }
+
     /// <summary>The last path seen for this content, if the file is still there.</summary>
     public static string? Find(string sha256)
     {

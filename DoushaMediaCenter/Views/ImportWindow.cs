@@ -501,7 +501,7 @@ public sealed class ImportWindow : ChromeWindow
         if (_closed)
             return;
         _tick++;
-        foreach (var row in _rows)
+        foreach (var row in _rows.ToList())
         {
             Advance(row);
             // Packaging and uploading a set encode go on in the background and do not count.
@@ -606,6 +606,16 @@ public sealed class ImportWindow : ChromeWindow
         }
         if (_closed)
             return;
+        // The same file from another place is the same entry.
+        if (_rows.FirstOrDefault(r => r != row && r.Settled && r.Sha256 == sha) is { } same)
+        {
+            var selected = SelectedRows().Contains(row);
+            _rows.Remove(row);
+            if (selected)
+                _list.SelectedItem = same;
+            UpdateSummary();
+            return;
+        }
         row.Duration ??= duration;
         row.SourceBitRate = bitRate;
         row.Resolving = false;
@@ -785,14 +795,26 @@ public sealed class ImportWindow : ChromeWindow
             return [];
         try
         {
-            row.Qualities = await Task.Run(() =>
+            (row.Qualities, var last) = await Task.Run<(IReadOnlyList<(TranscodePlan, VideoRung)>, (string Quality, double Crf)?)>(() =>
             {
                 var service = App.Current.Transcode;
                 var json = service.Store.FindActive(sha)?.Plan ?? service.CreatePlan(sha, service.Settings.Value.FindPreset(null));
                 var plan = PlanCrf.Read(json);
-                return plan == null ? [] : (IReadOnlyList<(TranscodePlan, VideoRung)>)plan.Video
-                    .OrderByDescending(r => (long)r.Width * r.Height).Select(r => (plan, r)).ToList();
+                if (plan == null)
+                    return ([], null);
+                var setting = App.Current.Adoptions.Store.Get(sha);
+                var rungs = plan.Video.ToList();
+                // The preset may have changed since; what the file was made with can still be chosen.
+                if (setting != null && rungs.All(r => QualityProbe.QualityId(plan, r) != setting.Quality)
+                    && QualityProbe.QualityId(plan, setting.Rung) == setting.Quality)
+                    rungs.Add(setting.Rung);
+                return (rungs.OrderByDescending(r => (long)r.Width * r.Height).Select(r => (plan, r)).ToList(),
+                    AdoptionService.LastChoice(setting, QualityStore.Default.List(sha)));
             });
+            // Opens where the file was left, so its results show at once.
+            if (row.ChosenQuality == null && last is { } choice
+                && row.Qualities.Any(q => QualityProbe.QualityId(q.Plan, q.Rung) == choice.Quality))
+                (row.ChosenQuality, row.ChosenCrf) = (choice.Quality, choice.Crf);
         }
         catch (Exception e) when (e is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
         {
@@ -945,39 +967,61 @@ public sealed class ImportWindow : ChromeWindow
     }
 
     /// <summary>
-    /// 测试全部 for the given files: the bottom quality and CPU/GPU at every CRF of the test settings (none set: each file's own CRF).
+    /// The sizes the files can be encoded at, largest first; the first one of the bottom quality's codec is the one to start with.
+    /// </summary>
+    private async Task<(List<SizeLimit> All, SizeLimit? Largest)> SizesAsync(IReadOnlyList<ImportRow> rows, string codec)
+    {
+        var all = new HashSet<SizeLimit>();
+        foreach (var row in rows)
+            foreach (var (_, rung) in await LoadQualitiesAsync(row))
+                all.Add(new SizeLimit(TranscodePlanner.Box(rung), rung.Codec));
+        var sorted = all.OrderByDescending(s => s.Box).ThenByDescending(s => s.Codec == codec).ToList();
+        return (sorted, sorted.FirstOrDefault(s => s.Codec == codec) ?? sorted.FirstOrDefault());
+    }
+
+    /// <summary>The file's quality within the limit, or null when it has none.</summary>
+    private async Task<QualityChoice?> WithinAsync(ImportRow row, SizeLimit limit)
+    {
+        var list = await LoadQualitiesAsync(row);
+        if (list.Count == 0 || TranscodePlanner.AtMost(list.Select(x => x.Rung).ToList(), limit.Box, limit.Codec) is not { } rung)
+            return null;
+        var plan = list[0].Plan;
+        return new QualityChoice(plan, rung, QualityProbe.QualityId(plan, rung), QualityProbe.QualityName(rung));
+    }
+
+    /// <summary>
+    /// 测试全部 for the given files: CPU/GPU as chosen; the bottom quality for one file, each file's best size for several, at every CRF of the test settings (none set: each file's own CRF).
     /// </summary>
     private async Task TestAllAsync(IReadOnlyList<ImportRow> rows)
     {
         if (_quality.SelectedItem is not QualityChoice current)
             return;
-        var rungId = current.Rung.Id;
         var encoder = Encoder;
         var crfs = TestSettings.Crfs;
         var skipped = 0;
-        foreach (var row in rows.Where(Eligible).ToList())
+        var files = rows.Where(Eligible).ToList();
+        var limit = files.Count > 1 ? (await SizesAsync(files, current.Rung.Codec)).Largest : null;
+        limit ??= new SizeLimit(TranscodePlanner.Box(current.Rung), current.Rung.Codec);
+        foreach (var row in files)
         {
-            var list = await LoadQualitiesAsync(row);
+            var q = await WithinAsync(row, limit);
             if (_closed)
                 return;
-            var found = list.Where(x => x.Rung.Id == rungId).Select(x => ((TranscodePlan, VideoRung)?)x).FirstOrDefault();
-            if (found is not { } item)
+            if (q == null)
             {
                 skipped++;
                 continue;
             }
-            var (plan, rung) = item;
-            var q = new QualityChoice(plan, rung, QualityProbe.QualityId(plan, rung), QualityProbe.QualityName(rung));
-            var own = row.ChosenQuality == q.Id && row.ChosenCrf is { } c ? c : rung.Crf;
+            var own = row.ChosenQuality == q.Id && row.ChosenCrf is { } c ? c : q.Rung.Crf;
             foreach (var crf in crfs.Count > 0 ? crfs.Select(x => (double)x) : [own])
                 StartProbeFor(row, q, crf, encoder, ProbeScope.Sample, choose: false);
         }
         if (skipped > 0)
-            _probeStatus.Text = $"{skipped} 个文件没有这个质量，已跳过";
+            _probeStatus.Text = $"{skipped} 个文件没有可用的质量，已跳过";
         ShowResults();
     }
 
-    /// <summary>Right-click 转码整片: asks for one CRF, encodes every selected file at it and sets each encode once it is done.</summary>
+    /// <summary>Right-click 转码整片: asks for the largest size and one CRF, encodes every selected file at them and sets each encode once it is done.</summary>
     private async Task FullSelectedAsync()
     {
         if (_quality.SelectedItem is not QualityChoice current)
@@ -986,27 +1030,29 @@ public sealed class ImportWindow : ChromeWindow
         if (rows.Count == 0)
             return;
         var encoder = Encoder;
-        if (await FullEncodeDialog.ShowAsync(this, $"{rows.Count} 个文件 · {current} · {EncoderName(encoder)}", _crf.Value ?? (decimal)current.Rung.Crf,
-                _crf.Maximum) is not { } crf)
+        var (sizes, largest) = await SizesAsync(rows, current.Rung.Codec);
+        if (_closed || largest == null)
             return;
-        var rungId = current.Rung.Id;
+        // One file: the quality picked below it. Several: the largest any of them has.
+        var size = rows.Count > 1 ? largest : new SizeLimit(TranscodePlanner.Box(current.Rung), current.Rung.Codec);
+        if (await FullEncodeDialog.ShowAsync(this, $"{rows.Count} 个文件 · {EncoderName(encoder)}", sizes, sizes.Contains(size) ? size : largest,
+                _crf.Value ?? (decimal)current.Rung.Crf, _crf.Maximum) is not { } chosen)
+            return;
         var skipped = 0;
         foreach (var row in rows)
         {
-            var list = await LoadQualitiesAsync(row);
+            var q = await WithinAsync(row, chosen.Size);
             if (_closed)
                 return;
-            var found = list.Where(x => x.Rung.Id == rungId).Select(x => ((TranscodePlan, VideoRung)?)x).FirstOrDefault();
-            if (found is not { } item)
+            if (q == null)
             {
                 skipped++;
                 continue;
             }
-            var (plan, rung) = item;
-            _ = FullAndSetAsync(row, new QualityChoice(plan, rung, QualityProbe.QualityId(plan, rung), QualityProbe.QualityName(rung)), crf, encoder);
+            _ = FullAndSetAsync(row, q, chosen.Crf, encoder);
         }
         if (skipped > 0)
-            _probeStatus.Text = $"{skipped} 个文件没有这个质量，已跳过";
+            _probeStatus.Text = $"{skipped} 个文件没有可用的质量，已跳过";
         ShowResults();
     }
 

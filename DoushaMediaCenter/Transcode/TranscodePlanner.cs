@@ -85,6 +85,21 @@ public static class TranscodePlanner
         return kept;
     }
 
+    /// <summary>The size class of a rung as named in its id ("1080-h265"): the height of its 16:9 box.</summary>
+    public static int Box(VideoRung rung) =>
+        int.TryParse(rung.Id.AsSpan(0, Math.Max(0, rung.Id.IndexOf('-'))), out var box) ? box : rung.Height;
+
+    /// <summary>
+    /// The best rung of a file that is not above <paramref name="box"/>: a smaller file gets the largest it has. Of the codec
+    /// wanted when there is one. Null without rungs.
+    /// </summary>
+    public static VideoRung? AtMost(IReadOnlyList<VideoRung> rungs, int box, string codec)
+    {
+        var own = rungs.Where(r => r.Codec == codec).ToList();
+        var sorted = (own.Count > 0 ? own : rungs).OrderByDescending(Box).ToList();
+        return sorted.FirstOrDefault(r => Box(r) <= box) ?? sorted.LastOrDefault();
+    }
+
     /// <summary>The picture fitted into a 16:9 box of <paramref name="boxHeight"/>, never enlarged, both sides even.</summary>
     public static (int Width, int Height) Fit(double displayWidth, double displayHeight, int boxHeight)
     {

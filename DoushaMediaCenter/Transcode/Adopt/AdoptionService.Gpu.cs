@@ -181,6 +181,15 @@ public sealed partial class AdoptionService
 
     private readonly SemaphoreSlim _setting = new(1, 1);
 
+    /// <summary>What the file was last made with: its setting, else its newest whole-file encode, else its newest test.</summary>
+    internal static (string Quality, double Crf)? LastChoice(AdoptionRecord? setting, IEnumerable<QualityRecord> records)
+    {
+        if (setting is { State: not AdoptionState.Failed })
+            return (setting.Quality, setting.Crf);
+        return records.OrderByDescending(r => r.Scope == ProbeScope.Full).ThenByDescending(r => r.Created).FirstOrDefault() is { } r
+            ? (r.Key.Quality, r.Key.Crf) : null;
+    }
+
     /// <summary>Retrying a job that was set before 开始: its kept encode is packaged again. Started jobs go through <see cref="CheckEncode"/>.</summary>
     private void PackageAgain(string jobId)
     {
