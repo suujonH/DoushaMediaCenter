@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DoushaMediaCenter.Storages;
 using DoushaMediaCenter.Transcode;
 using Microsoft.Data.Sqlite;
@@ -367,8 +368,11 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<StreamTag>> _tags = [];
 
-    /// <summary>Every file's current output and what it offers, by file hash. Outputs never change, so each is read once.</summary>
-    public IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> ListStreams()
+    /// <summary>
+    /// Every file's current output and what it offers, by file hash; without an output the local encode that is set for it
+    /// (OutputId null). Outputs never change, so each is read once.
+    /// </summary>
+    public IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> ListStreams()
     {
         var outputs = new List<(string Sha, string Output, bool Gpu, double? Crf)>();
         using var connection = database.Open();
@@ -381,7 +385,7 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             while (reader.Read())
                 outputs.Add((reader.GetString(0), reader.GetString(1), reader.GetInt64(2) != 0, reader.IsDBNull(3) ? null : reader.GetDouble(3)));
         }
-        var result = new Dictionary<string, (string, IReadOnlyList<StreamTag>)>();
+        var result = new Dictionary<string, (string?, IReadOnlyList<StreamTag>)>();
         foreach (var (sha, output, gpu, crf) in outputs)
         {
             if (!_tags.TryGetValue(output, out var tags))
@@ -398,7 +402,25 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             }
             result[sha] = (output, tags);
         }
+        using (var command = Command(connection,
+                   "SELECT a.Sha256, a.Rung, a.Crf, a.Encoder FROM AdoptedEncode a JOIN File f ON f.Sha256 = a.Sha256 " +
+                   "WHERE f.OutputId IS NULL AND a.State IN ('Packaging', 'Ready', 'Uploading')"))
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                if (ReadRung(reader.GetString(1)) is { } rung)
+                    result[reader.GetString(0)] = (null, StreamTag.Of(
+                        [(rung.Id, rung.Codec, rung.Height, reader.GetString(3) == nameof(ProbeEncoder.Gpu), reader.GetDouble(2))], local: true));
+            }
+        }
         return result;
+
+        static VideoRung? ReadRung(string json)
+        {
+            try { return JsonSerializer.Deserialize<VideoRung>(json, ProtocolJson.Options); }
+            catch (JsonException) { return null; }
+        }
     }
 
     /// <summary>Replaces the VMAF of an output; false when the output no longer exists.</summary>

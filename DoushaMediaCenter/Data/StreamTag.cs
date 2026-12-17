@@ -5,19 +5,26 @@ using DoushaMediaCenter.Transcode;
 
 namespace DoushaMediaCenter.Data;
 
-/// <summary>One quality of a file's current stream in the list: "1080p: H.264 (20)|H.265 (22)" (CRF in brackets), all encoded the same way.</summary>
-public sealed record StreamTag(string Text, bool Gpu)
+/// <summary>One quality of a file's current stream in the list: "1080p: H.265 (22)|H.264 (20)" (CRF in brackets), all encoded the same way.</summary>
+/// <param name="Local">Encoded on this computer and not uploaded yet.</param>
+public sealed record StreamTag(string Text, bool Gpu, bool Local = false)
 {
-    public string Encoder => Gpu ? "GPU 转码" : "CPU 转码";
+    public string Encoder => (Gpu ? "GPU 转码" : "CPU 转码") + (Local ? "，未上传" : "");
 
-    /// <summary>One tag per quality and way of encoding (highest quality first); codecs of the same two share a tag.</summary>
-    public static IReadOnlyList<StreamTag> Of(IEnumerable<(string Id, string Codec, int Height, bool Gpu, double? Crf)> videos) =>
-        videos.Select(v => (Quality: QualityOf(v.Id, v.Height), Codec: CodecName(v.Codec) + (v.Crf is { } crf ? $" ({crf.ToString("0.##", CultureInfo.InvariantCulture)})" : ""), v.Gpu))
-            .GroupBy(v => (v.Quality, v.Gpu))
-            .OrderByDescending(g => g.Key.Quality).ThenByDescending(g => g.Key.Gpu)
-            .Select(g => new StreamTag(
-                $"{g.Key.Quality}p: {string.Join("|", g.Select(v => v.Codec).Distinct().Order(StringComparer.Ordinal))}", g.Key.Gpu))
+    /// <summary>
+    /// One tag per quality and way of encoding; codecs of the same two share a tag. In order: highest quality, H.265 before
+    /// H.264, best CRF.
+    /// </summary>
+    public static IReadOnlyList<StreamTag> Of(IEnumerable<(string Id, string Codec, int Height, bool Gpu, double? Crf)> videos, bool local = false) =>
+        videos.Select(v => (Quality: QualityOf(v.Id, v.Height), Codec: CodecName(v.Codec), v.Crf, v.Gpu))
+            .OrderByDescending(v => v.Quality).ThenByDescending(v => v.Codec, StringComparer.Ordinal)
+            .ThenBy(v => v.Crf ?? double.MaxValue).ThenByDescending(v => v.Gpu)
+            .GroupBy(v => (v.Quality, v.Gpu))  // keeps the order
+            .Select(g => new StreamTag($"{g.Key.Quality}p: {string.Join("|", g.Select(v => Name(v.Codec, v.Crf)).Distinct())}", g.Key.Gpu, local))
             .ToList();
+
+    private static string Name(string codec, double? crf) =>
+        crf is { } c ? $"{codec} ({c.ToString("0.##", CultureInfo.InvariantCulture)})" : codec;
 
     /// <summary>The tags of a stored manifest; none when it cannot be read. <paramref name="crfOf"/>: by video id, null = unknown.</summary>
     public static IReadOnlyList<StreamTag> Read(string manifest, bool gpu, Func<string, double?> crfOf)

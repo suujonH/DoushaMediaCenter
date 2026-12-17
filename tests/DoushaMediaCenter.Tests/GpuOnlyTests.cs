@@ -156,6 +156,9 @@ public sealed class GpuOnlyTests : IDisposable
         await _storages.Fake.PutBytesAsync("source/" + _sha, [1], "", null, CancellationToken.None);
         Store.SetSourceStorage(id, _streaming.Id);
         PutPackage(id);
+        // Encoded, not uploaded.
+        Assert.Equal([new StreamTag("1080p: H.265 (22)", true, Local: true)], Store.ListStreams()[_sha].Tags);
+        Assert.Null(Store.ListStreams()[_sha].OutputId);
         _adoptions.CheckNow();
         await Eventually(() => Store.Get(id)!.State == JobState.Completed, "completion");
         var job = Store.Get(id)!;
@@ -414,7 +417,7 @@ public sealed class GpuOnlyTests : IDisposable
     public void Stream_tags_join_codecs_of_one_quality_made_the_same_way()
     {
         Assert.Equal(
-            [new StreamTag("1080p: H.264 (20.5)|H.265 (22)", true), new StreamTag("720p: H.265 (22)", true), new StreamTag("720p: H.264", false)],
+            [new StreamTag("1080p: H.265 (22)|H.264 (20.5)", true), new StreamTag("720p: H.265 (22)", true), new StreamTag("720p: H.264", false)],
             StreamTag.Of([("1080-h265", "h265", 800, true, 22), ("720-h264", "h264", 534, false, null), ("1080-h264", "h264", 800, true, 20.5), ("720-h265", "h265", 534, true, 22)]));
         Assert.Empty(StreamTag.Read("no json", true, _ => null));
     }

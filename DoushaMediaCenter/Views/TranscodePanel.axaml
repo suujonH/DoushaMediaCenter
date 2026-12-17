@@ -14,6 +14,9 @@
         <Style Selector="Border.stream.gpu">
             <Setter Property="Background" Value="#D8C8F5" />
         </Style>
+        <Style Selector="Border.stream.local">
+            <Setter Property="Background" Value="#C8C8C8" />
+        </Style>
         <Style Selector="TextBlock.stat">
             <Setter Property="FontSize" Value="11" />
             <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
@@ -96,7 +99,7 @@
                                        Text="{Binding VmafText}" ToolTip.Tip="{Binding VmafTip}"
                                        IsVisible="{Binding VmafText, Converter={x:Static ObjectConverters.IsNotNull}}"
                                        Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-                            <!-- Current stream: purple = GPU, green = CPU. -->
+                            <!-- Current stream: purple = GPU, green = CPU, gray = not uploaded yet. -->
                             <ItemsControl Grid.Row="3" Grid.ColumnSpan="2" Margin="0,4,0,0" ItemsSource="{Binding Streams}"
                                           IsVisible="{Binding HasStreams}">
                                 <ItemsControl.ItemsPanel>
@@ -106,7 +109,7 @@
                                 </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="data:StreamTag">
-                                        <Border Classes="stream" Classes.gpu="{Binding Gpu}" ToolTip.Tip="{Binding Encoder}">
+                                        <Border Classes="stream" Classes.gpu="{Binding Gpu}" Classes.local="{Binding Local}" ToolTip.Tip="{Binding Encoder}">
                                             <TextBlock Text="{Binding Text}" FontSize="11" Foreground="#202020" />
                                         </Border>
                                     </DataTemplate>

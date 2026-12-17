@@ -298,7 +298,7 @@ public partial class TranscodePanel : UserControl
         IReadOnlyList<TranscodeJobRecord> jobs;
         Dictionary<string, string> workers;
         IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<OutputVmaf> Vmaf)> vmaf;
-        IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> streams;
+        IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> streams;
         try
         {
             _jobs = _service.Store.List();
@@ -325,10 +325,13 @@ public partial class TranscodePanel : UserControl
             if (streams.TryGetValue(job.Sha256, out var stream))
             {
                 tags = stream.Tags;
-                if (_bars.TryGetValue(stream.OutputId, out var known))
-                    bars = known;
-                else if (_barsRequested.Add(stream.OutputId))
-                    wanted.Add((job.Sha256, stream.OutputId));
+                if (stream.OutputId is { } output)
+                {
+                    if (_bars.TryGetValue(output, out var known))
+                        bars = known;
+                    else if (_barsRequested.Add(output))
+                        wanted.Add((job.Sha256, output));
+                }
             }
             if (byId.Remove(job.Id, out var row))
             {

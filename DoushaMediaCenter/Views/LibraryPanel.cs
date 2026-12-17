@@ -114,6 +114,11 @@ public sealed class LibraryPanel : UserControl
             if (!_refresh.IsEnabled)
                 _refresh.Start();
         });
+        App.Current.Adoptions.Changed += () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_refresh.IsEnabled)
+                _refresh.Start();
+        });
         Action onStatus = () => Dispatcher.UIThread.Post(() => SetSummary(_summaryText));
         AttachedToVisualTree += (_, _) =>
         {
@@ -238,7 +243,7 @@ public sealed class LibraryPanel : UserControl
             Choose(null);
     }
 
-    private static readonly IBrush GpuBrush = Brush.Parse("#D8C8F5"), CpuBrush = Brush.Parse("#A8DDB5"), StreamText = Brush.Parse("#202020");
+    private static readonly IBrush LocalBrush = Brush.Parse("#C8C8C8"), GpuBrush = Brush.Parse("#D8C8F5"), CpuBrush = Brush.Parse("#A8DDB5"), StreamText = Brush.Parse("#202020");
 
     private static Control NodeView(LibraryNode node)
     {
@@ -266,13 +271,13 @@ public sealed class LibraryPanel : UserControl
         if (node.Streams.Count == 0)
             return line;
 
-        // Second line: the current stream, as in the transcode list (purple = GPU, green = CPU).
+        // Second line: the current stream, as in the transcode list (purple = GPU, green = CPU, gray = not uploaded yet).
         var streams = new WrapPanel { ItemSpacing = 4, LineSpacing = 4, Margin = new Thickness(0, 4, 0, 0) };
         foreach (var stream in node.Streams)
         {
             var border = new Border
             {
-                Background = stream.Gpu ? GpuBrush : CpuBrush, CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1),
+                Background = stream.Local ? LocalBrush : stream.Gpu ? GpuBrush : CpuBrush, CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1),
                 Child = new TextBlock { Text = stream.Text, FontSize = 11, Foreground = StreamText },
             };
             ToolTip.SetTip(border, stream.Encoder);
@@ -288,7 +293,7 @@ public sealed class LibraryPanel : UserControl
         IReadOnlyList<ItemRecord> items;
         Dictionary<string, string> sources;
         HashSet<string> transcoded;
-        IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> streams;
+        IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> streams;
         try
         {
             libraries = _service.Store.ListLibraries();
@@ -346,7 +351,7 @@ public sealed class LibraryPanel : UserControl
     }
 
     private void AddChildren(LibraryNode parent, string libraryId, string? parentId, ILookup<(string, string?), ItemRecord> byParent,
-        Dictionary<string, string> sources, IReadOnlyDictionary<string, (string OutputId, IReadOnlyList<StreamTag> Tags)> streams)
+        Dictionary<string, string> sources, IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> streams)
     {
         foreach (var item in byParent[(libraryId, parentId)])
         {
