@@ -248,7 +248,7 @@ internal sealed class ImagePicker : UserControl
         _turn.IsVisible = keys.Count > 1;
         _position.Text = $"{_index + 1} / {keys.Count}";
         _used.Source = null;
-        _usedRatio.Content = null;
+        _usedRatio.Content = Badge(ImageSizes.NameOf(Ratio), HorizontalAlignment.Left, VerticalAlignment.Bottom);
         _sizes.Children.Clear();
         _message.Text = keys.Count == 0 ? "未选择" : "正在处理…";
         if (keys.Count == 0)
@@ -267,7 +267,6 @@ internal sealed class ImagePicker : UserControl
         if (made == null)
             return;
         _used.Source = made.Picture;
-        _usedRatio.Content = Badge(Ratios((double)made.Width / made.Height), HorizontalAlignment.Left, VerticalAlignment.Bottom);
         _used.Stretch = ImageSizes.Fills(type, Ratio, (double)made.Width / made.Height) ? Stretch.UniformToFill : Stretch.Uniform;
         _sizes.Children.Clear();
         foreach (var size in made.Sizes)
@@ -501,7 +500,7 @@ internal sealed class ImagePicker : UserControl
         {
             image.Source = now?.Preview;
             failed.Text = now is { Preview: null } ? "无法显示" : "";
-            ratios.Content = now?.Look is { } look ? Badge(Ratios(look.Ratio), HorizontalAlignment.Left, VerticalAlignment.Bottom) : null;
+            ratios.Content = now?.Look is { } look ? RatioBadge(look.Ratio) : null;
             caption.Text = $"{Pixels(group?.Members[0].Picture, now?.Look)}{(now?.Look?.Bytes is { } bytes ? " · " + Library.Size.Format(bytes) : "")}\n{source}";
         }
 
@@ -549,8 +548,19 @@ internal sealed class ImagePicker : UserControl
         return new ScrollViewer { MaxHeight = 320, Content = list };
     }
 
-    /// <summary>That of the place in Jellyfin / that of the picture.</summary>
-    private string Ratios(double picture) => $"{ImageSizes.NameOf(Ratio)} / {ImageSizes.NameOf(picture)}";
+    /// <summary>The picture's own ratio: green when it is the one its place in Jellyfin has, else yellow.</summary>
+    private Border RatioBadge(double picture)
+    {
+        var name = ImageSizes.NameOf(picture);
+        var fits = name == ImageSizes.NameOf(Ratio);
+        var badge = Badge(name, HorizontalAlignment.Left, VerticalAlignment.Bottom);
+        badge.Background = fits ? FittingRatio : OtherRatio;
+        if (!fits)
+            ((TextBlock)badge.Child!).Foreground = Brushes.Black;
+        return badge;
+    }
+
+    private static readonly IBrush FittingRatio = Brush.Parse("#2E7D32"), OtherRatio = Brush.Parse("#FFC93C");
 
     private static Border Badge(string text, HorizontalAlignment side, VerticalAlignment edge = VerticalAlignment.Top) => new()
     {
