@@ -77,6 +77,7 @@ public static class QualityProbe
             throw new InvalidOperationException("没有可用的 NVENC");
         var fps = !gpu && !hevc ? rung.Fps ?? await ProbeFpsAsync(source, ct) : 30;
         var encodeArgs = gpu ? GpuArgs(plan, rung, crf) : CpuArgs(plan, rung, crf, fps);
+        encodeArgs.AddRange(TimeArgs(rung));
         var chain = FilterChain(plan, rung, encoder);
         const double encodeShare = 0.5;
         var total = spans.Sum(s => s.End - s.Start);
@@ -677,6 +678,12 @@ public static class QualityProbe
     }
 
     internal static string CrfText(double crf) => crf.ToString("0.##", Inv);
+
+    /// <summary>
+    /// The source's own clock for the encoder. Otherwise it counts in frames of the rate the source begins with, and frames that
+    /// come faster later are dropped. Converted frames count in their own rate already.
+    /// </summary>
+    internal static string[] TimeArgs(VideoRung rung) => rung.Fps == null ? ["-enc_time_base", "demux"] : [];
 
     private static List<string> KeyframeArgs(TranscodePlan plan) =>
         ["-force_key_frames", $"expr:gte(t,n_forced*{Math.Max(1, plan.SegmentSeconds).ToString(Inv)})", "-g", "99999", "-forced-idr", "1"];

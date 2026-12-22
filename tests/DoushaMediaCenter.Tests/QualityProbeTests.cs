@@ -393,14 +393,14 @@ public sealed class QualityProbeTests : IDisposable
     }
 
     [Theory]
-    [InlineData("2", 120)]
-    [InlineData("0.5", 30)]
-    [InlineData("61", 3660)]
-    [InlineData("１：３０", 90)]
-    [InlineData("1:01:30", 3690)]
-    [InlineData("90秒", 90)]
-    [InlineData("1分30秒", 90)]
-    [InlineData("0", 0)]
+    [InlineData("2", 120.0)]
+    [InlineData("0.5", 30.0)]
+    [InlineData("61", 3660.0)]
+    [InlineData("１：３０", 90.0)]
+    [InlineData("1:01:30", 3690.0)]
+    [InlineData("90秒", 90.0)]
+    [InlineData("1分30秒", 90.0)]
+    [InlineData("0", 0.0)]
     [InlineData("", null)]
     [InlineData("-1", null)]
     [InlineData("abc", null)]
@@ -630,6 +630,34 @@ public sealed class QualityProbeTests : IDisposable
             Assert.InRange(test.Frames.Length, 10 * f2 - 4, 10 * f2 + 4);
         Assert.Equal(r.Key, test.Key);
         Assert.Equal(fps != null, r.Key.Quality.EndsWith("fps"));
+    }
+
+    /// <summary>An opening at 23.976 must not make the encoder count the 29.97 behind it in its frames.</summary>
+    [Theory]
+    [InlineData("h265", ProbeEncoder.Gpu)]
+    [InlineData("h264", ProbeEncoder.Cpu)]
+    public async Task No_frame_is_lost_when_the_rate_rises(string codec, ProbeEncoder encoder)
+    {
+        var clip = Path.Combine(_dir, "rises.mkv");
+        if (!await HasGpuVmafAsync() || !await TryRunFfmpeg("-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24000/1001:duration=4", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30000/1001:duration=26",
+                "-filter_complex", "[0]settb=1/90000[a];[1]settb=1/90000[b];[a][b]concat=n=2,noise=alls=12:allf=t", "-fps_mode", "vfr",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", clip))
+            return;
+        var source = new List<double>();
+        await QualityProbe.RunToolAsync("ffprobe.exe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", clip], null,
+            l => source.Add(double.Parse(l.TrimEnd(','), System.Globalization.CultureInfo.InvariantCulture)), CancellationToken.None);
+        source.Sort();
+        var live = new LiveProbe();
+        var r = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung(codec, 640, 360, 24, 0), 24, encoder, ProbeScope.Full, 30, (_, _) => { },
+            CancellationToken.None, Path.Combine(_dir, "kept.mp4"), live: live);
+        Assert.Equal(source.Count, r.Frames.Length);
+        Assert.All(source.Zip(r.Frames), p => Assert.Equal(p.First, p.Second.Time, 0.002));
+        Assert.Equal(r.Frames.Select(f => f.Vmaf), live.Take()!.Record!.Frames.Select(f => f.Vmaf));  // no fallback to the whole file
+        Assert.True(r.MeanVmaf > 85, $"VMAF {r.MeanVmaf}");
+        var test = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung(codec, 640, 360, 24, 0), 24, encoder, ProbeScope.Sample, 30, (_, _) => { },
+            CancellationToken.None);
+        Assert.True(test.MeanVmaf > 85, $"VMAF {test.MeanVmaf}");
     }
 
     /// <summary>VC-1 in WMV: packets without presentation times, first frame not at 0. A segment one frame off would score about 30.</summary>
