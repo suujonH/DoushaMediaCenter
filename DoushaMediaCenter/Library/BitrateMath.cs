@@ -158,6 +158,30 @@ public static class BitrateMath
     }
 
     /// <summary>
+    /// The one rate a file has but for a few places, such as an opening at another rate or lost frames: null when less than 99% of
+    /// its time has it.
+    /// </summary>
+    /// <param name="times">Milliseconds, sorted.</param>
+    public static double? MainFrameRate(IReadOnlyList<int> times)
+    {
+        if (times.Count < 3)
+            return null;
+        var intervals = new Dictionary<int, long>();
+        for (var i = 1; i < times.Count; i++)
+            intervals[times[i] - times[i - 1]] = intervals.GetValueOrDefault(times[i] - times[i - 1]) + 1;
+        var usual = intervals.MaxBy(p => p.Value).Key;
+        // The times are whole milliseconds: 33 and 34 are the same rate.
+        var same = intervals.Where(p => p.Key > 0 && Math.Abs(p.Key - usual) <= 1).ToList();
+        var length = same.Sum(p => p.Key * p.Value);
+        if (length < 0.99 * ((long)times[^1] - times[0]) || length == 0)
+            return null;
+        var rate = 1000.0 * same.Sum(p => p.Value) / length;
+        double[] known = [24000 / 1001.0, 24, 25, 30000 / 1001.0, 30, 48, 50, 60000 / 1001.0, 60];
+        var near = known.MinBy(k => Math.Abs(k - rate));
+        return Math.Abs(near - rate) < near * 0.0003 ? near : rate;
+    }
+
+    /// <summary>
     /// Frames per second between two times, measured from frame to frame (sorted times): a constant rate stays constant whatever
     /// the window cuts through. NaN without two frames to measure.
     /// </summary>

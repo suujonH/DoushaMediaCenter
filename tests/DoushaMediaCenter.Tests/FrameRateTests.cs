@@ -79,6 +79,29 @@ public sealed class FrameRateTests : IDisposable
     }
 
     [Fact]
+    public void A_few_odd_frames_do_not_make_a_rate_variable()
+    {
+        static List<int> Times(params (int Count, double Fps)[] parts)
+        {
+            var (times, at) = (new List<int>(), 0.0);
+            foreach (var (count, fps) in parts)
+                for (var i = 0; i < count; i++, at += 1000 / fps)
+                    times.Add((int)Math.Round(at));
+            return times;
+        }
+        // An opening at 24, a pause of two seconds, then 29.97 for more than an hour.
+        Assert.Equal(30000 / 1001.0, Library.BitrateMath.MainFrameRate(Times((40, 24000 / 1001.0), (1, 0.5), (150_000, 30000 / 1001.0))));
+        Assert.Equal(24000 / 1001.0, Library.BitrateMath.MainFrameRate(Times((5000, 24000 / 1001.0))));
+        Assert.Equal(30, Library.BitrateMath.MainFrameRate(Times((5000, 30))));
+        Assert.Equal(12, Library.BitrateMath.MainFrameRate(Times((5000, 12)))!.Value, 2);
+        Assert.Null(Library.BitrateMath.MainFrameRate(Times((1000, 24), (5000, 30))));
+        Assert.Null(Library.BitrateMath.MainFrameRate([0, 40]));
+        // Its own rate converts nothing, so an encode made before is the same one.
+        Assert.Null(FrameRates.DefaultOf(FrameRates.Of(30000 / 1001.0, false)).Fps);
+        Assert.Equal("29.97", FrameRates.DefaultOf(FrameRates.Of(30000 / 1001.0, false)).Name);
+    }
+
+    [Fact]
     public void Row_tags_have_a_line_per_quality_and_mark_the_set_one()
     {
         (TranscodePlan, VideoRung)[] qualities =

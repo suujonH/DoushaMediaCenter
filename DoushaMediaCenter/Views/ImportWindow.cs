@@ -423,18 +423,20 @@ public sealed class ImportWindow : ChromeWindow
         if (row is not { Settled: true, Sha256: { } sha, Duration: > 0 and var duration })
             return;
         var turn = ++row.SourceTurn;
-        double? median = null, kbps = null;
+        double? median = null, kbps = null, main = null;
+        var variable = row.SourceFrameRate.Variable;
         var filtered = _skip.Skipped(duration).Count > 0;
         var (start, end) = _skip.Window(duration);
         var known = _packets.GetValueOrDefault(row);
         try
         {
-            (median, kbps) = await Task.Run(() =>
+            (median, kbps, main) = await Task.Run(() =>
             {
                 if ((known ?? PacketSizeStore.Default.Load(sha)) is not { Samples.Length: > 0 } data)
-                    return ((double?)null, (double?)null);
+                    return ((double?)null, (double?)null, (double?)null);
                 return (BitrateMath.MedianKbps(data.Samples.Select(s => (s.PtsMs / 1000.0, (long)s.Size)), start, Math.Min(end, data.DurationSeconds)),
-                    filtered ? BitrateMath.Summarize(BitrateMath.Cut(data, start, end)).AverageKbps : null);
+                    filtered ? BitrateMath.Summarize(BitrateMath.Cut(data, start, end)).AverageKbps : null,
+                    variable ? BitrateMath.MainFrameRate(data.Samples.Select(s => s.PtsMs).ToList()) : null);
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -445,6 +447,13 @@ public sealed class ImportWindow : ChromeWindow
             return;
         row.FilteredKbps = kbps is > 0 ? kbps : null;
         row.MedianKbps = median;
+        // Variable by the letter only: a few frames of another rate do not make it so for the user.
+        if (main != null)
+        {
+            row.SourceFrameRate = (main, false);
+            if (row == _shown)
+                FillQuality();
+        }
     }
 
     private void AddPaths(IReadOnlyList<string> paths)
