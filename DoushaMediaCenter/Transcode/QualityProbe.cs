@@ -38,13 +38,26 @@ public static class QualityProbe
     public static string QualityId(TranscodePlan plan, VideoRung rung) =>
         string.Create(Inv, $"{rung.Codec}|{rung.Width}x{rung.Height}|{rung.MaxKbps}|{plan.Preset}|{plan.SegmentSeconds}|{(plan.Deinterlace ? 1 : 0)}|{(plan.TonemapHdr ? 1 : 0)}{FrameRates.IdPart(rung.Fps)}");
 
-    /// <summary>Display, e.g. "1080p · H.265 · 上限 6,000 kbps".</summary>
+    /// <summary>Takes a <see cref="QualityId"/> apart into the one with neither cap nor converted rate, and those two (0: no cap; null: not converted).</summary>
+    internal static (string Quality, int MaxKbps, double? Fps) Split(string qualityId)
+    {
+        var (quality, fps) = FrameRates.Split(qualityId);
+        var parts = quality.Split('|');
+        if (parts.Length < 3 || !int.TryParse(parts[2], NumberStyles.Integer, Inv, out var cap))
+            return (quality, 0, fps);
+        parts[2] = "";
+        return (string.Join('|', parts), cap, fps);
+    }
+
+    /// <summary>"上限 6,000", or "不限".</summary>
+    internal static string CapText(int maxKbps) => maxKbps > 0 ? $"上限 {maxKbps.ToString("N0", Inv)}" : "不限";
+
+    /// <summary>Display, e.g. "1080p · H.265".</summary>
     public static string QualityName(VideoRung rung)
     {
         var size = rung.Height > 0 ? $"{rung.Height}p" : rung.Width > 0 ? $"宽 {rung.Width}" : "原尺寸";
         var codec = rung.Codec switch { "h265" => "H.265", "h264" => "H.264", var c => c.ToUpperInvariant() };
-        var cap = rung.MaxKbps > 0 ? $"上限 {rung.MaxKbps.ToString("N0", Inv)} kbps" : "不限码率";
-        return $"{size} · {codec} · {cap}";
+        return $"{size} · {codec}";
     }
 
     /// <summary>Picture height, codec and their name ("1080p H.265") of a <see cref="QualityId"/>.</summary>

@@ -102,7 +102,8 @@ public sealed partial class AdoptionService
         // The Worker encodes the source again on its CPU at the CRF of this encode; the other rungs of the codec move with it.
         if (PlanCrf.Read(Transcode.Store.Get(jobId)!.Plan) is { } plan)
             Transcode.SetVideoCrfs(jobId, PlanCrf.Shift(plan.Video, plan.Video.ToDictionary(v => v.Id, v => v.Crf),
-                request.Rung.Id, request.Key.Crf, sameCodec: true), request.Rung.Fps);
+                request.Rung.Id, request.Key.Crf, sameCodec: true), request.Rung.Fps,
+                new Dictionary<string, int> { [request.Rung.Id] = request.Rung.MaxKbps });
         var job = Transcode.Store.Get(jobId)!;
 
         if (existing != null)

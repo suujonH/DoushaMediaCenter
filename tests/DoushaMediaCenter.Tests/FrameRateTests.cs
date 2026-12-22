@@ -189,6 +189,26 @@ public sealed class FrameRateTests : IDisposable
     }
 
     [Fact]
+    public void The_cap_is_told_apart_from_the_quality()
+    {
+        var (own, free) = (QualityProbe.QualityId(Plan, Rung), QualityProbe.QualityId(Plan, Rung with { MaxKbps = 0, Fps = 60 }));
+        Assert.Equal((QualityProbe.Split(own).Quality, 6000, null), QualityProbe.Split(own));
+        Assert.Equal((QualityProbe.Split(own).Quality, 0, 60), QualityProbe.Split(free));
+        Assert.NotEqual(QualityProbe.Split(own).Quality, QualityProbe.Split(QualityProbe.QualityId(Plan, Rung with { Height = 720 })).Quality);
+        Assert.Equal(("odd", 0, null), QualityProbe.Split("odd"));
+        Assert.Equal(("上限 6,000", "不限"), (QualityProbe.CapText(6000), QualityProbe.CapText(0)));
+    }
+
+    [Fact]
+    public void The_plan_of_a_job_keeps_the_cap_for_later_encodes()
+    {
+        var plain = JsonSerializer.Serialize(Plan with { Video = [Rung, Rung with { Id = "720-h265" }] }, ProtocolJson.Options);
+        var free = PlanCrf.ApplyCaps(plain, new Dictionary<string, int> { [Rung.Id] = 0 });
+        Assert.Equal([0, 6000], PlanCrf.Read(free)!.Video.Select(v => v.MaxKbps));
+        Assert.Equal(free, PlanCrf.CarryOver(free, plain));
+    }
+
+    [Fact]
     public void The_plan_of_a_job_keeps_the_rate_for_later_encodes()
     {
         var plain = JsonSerializer.Serialize(Plan with { Video = [Rung, Rung with { Id = "720-h265" }] }, ProtocolJson.Options);

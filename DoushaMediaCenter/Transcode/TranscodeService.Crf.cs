@@ -13,14 +13,15 @@ public sealed partial class TranscodeService
 
     /// <summary>Sets the CRF of video rungs (by rung Id) in an unconfirmed job's plan; true when the plan has those values afterwards.</summary>
     /// <param name="fps">Frame rate of all rungs; null keeps the source's.</param>
-    public bool SetVideoCrfs(string jobId, IReadOnlyDictionary<string, double> crfs, double? fps)
+    /// <param name="caps">Bit rate caps to change (by rung Id).</param>
+    public bool SetVideoCrfs(string jobId, IReadOnlyDictionary<string, double> crfs, double? fps, IReadOnlyDictionary<string, int> caps)
     {
         if (crfs.Count == 0)
             return false;
-        return EditPlan(jobId, plan => PlanCrf.ApplyFps(PlanCrf.Apply(plan, crfs), fps), crfs);
+        return EditPlan(jobId, plan => PlanCrf.ApplyCaps(PlanCrf.ApplyFps(PlanCrf.Apply(plan, crfs), fps), caps), crfs);
     }
 
-    /// <summary>Like the other one; the frame rate stays.</summary>
+    /// <summary>Like the other one; the frame rate and the caps stay.</summary>
     public bool SetVideoCrfs(string jobId, IReadOnlyDictionary<string, double> crfs)
     {
         if (crfs.Count == 0)

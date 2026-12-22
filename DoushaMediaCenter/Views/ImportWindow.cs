@@ -39,9 +39,14 @@ public sealed class ImportWindow : ChromeWindow
     internal static readonly Color[] Palette =
         [Color.Parse("#EF4444"), Color.Parse("#10B981"), Color.Parse("#A855F7"), Color.Parse("#F59E0B"), Color.Parse("#EC4899"), Color.Parse("#14B8A6")];
 
-    private readonly ComboBox _quality = new() { MinWidth = 225 };
+    private readonly ComboBox _quality = new() { MinWidth = 130 };
     private readonly NumericUpDown _crf = new() { Minimum = 0, Maximum = 51, Increment = 1, FormatString = "0.#", Width = 100 };
     private readonly ComboBox _fps = new() { MinWidth = 90 };
+    private readonly CheckBox _capped = new() { Content = "上限", MinWidth = 0 };
+    private readonly NumericUpDown _cap = new()
+    {
+        Minimum = 100, Maximum = 200000, Increment = 100, FormatString = "0", Width = 80, ShowButtonSpinner = false, IsEnabled = false,
+    };
     private readonly ComboBox _encoder = new() { ItemsSource = new[] { "GPU", "CPU" }, SelectedIndex = 0, Width = 80 };
     private readonly SplitButton _test = new() { Content = "测试" };
     private readonly MenuItem _testAll = new() { Header = "测试全部" };
@@ -130,6 +135,7 @@ public sealed class ImportWindow : ChromeWindow
             {
                 _fillingQuality = true;
                 _crf.Value = (decimal)q.Rung.Crf;
+                ShowCap(_shown, q, q.Rung.MaxKbps);
                 _fillingQuality = false;
             }
             RememberChoice();
@@ -141,6 +147,17 @@ public sealed class ImportWindow : ChromeWindow
                 RememberChoice();
         };
         _fps.SelectionChanged += (_, _) =>
+        {
+            if (!_fillingQuality)
+                RememberChoice();
+        };
+        _capped.IsCheckedChanged += (_, _) =>
+        {
+            _cap.IsEnabled = _capped.IsChecked == true;
+            if (!_fillingQuality)
+                RememberChoice();
+        };
+        _cap.ValueChanged += (_, _) =>
         {
             if (!_fillingQuality)
                 RememberChoice();
@@ -164,6 +181,11 @@ public sealed class ImportWindow : ChromeWindow
         {
             ItemSpacing = 8, LineSpacing = 6,
             Children = { Label(new TextBlock { Text = "质量" }), _quality, Label(new TextBlock { Text = "CRF" }), _crf, Label(new TextBlock { Text = "帧率" }), _fps,
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = 6,
+                    Children = { Label(_capped, "限制最高码率；不勾选则只由 CRF 决定"), _cap, Label(new TextBlock { Text = "kbps" }) },
+                },
                 _encoder, _test, _full },
         };
         var probe = new StackPanel
@@ -870,17 +892,35 @@ public sealed class ImportWindow : ChromeWindow
     {
         public override string ToString() => Name;
 
-        /// <summary>The same quality at another frame rate; null keeps the source's.</summary>
-        public QualityChoice At(double? fps)
+        /// <summary><see cref="Id"/> without cap and frame rate, which are chosen apart from the quality.</summary>
+        public string Base { get; } = BaseOf(Id);
+
+        /// <summary>The same quality at another frame rate (null keeps the source's) and cap (0: none).</summary>
+        public QualityChoice At(double? fps, int maxKbps)
         {
-            var rung = Rung with { Fps = fps };
+            var rung = Rung with { Fps = fps, MaxKbps = maxKbps };
             return this with { Rung = rung, Id = QualityProbe.QualityId(Plan, rung) };
         }
     }
 
-    /// <summary>The bottom quality at the bottom frame rate.</summary>
+    private static string BaseOf(string qualityId) => QualityProbe.Split(qualityId).Quality;
+
+    /// <summary>The bottom quality at the bottom frame rate and cap; null while the cap is ticked but empty.</summary>
     private QualityChoice? Selected =>
-        _quality.SelectedItem is QualityChoice q ? q.At((_fps.SelectedItem as FrameRateOption)?.Fps) : null;
+        _quality.SelectedItem is QualityChoice q && (_capped.IsChecked == true ? (int?)_cap.Value : 0) is { } cap
+            ? q.At((_fps.SelectedItem as FrameRateOption)?.Fps, cap) : null;
+
+    /// <summary>Unticked, the box still shows the cap that ticking it brings.</summary>
+    private void ShowCap(ImportRow? row, QualityChoice q, int maxKbps)
+    {
+        _capped.IsChecked = maxKbps > 0;
+        _cap.Value = maxKbps > 0 ? maxKbps : q.Rung.MaxKbps > 0 ? q.Rung.MaxKbps
+            : row?.PresetCaps.GetValueOrDefault(q.Rung.Id) is > 0 and var preset ? preset : 6000;
+    }
+
+    /// <summary>The cap chosen for this file at this quality, else the one of its plan.</summary>
+    private static int CapOf(ImportRow row, QualityChoice q) =>
+        row.ChosenQuality is { } chosen && QualityProbe.Split(chosen) is var c && c.Quality == q.Base ? c.MaxKbps : q.Rung.MaxKbps;
 
     /// <summary>Where the text of a check box begins (its template: a 20 wide box, then the padding).</summary>
     private static readonly Avalonia.Thickness BesideBox = new(28, 8, 0, 7);
@@ -902,27 +942,28 @@ public sealed class ImportWindow : ChromeWindow
             return [];
         try
         {
-            (row.Qualities, var last) = await Task.Run<(IReadOnlyList<(TranscodePlan, VideoRung)>, (string Quality, double Crf)?)>(() =>
+            (row.Qualities, var last, row.PresetCaps) = await Task.Run<(IReadOnlyList<(TranscodePlan, VideoRung)>, (string Quality, double Crf)?, Dictionary<string, int>)>(() =>
             {
                 var service = App.Current.Transcode;
-                var json = service.Store.FindActive(sha)?.Plan ?? service.CreatePlan(sha, service.Settings.Value.FindPreset(null));
-                var plan = PlanCrf.Read(json);
+                var preset = service.CreatePlan(sha, service.Settings.Value.FindPreset(null));
+                var plan = PlanCrf.Read(service.Store.FindActive(sha)?.Plan ?? preset);
                 if (plan == null)
-                    return ([], null);
+                    return ([], null, []);
                 var setting = App.Current.Adoptions.Store.Get(sha);
-                // The frame rate is chosen apart from the quality.
+                // The frame rate and the cap are chosen apart from the quality.
                 var rungs = plan.Video.Select(r => r with { Fps = null }).ToList();
                 var own = setting == null ? null : setting.Rung with { Fps = null };
                 // The preset may have changed since; what the file was made with can still be chosen.
-                if (own != null && rungs.All(r => QualityProbe.QualityId(plan, r) != QualityProbe.QualityId(plan, own))
+                if (own != null && rungs.All(r => BaseOf(QualityProbe.QualityId(plan, r)) != BaseOf(QualityProbe.QualityId(plan, own)))
                     && QualityProbe.QualityId(plan, setting!.Rung) == setting.Quality)
                     rungs.Add(own);
                 return (rungs.OrderByDescending(r => (long)r.Width * r.Height).Select(r => (plan, r)).ToList(),
-                    AdoptionService.LastChoice(setting, QualityStore.Default.List(sha)));
+                    AdoptionService.LastChoice(setting, QualityStore.Default.List(sha)),
+                    PlanCrf.Read(preset)?.Video.ToDictionary(v => v.Id, v => v.MaxKbps) ?? []);
             });
             // Opens where the file was left, so its results show at once.
             if (row.ChosenQuality == null && last is { } choice
-                && row.Qualities.Any(q => QualityProbe.QualityId(q.Plan, q.Rung) == FrameRates.Split(choice.Quality).Quality))
+                && row.Qualities.Any(q => BaseOf(QualityProbe.QualityId(q.Plan, q.Rung)) == BaseOf(choice.Quality)))
                 (row.ChosenQuality, row.ChosenCrf) = (choice.Quality, choice.Crf);
         }
         catch (Exception e) when (e is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
@@ -952,15 +993,18 @@ public sealed class ImportWindow : ChromeWindow
     private void SetQuality(ImportRow? row, IReadOnlyList<(TranscodePlan Plan, VideoRung Rung)> qualities)
     {
         var previous = (_quality.SelectedItem as QualityChoice)?.Rung.Id;
-        var (wanted, fps) = row?.ChosenQuality is { } quality ? FrameRates.Split(quality) : (null, null);
+        var (wanted, cap, fps) = row?.ChosenQuality is { } quality ? QualityProbe.Split(quality) : (null, 0, null);
         var choices = qualities.Select(q => new QualityChoice(q.Plan, q.Rung, QualityProbe.QualityId(q.Plan, q.Rung), QualityProbe.QualityName(q.Rung))).ToList();
         _fillingQuality = true;
         _quality.ItemsSource = choices;
-        _quality.SelectedItem = (wanted == null ? null : choices.FirstOrDefault(c => c.Id == wanted))
+        _quality.SelectedItem = (wanted == null ? null : choices.FirstOrDefault(c => c.Base == wanted))
                                 ?? choices.FirstOrDefault(c => c.Rung.Id == previous) ?? choices.FirstOrDefault();
-        // The row's chosen CRF applies to its chosen quality only.
+        // The row's chosen CRF and cap apply to its chosen quality only.
         if (_quality.SelectedItem is QualityChoice q)
-            _crf.Value = (decimal)(row is { ChosenCrf: { } chosen } && wanted == q.Id ? chosen : q.Rung.Crf);
+        {
+            _crf.Value = (decimal)(row is { ChosenCrf: { } chosen } && wanted == q.Base ? chosen : q.Rung.Crf);
+            ShowCap(row, q, wanted == q.Base ? cap : q.Rung.MaxKbps);
+        }
         var rates = row is { Settled: true } ? RatesOf(row) : [];
         _fps.ItemsSource = rates;
         // 动态 and the source's own rate are the same encode: which of them was picked is only known here.
@@ -990,7 +1034,7 @@ public sealed class ImportWindow : ChromeWindow
             ? new QualityKey(sha, q.Id, (double)v, Encoder)
             : null;
 
-    /// <summary>Remembers the bottom quality, frame rate and CRF as the shown file's choice (memory only).</summary>
+    /// <summary>Remembers the bottom quality, frame rate, cap and CRF as the shown file's choice (memory only).</summary>
     private void RememberChoice()
     {
         if (_shown is { } row && Selected is { } q && _crf.Value is { } v)
@@ -1109,7 +1153,7 @@ public sealed class ImportWindow : ChromeWindow
 
     /// <summary>
     /// 测试全部 for the given files: CPU/GPU as chosen; the bottom quality for one file, each file's best size for several, at every CRF of the test settings (none set: each file's own CRF)
-    /// and each file's own chosen frame rate.
+    /// and each file's own chosen frame rate and cap.
     /// </summary>
     private async Task TestAllAsync(IReadOnlyList<ImportRow> rows)
     {
@@ -1131,7 +1175,7 @@ public sealed class ImportWindow : ChromeWindow
                 skipped++;
                 continue;
             }
-            q = q.At(row.ChosenQuality is { } chosen ? FrameRates.Split(chosen).Fps : null);
+            q = q.At(row.ChosenQuality is { } chosen ? FrameRates.Split(chosen).Fps : null, CapOf(row, q));
             var own = row.ChosenQuality == q.Id && row.ChosenCrf is { } c ? c : q.Rung.Crf;
             foreach (var crf in crfs.Count > 0 ? crfs.Select(x => (double)x) : [own])
                 StartProbeFor(row, q, crf, encoder, ProbeScope.Sample, choose: false);
@@ -1152,7 +1196,7 @@ public sealed class ImportWindow : ChromeWindow
         ShowResults();
     }
 
-    /// <summary>Right-click 转码整片: asks for the largest size and one CRF, encodes every selected file at them and sets each encode once it is done.</summary>
+    /// <summary>Right-click 转码整片: asks for the largest size and one CRF, encodes every selected file at them and its own cap and sets each encode once it is done.</summary>
     private async Task FullSelectedAsync()
     {
         if (_quality.SelectedItem is not QualityChoice current)
@@ -1183,7 +1227,7 @@ public sealed class ImportWindow : ChromeWindow
                 skipped++;
                 continue;
             }
-            _ = FullAndSetAsync(row, q.At(FrameRates.Resolve(chosen.Rate.Fps, row.SourceFrameRate.Fps, row.SourceFrameRate.Variable)),
+            _ = FullAndSetAsync(row, q.At(FrameRates.Resolve(chosen.Rate.Fps, row.SourceFrameRate.Fps, row.SourceFrameRate.Variable), CapOf(row, q)),
                 chosen.Crf, encoder);
         }
         if (skipped > 0)
@@ -1275,7 +1319,7 @@ public sealed class ImportWindow : ChromeWindow
     }
 
     private string Describe(ImportRow row, QualityRecord r) =>
-        $"CRF {r.Key.Crf:0.#} · {EncoderName(r.Key.Encoder)}{RateOf(row, r)} · {(r.Scope == ProbeScope.Full ? "整片" : $"{r.CoveredSeconds:0.#} 秒")} · "
+        $"CRF {r.Key.Crf:0.#} · {EncoderName(r.Key.Encoder)}{RateOf(row, r)} · {(r.Scope == ProbeScope.Full ? "整片" : $"{r.CoveredSeconds:0.#} 秒")} · {QualityProbe.CapText(r.MaxKbps)} · "
         + $"{_skip.Kbps(r):N0} kbps{(r.Capped ? "（达上限）" : "")} · {(r.Scope == ProbeScope.Full ? "" : "约 ")}{LibSize.Format(r.EstBytes)}"
         + (r.Scope == ProbeScope.Full && r.VmafRange is { } range ? $" · VMAF {range.Min:0.0}/{range.Mean:0.0}/{range.Max:0.0}"
             : r.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
@@ -1285,14 +1329,15 @@ public sealed class ImportWindow : ChromeWindow
         $" · {_skip.Kbps(part):N0} kbps · 约 {LibSize.Format(part.EstBytes)}"
         + (part.VmafRange is { } v ? $" · VMAF {v.Min:0.0}/{v.Mean:0.0}/{v.Max:0.0}" : "");
 
-    internal static ChartOverlay Overlay(QualityRecord record, Color color) =>
-        new($"CRF {record.Key.Crf:0.#} {EncoderName(record.Key.Encoder)}{FrameRates.Label(FrameRates.Split(record.Key.Quality).Fps)}", color,
+    /// <param name="cap">Name the cap too.</param>
+    internal static ChartOverlay Overlay(QualityRecord record, Color color, bool cap = false) =>
+        new($"CRF {record.Key.Crf:0.#} {EncoderName(record.Key.Encoder)}{FrameRates.Label(FrameRates.Split(record.Key.Quality).Fps)}{(cap ? " · " + QualityProbe.CapText(record.MaxKbps) : "")}", color,
             record.Frames.Select(f => (f.Time, f.Size)).ToList(),
             record.Frames.Where(f => !float.IsNaN(f.Vmaf)).Select(f => (f.Time, f.Vmaf)).ToList(),
             record.Spans);
 
     /// <summary>
-    /// Lists the results of the selected file at the selected quality and every frame rate (running ones first) and draws those not
+    /// Lists the results of the selected file at the selected quality and every frame rate and cap (running ones first) and draws those not
     /// unticked. With results to compare, the file's own curve can be unticked too.
     /// </summary>
     private void ShowResults()
@@ -1313,7 +1358,7 @@ public sealed class ImportWindow : ChromeWindow
             _ = FollowAsync(task, choose: false);
         }
         var live = new List<(QualityRecord Record, TextBlock Text)>();
-        foreach (var task in _probes.Where(t => t.IsActive && t.Key.Sha256 == sha && FrameRates.Split(t.Key.Quality).Quality == q.Id))
+        foreach (var task in _probes.Where(t => t.IsActive && t.Key.Sha256 == sha && BaseOf(t.Key.Quality) == q.Base))
         {
             var text = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = BesideBox };
             var part = task.Scope == ProbeScope.Full ? task.Live.Take()?.Record : null;
@@ -1321,7 +1366,7 @@ public sealed class ImportWindow : ChromeWindow
                 part = _skip.Apply(part);
             if (part != null)
                 live.Add((part, text));
-            text.Text = $"CRF {task.Key.Crf:0.#} · {EncoderName(task.Key.Encoder)}{RateOf(row, task.Key)} · {(task.Scope == ProbeScope.Full ? "整片" : "测试")} · "
+            text.Text = $"CRF {task.Key.Crf:0.#} · {EncoderName(task.Key.Encoder)}{RateOf(row, task.Key)} · {(task.Scope == ProbeScope.Full ? "整片" : "测试")} · {QualityProbe.CapText(QualityProbe.Split(task.Key.Quality).MaxKbps)} · "
                         + (task.Progress is { } p ? $"{p:P0} · {task.Message}" : task.Message ?? "排队中…")
                         + (part != null ? LiveText(part) : "");
             _results.Children.Add(text);
@@ -1329,8 +1374,8 @@ public sealed class ImportWindow : ChromeWindow
         List<QualityRecord> records;
         try
         {
-            records = QualityStore.Default.List(sha).Where(r => FrameRates.Split(r.Key.Quality).Quality == q.Id)
-                .OrderBy(r => r.Key.Crf).ThenBy(r => r.Key.Encoder).ThenBy(r => FrameRates.Split(r.Key.Quality).Fps).ToList();
+            records = QualityStore.Default.List(sha).Where(r => BaseOf(r.Key.Quality) == q.Base)
+                .OrderBy(r => r.Key.Crf).ThenBy(r => r.Key.Encoder).ThenBy(r => FrameRates.Split(r.Key.Quality).Fps).ThenBy(r => r.MaxKbps).ToList();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -1347,6 +1392,7 @@ public sealed class ImportWindow : ChromeWindow
             Log.Warning("Import", $"Could not read the setting of {row.Name}: {e.Message}");
         }
         var overlays = new List<ChartOverlay>();
+        var caps = records.Concat(live.Select(l => l.Record)).Select(r => r.MaxKbps).Distinct().Count() > 1;
         if (records.Count + live.Count > 0)
         {
             var source = new CheckBox { IsChecked = !_hiddenSources.Contains(sha), Content = BitratePanel.SourceName, FontSize = 12 };
@@ -1376,16 +1422,16 @@ public sealed class ImportWindow : ChromeWindow
                     _hidden.Add(record.Key);
                 ShowResults();
             };
-            _results.Children.Add(record.Scope == ProbeScope.Full ? FullRow(box, row, q.At(FrameRates.Split(record.Key.Quality).Fps), record, adoption) : box);
+            _results.Children.Add(record.Scope == ProbeScope.Full ? FullRow(box, row, q.At(FrameRates.Split(record.Key.Quality).Fps, record.MaxKbps), record, adoption) : box);
             if (box.IsChecked == true)
-                overlays.Add(Overlay(record, color));
+                overlays.Add(Overlay(record, color, caps));
         }
         // The finished part of a running whole-file encode, growing segment by segment.
         for (var i = 0; i < live.Count; i++)
         {
             var color = Palette[(records.Count + i) % Palette.Length];
             live[i].Text.Foreground = new SolidColorBrush(color);
-            overlays.Add(Overlay(live[i].Record, color));
+            overlays.Add(Overlay(live[i].Record, color, caps));
         }
         if (records.Count == 0 && _results.Children.Count == 0)
             _results.Children.Add(new TextBlock { Text = "还没有测试结果", Opacity = 0.5, FontSize = 12 });
@@ -1632,6 +1678,8 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal DateTime SettledAt { get; set; }
     internal TimeSpan Age => DateTime.UtcNow - CreatedAt;
     internal IReadOnlyList<(TranscodePlan Plan, VideoRung Rung)>? Qualities { get; set; }
+    /// <summary>The caps of the default preset by rung Id, for a file whose plan has none.</summary>
+    internal Dictionary<string, int> PresetCaps { get; set; } = [];
     /// <summary>Bit/s of the source.</summary>
     internal long? SourceBitRate { get => _sourceBitRate; set => Set(ref _sourceBitRate, value, nameof(AverageText)); }
     /// <summary>The source's frame rate (the average when variable); null when unknown.</summary>
@@ -1641,7 +1689,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     /// <summary>The source's median bit rate per second, filtered too; null until its packet sizes are known.</summary>
     internal double? MedianKbps { get => _medianKbps; set => Set(ref _medianKbps, value, nameof(MedianText)); }
     internal int SourceTurn { get; set; }
-    // The quality and CRF picked for this file; memory only.
+    // The quality (with cap and converted frame rate) and CRF picked for this file; memory only.
     internal string? ChosenQuality { get; set; }
     internal double? ChosenCrf { get; set; }
     /// <summary>The frame rate picked; <see cref="ChosenQuality"/> holds it only when it converts.</summary>

@@ -134,8 +134,8 @@ public sealed class QualityProbeTests : IDisposable
     [Fact]
     public void Quality_name_formats()
     {
-        Assert.Equal("1080p · H.265 · 上限 6,000 kbps", QualityProbe.QualityName(Rung("h265", maxKbps: 6000)));
-        Assert.Equal("720p · H.264 · 不限码率", QualityProbe.QualityName(Rung("h264", 1280, 720, maxKbps: 0)));
+        Assert.Equal("1080p · H.265", QualityProbe.QualityName(Rung("h265", maxKbps: 6000)));
+        Assert.Equal("720p · H.264", QualityProbe.QualityName(Rung("h264", 1280, 720, maxKbps: 0)));
     }
 
     // Record math
