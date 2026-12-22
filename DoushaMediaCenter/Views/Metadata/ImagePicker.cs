@@ -182,6 +182,13 @@ internal sealed class ImagePicker : UserControl
 
     // Types
 
+    /// <summary>Shows the first of these types, unless one of them is shown already.</summary>
+    public void Show(IReadOnlySet<ImageType> types)
+    {
+        if (types.Count > 0 && !types.Contains(_type))
+            Select(types.Min());
+    }
+
     private void Select(ImageType type)
     {
         (_type, _index, _allOwn, _allOther) = (type, 0, false, false);

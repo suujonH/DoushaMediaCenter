@@ -90,14 +90,12 @@ public sealed class MetadataForm : UserControl
     /// <summary>The user decided about a field, or removed one.</summary>
     internal event Action? Judged;
 
-    /// <summary>Brings the field into view and opens its list, with the current value selected.</summary>
+    /// <summary>Brings the field to the top and opens its list, with the current value selected.</summary>
     internal void Jump(FormField field) => Dispatcher.UIThread.Post(() =>
     {
         if (_boxes.GetValueOrDefault(field) is not { } box)
             return;
-        Fold(field.Field.Category, open: true);
-        UpdateLayout();
-        ((Control)box.Parent!).BringIntoView();
+        GoTo(field.Field.Category, field);
         UpdateLayout();
         box.Open();
     }, DispatcherPriority.Loaded);

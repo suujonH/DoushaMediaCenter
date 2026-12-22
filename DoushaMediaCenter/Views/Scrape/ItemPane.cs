@@ -35,6 +35,7 @@ internal sealed class ItemPane : UserControl
     private readonly Border _conflictBar;
     private Dictionary<string, string>? _judged;
     private string? _pictureTie;
+    private IReadOnlySet<ImageType> _tiedPictures = new HashSet<ImageType>();
     private IReadOnlyList<(string Text, Action Go)> _others = [];
 
     public ItemPane(LibraryService service, ItemPictures pictures)
@@ -70,9 +71,13 @@ internal sealed class ItemPane : UserControl
     /// <summary>Which pictures there are to decide between; null when no type has some from two sources.</summary>
     internal static string? PictureTie(IReadOnlyList<ItemScrape> sources)
     {
-        var types = sources.SelectMany(s => s.Images.Select(i => i.Type).Distinct()).GroupBy(t => t).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        var types = TiedPictures(sources);
         return types.Count == 0 ? null : string.Join("\n", sources.SelectMany(s => s.Images).Where(i => types.Contains(i.Type)).Select(i => $"{i.Type} {i.Url}").Distinct().Order(StringComparer.Ordinal));
     }
+
+    /// <summary>The types some sources both have pictures of.</summary>
+    internal static IReadOnlySet<ImageType> TiedPictures(IReadOnlyList<ItemScrape> sources) =>
+        sources.SelectMany(s => s.Images.Select(i => i.Type).Distinct()).GroupBy(t => t).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
 
     internal static int CountConflicts(MetaLevel level, IReadOnlyList<ItemScrape> sources, IReadOnlyDictionary<string, ItemFieldRecord> fields, Dictionary<string, string> judged) =>
         sources.Count < 2 ? 0 : new MetadataFormModel(level, sources.Select(s => (s.Provider, s)).ToList(), fields, judged).Conflicts.Count
@@ -98,7 +103,7 @@ internal sealed class ItemPane : UserControl
         foreach (var field in fields)
             Add(field.Field.Name, () => Jump(field));
         if (PicturesOpen)
-            Add("图片", () => SelectedTab = 1);
+            Add("图片", JumpToPictures);
         foreach (var (text, go) in _others)
             Add(text, go);
 
@@ -106,7 +111,8 @@ internal sealed class ItemPane : UserControl
         {
             var button = Ui.Small(text, go);
             button.CornerRadius = new CornerRadius(12);
-            button.IsTabStop = false;
+            // Taking the focus from a field shows the conflicts anew, and the button would be gone before the click is over.
+            button.Focusable = false;
             _conflicts.Children.Add(button);
         }
     }
@@ -117,13 +123,19 @@ internal sealed class ItemPane : UserControl
         _form.Jump(field);
     }
 
+    private void JumpToPictures()
+    {
+        SelectedTab = 1;
+        _picker.Show(_tiedPictures);
+    }
+
     /// <summary>Goes to the first thing to decide here.</summary>
     public void JumpToConflict()
     {
         if (_form.Conflicts is [var first, ..])
             Jump(first);
         else if (PicturesOpen)
-            SelectedTab = 1;
+            JumpToPictures();
     }
 
     // Tabs
@@ -147,7 +159,7 @@ internal sealed class ItemPane : UserControl
         Func<IReadOnlyList<ImageCandidate>> offer, IReadOnlyDictionary<ImageType, IReadOnlyList<string>> images,
         Dictionary<string, string>? judged = null, ImageExtras? extras = null, double poster = Catalog.ImageSizes.Poster, Action? suggested = null)
     {
-        (_judged, _pictureTie, _others) = (judged, PictureTie(sources), []);
+        (_judged, _pictureTie, _tiedPictures, _others) = (judged, PictureTie(sources), TiedPictures(sources), []);
         _form.Load(level, SourceNames.With(_service, sources), fields, judged);
         _loadedFields = _form.Read();
         (_offer, _given, _givenExtras, _poster, _suggested) = (offer, images, extras ?? ImageExtras.None, poster, suggested);
