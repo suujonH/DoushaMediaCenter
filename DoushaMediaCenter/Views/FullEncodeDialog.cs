@@ -58,7 +58,7 @@ public sealed class FullEncodeDialog : ChromeWindow
                 return;
             filling = true;
             capped.IsChecked = own.Common is { } common ? common > 0 : null;
-            cap.Value = own.Common is > 0 and var value ? value : own.Suggested;
+            cap.Value = own.Common is not { } known ? null : known > 0 ? known : own.Suggested;
             filling = false;
         }
         void Check()
@@ -70,7 +70,12 @@ public sealed class FullEncodeDialog : ChromeWindow
         ShowCap();
         cap.IsEnabled = capped.IsChecked == true;
         limit.SelectionChanged += (_, _) => ShowCap();
-        capped.IsCheckedChanged += (_, _) => Check();
+        capped.IsCheckedChanged += (_, _) =>
+        {
+            if (!filling && capped.IsChecked == true && cap.Value == null && limit.SelectedItem is SizeLimit at)
+                cap.Value = caps.GetValueOrDefault(at)?.Suggested;
+            Check();
+        };
         cap.ValueChanged += (_, _) => Check();
         box.ValueChanged += (_, _) => ok.IsEnabled = box.Value != null && (capped.IsChecked != true || cap.Value != null);
         ok.Click += (_, _) => Close(box.Value is { } v

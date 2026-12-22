@@ -131,6 +131,15 @@ public sealed class ImportWindow : ChromeWindow
         {
             if (_fillingQuality)
                 return;
+            if (_several.Count > 1)
+            {
+                // Each at its CRF and cap for that quality, as with one file.
+                if (_quality.SelectedItem is SizeLimit size)
+                    SetSeveral((row, c) => ChoiceAt(row, size) is { } at ? c with { Quality = at, Crf = at.Rung.Crf, Cap = at.Rung.MaxKbps } : c);
+                ShowSeveral(all: false);
+                ShowResults();
+                return;
+            }
             if (_quality.SelectedItem is QualityChoice q)
             {
                 _fillingQuality = true;
@@ -143,24 +152,41 @@ public sealed class ImportWindow : ChromeWindow
         };
         _crf.ValueChanged += (_, _) =>
         {
-            if (!_fillingQuality)
-                RememberChoice();
+            if (_fillingQuality)
+                return;
+            if (_several.Count > 1 && _crf.Value is { } crf)
+                SetSeveral((_, c) => c with { Crf = (double)crf });
+            RememberChoice();
         };
         _fps.SelectionChanged += (_, _) =>
         {
-            if (!_fillingQuality)
-                RememberChoice();
+            if (_fillingQuality)
+                return;
+            if (_several.Count > 1 && _fps.SelectedItem is FrameRateOption fps)
+                SetSeveral((row, c) => c with { Rate = FrameRates.For(fps, row.SourceFrameRate.Fps, row.SourceFrameRate.Variable) });
+            RememberChoice();
         };
         _capped.IsCheckedChanged += (_, _) =>
         {
             _cap.IsEnabled = _capped.IsChecked == true;
-            if (!_fillingQuality)
-                RememberChoice();
+            if (_fillingQuality)
+                return;
+            if (_several.Count > 1)
+            {
+                // Ticked, those without one get the one they would get alone.
+                var on = _capped.IsChecked == true;
+                SetSeveral((row, c) => c with { Cap = !on ? 0 : c.Cap > 0 ? c.Cap : SuggestedCap(row, c.Quality) });
+                ShowSeveral(all: false);
+            }
+            RememberChoice();
         };
         _cap.ValueChanged += (_, _) =>
         {
-            if (!_fillingQuality)
-                RememberChoice();
+            if (_fillingQuality)
+                return;
+            if (_several.Count > 1 && _capped.IsChecked == true && _cap.Value is { } cap)
+                SetSeveral((_, c) => c with { Cap = (int)cap });
+            RememberChoice();
         };
         _encoder.SelectionChanged += (_, _) => UpdateFull();
         _test.Click += (_, _) => StartProbe(ProbeScope.Sample);
@@ -471,7 +497,7 @@ public sealed class ImportWindow : ChromeWindow
         if (main != null)
         {
             row.SourceFrameRate = (main, false);
-            if (row == _shown)
+            if (row == _shown || _several.Contains(row))
                 FillQuality();
         }
     }
@@ -734,10 +760,9 @@ public sealed class ImportWindow : ChromeWindow
         _ = RefreshTagsAsync(row);
         _ = RefreshSourceAsync(row);
         if (row == _shown)
-        {
             RefreshChart();
+        if (row == _shown || SelectedRows().Contains(row))
             FillQuality();
-        }
     }
 
     /// <summary>Reads the file's saved setting and the bit rate and size of its encode, for the list.</summary>
@@ -905,8 +930,86 @@ public sealed class ImportWindow : ChromeWindow
 
     private static string BaseOf(string qualityId) => QualityProbe.Split(qualityId).Quality;
 
-    /// <summary>The bottom quality at the bottom frame rate and cap; null while the cap is ticked but empty.</summary>
-    private QualityChoice? Selected =>
+    /// <summary>What a file is to be encoded with.</summary>
+    /// <param name="Quality">As in its plan: without the frame rate and cap chosen.</param>
+    private sealed record RowChoice(QualityChoice Quality, double Crf, int Cap, FrameRateOption Rate)
+    {
+        public QualityChoice Full => Quality.At(Rate.Fps, Cap);
+
+        public SizeLimit Size => new(TranscodePlanner.Box(Quality.Rung), Quality.Rung.Codec);
+    }
+
+    /// <summary>The selected files whose options are shown at the bottom and changed together; empty with one file.</summary>
+    private IReadOnlyList<ImportRow> _several = [];
+
+    /// <summary>What was chosen for the file, else what its plan has. Null until its qualities are loaded, and without any.</summary>
+    /// <param name="previous">Rung to open with when nothing was chosen.</param>
+    private static RowChoice? ChoiceOf(ImportRow row, string? previous = null)
+    {
+        if (row.Qualities is not { Count: > 0 } list)
+            return null;
+        var (wanted, cap, fps) = row.ChosenQuality is { } quality ? QualityProbe.Split(quality) : (null, 0, null);
+        var choices = list.Select(ToChoice).ToList();
+        var chosen = wanted == null ? null : choices.FirstOrDefault(c => c.Base == wanted);
+        var q = chosen ?? choices.FirstOrDefault(c => c.Rung.Id == previous) ?? choices[0];
+        // The row's chosen CRF and cap apply to its chosen quality only.
+        return new RowChoice(q, chosen != null && row.ChosenCrf is { } crf ? crf : q.Rung.Crf, chosen != null ? cap : q.Rung.MaxKbps, RateOf(row, fps));
+    }
+
+    private static QualityChoice ToChoice((TranscodePlan Plan, VideoRung Rung) q) =>
+        new(q.Plan, q.Rung, QualityProbe.QualityId(q.Plan, q.Rung), QualityProbe.QualityName(q.Rung));
+
+    /// <summary>动态 and the source's own rate are the same encode: which of them was picked is only known in the row.</summary>
+    private static FrameRateOption RateOf(ImportRow row, double? fps)
+    {
+        var rates = RatesOf(row);
+        return rates.FirstOrDefault(r => r.Fps == fps && (fps != null || r == row.ChosenRate)) ?? FrameRates.DefaultOf(rates);
+    }
+
+    private static QualityChoice? ChoiceAt(ImportRow row, SizeLimit limit) =>
+        row.Qualities is { Count: > 0 } list && TranscodePlanner.AtMost(list.Select(x => x.Rung).ToList(), limit.Box, limit.Codec) is { } rung
+            ? ToChoice((list[0].Plan, rung)) : null;
+
+    private void SetSeveral(Func<ImportRow, RowChoice, RowChoice> change)
+    {
+        foreach (var row in _several)
+            if (ChoiceOf(row) is { } c)
+            {
+                var now = change(row, c);
+                (row.ChosenQuality, row.ChosenCrf, row.ChosenRate) = (now.Full.Id, now.Crf, now.Rate);
+            }
+    }
+
+    /// <summary>What the selected files have in common; an option that differs is blank.</summary>
+    /// <param name="all">False: only CRF and cap, which follow the other options.</param>
+    private void ShowSeveral(bool all = true)
+    {
+        var choices = _several.Select(r => (Row: r, Choice: ChoiceOf(r))).Where(c => c.Choice != null).Select(c => (c.Row, Choice: c.Choice!)).ToList();
+        _fillingQuality = true;
+        if (all)
+        {
+            _quality.ItemsSource = _several.SelectMany(r => r.Qualities ?? []).Select(q => new SizeLimit(TranscodePlanner.Box(q.Rung), q.Rung.Codec)).Distinct()
+                .OrderByDescending(s => s.Box).ThenByDescending(s => s.Codec, StringComparer.Ordinal).ToList();
+            _quality.SelectedItem = Shared.Of(choices.Select(c => c.Choice.Size));
+            var rates = Shared.Of(_several.Select(r => string.Join('|', RatesOf(r)))) != null ? RatesOf(_several[0]) : FrameRates.Several;
+            _fps.ItemsSource = rates;
+            var rate = Shared.Of(choices.Select(c => c.Choice.Rate.Name));
+            _fps.SelectedItem = rates.FirstOrDefault(r => r.Name == rate);
+        }
+        _crf.Value = (decimal?)Shared.OfValues(choices.Select(c => c.Choice.Crf));
+        _capped.IsChecked = Shared.OfValues(choices.Select(c => c.Choice.Cap > 0));
+        _cap.Value = _capped.IsChecked == null ? null
+            : Shared.OfValues(choices.Select(c => c.Choice.Cap > 0 ? c.Choice.Cap : SuggestedCap(c.Row, c.Choice.Quality)));
+        _fillingQuality = false;
+    }
+
+    /// <summary>The quality of the shown file, without frame rate and cap.</summary>
+    private QualityChoice? ShownQuality => _several.Count > 1 ? _shown is { } row ? ChoiceOf(row)?.Quality : null : _quality.SelectedItem as QualityChoice;
+
+    private double? ShownCrf => _several.Count > 1 ? _shown is { } row ? ChoiceOf(row)?.Crf : null : (double?)_crf.Value;
+
+    /// <summary>The quality of the shown file at its frame rate and cap; null while the cap is ticked but empty.</summary>
+    private QualityChoice? Selected => _several.Count > 1 ? _shown is { } row ? ChoiceOf(row)?.Full : null :
         _quality.SelectedItem is QualityChoice q && (_capped.IsChecked == true ? (int?)_cap.Value : 0) is { } cap
             ? q.At((_fps.SelectedItem as FrameRateOption)?.Fps, cap) : null;
 
@@ -914,8 +1017,10 @@ public sealed class ImportWindow : ChromeWindow
     private void ShowCap(ImportRow? row, QualityChoice q, int maxKbps)
     {
         _capped.IsChecked = maxKbps > 0;
-        _cap.Value = maxKbps > 0 ? maxKbps : PresetCap(row, q) is > 0 and var preset ? preset : 6000;
+        _cap.Value = maxKbps > 0 ? maxKbps : SuggestedCap(row, q);
     }
+
+    private static int SuggestedCap(ImportRow? row, QualityChoice q) => PresetCap(row, q) is > 0 and var preset ? preset : 6000;
 
     private static int PresetCap(ImportRow? row, QualityChoice q) =>
         q.Rung.MaxKbps > 0 ? q.Rung.MaxKbps : row?.PresetCaps.GetValueOrDefault(q.Rung.Id) ?? 0;
@@ -977,43 +1082,63 @@ public sealed class ImportWindow : ChromeWindow
         return row.Qualities;
     }
 
-    /// <summary>Fills 质量 with the selected file's rungs.</summary>
+    private int _fillTurn;
+
+    /// <summary>Shows the options of the selected file, or what those of several have in common.</summary>
     private async void FillQuality()
     {
+        var turn = ++_fillTurn;
         var row = _shown;
+        var several = SelectedRows().Where(Eligible).ToList();
+        if (several.Count > 1)
+        {
+            foreach (var one in several)
+                await LoadQualitiesAsync(one);
+            if (_closed || turn != _fillTurn)
+                return;
+            several.RemoveAll(r => r.Qualities is not { Count: > 0 });
+            if (several.Count > 1)
+            {
+                _several = several;
+                ShowSeveral();
+                ShowReady(row, Selected != null);
+                return;
+            }
+        }
         if (row is not { Settled: true, Sha256: not null } || row.Missing)
         {
             SetQuality(row, []);
             return;
         }
         var qualities = await LoadQualitiesAsync(row);
-        if (_closed || row != _shown)
+        if (_closed || turn != _fillTurn)
             return;
         SetQuality(row, qualities);
     }
 
     private void SetQuality(ImportRow? row, IReadOnlyList<(TranscodePlan Plan, VideoRung Rung)> qualities)
     {
+        _several = [];
         var previous = (_quality.SelectedItem as QualityChoice)?.Rung.Id;
-        var (wanted, cap, fps) = row?.ChosenQuality is { } quality ? QualityProbe.Split(quality) : (null, 0, null);
-        var choices = qualities.Select(q => new QualityChoice(q.Plan, q.Rung, QualityProbe.QualityId(q.Plan, q.Rung), QualityProbe.QualityName(q.Rung))).ToList();
+        var choices = qualities.Select(ToChoice).ToList();
+        var choice = row != null && choices.Count > 0 ? ChoiceOf(row, previous) : null;
         _fillingQuality = true;
         _quality.ItemsSource = choices;
-        _quality.SelectedItem = (wanted == null ? null : choices.FirstOrDefault(c => c.Base == wanted))
-                                ?? choices.FirstOrDefault(c => c.Rung.Id == previous) ?? choices.FirstOrDefault();
-        // The row's chosen CRF and cap apply to its chosen quality only.
-        if (_quality.SelectedItem is QualityChoice q)
+        _quality.SelectedItem = choices.FirstOrDefault(c => c.Id == choice?.Quality.Id);
+        if (choice != null)
         {
-            _crf.Value = (decimal)(row is { ChosenCrf: { } chosen } && wanted == q.Base ? chosen : q.Rung.Crf);
-            ShowCap(row, q, wanted == q.Base ? cap : q.Rung.MaxKbps);
+            _crf.Value = (decimal)choice.Crf;
+            ShowCap(row, choice.Quality, choice.Cap);
         }
         var rates = row is { Settled: true } ? RatesOf(row) : [];
         _fps.ItemsSource = rates;
-        // 动态 and the source's own rate are the same encode: which of them was picked is only known here.
-        _fps.SelectedItem = rates.FirstOrDefault(r => r.Fps == fps && (fps != null || r == row!.ChosenRate))
-                            ?? (rates.Count > 0 ? FrameRates.DefaultOf(rates) : null);
+        _fps.SelectedItem = choice?.Rate ?? (rates.Count > 0 ? FrameRates.DefaultOf(rates) : null);
         _fillingQuality = false;
-        var ready = choices.Count > 0 && row is { Duration: > 0 };
+        ShowReady(row, choices.Count > 0 && row is { Duration: > 0 });
+    }
+
+    private void ShowReady(ImportRow? row, bool ready)
+    {
         _test.IsEnabled = ready;
         if (row == null)
             _probeStatus.Text = "";
@@ -1032,14 +1157,14 @@ public sealed class ImportWindow : ChromeWindow
     private ProbeEncoder Encoder => _encoder.SelectedIndex == 1 ? ProbeEncoder.Cpu : ProbeEncoder.Gpu;
 
     private QualityKey? CurrentKey() =>
-        _shown is { Sha256: { } sha } && Selected is { } q && _crf.Value is { } v
-            ? new QualityKey(sha, q.Id, (double)v, Encoder)
+        _shown is { Sha256: { } sha } && Selected is { } q && ShownCrf is { } v
+            ? new QualityKey(sha, q.Id, v, Encoder)
             : null;
 
-    /// <summary>Remembers the bottom quality, frame rate, cap and CRF as the shown file's choice (memory only).</summary>
+    /// <summary>Remembers the bottom quality, frame rate, cap and CRF as the shown file's choice (memory only); see <see cref="SetSeveral"/> for more than one.</summary>
     private void RememberChoice()
     {
-        if (_shown is { } row && Selected is { } q && _crf.Value is { } v)
+        if (_several.Count < 2 && _shown is { } row && Selected is { } q && _crf.Value is { } v)
         {
             row.ChosenRate = _fps.SelectedItem as FrameRateOption;
             row.ChosenQuality = q.Id;
@@ -1076,7 +1201,7 @@ public sealed class ImportWindow : ChromeWindow
     {
         row.ChosenQuality = quality;
         row.ChosenCrf = crf;
-        if (row == _shown)
+        if (row == _shown || _several.Contains(row))
             FillQuality();
     }
 
@@ -1084,7 +1209,7 @@ public sealed class ImportWindow : ChromeWindow
 
     private async Task EditTestSettingsAsync()
     {
-        if (await QualityTestDialog.ShowAsync(this, TestSettings, (double)(_crf.Value ?? 0)) is not { } settings)
+        if (await QualityTestDialog.ShowAsync(this, TestSettings, ShownCrf ?? 0) is not { } settings)
             return;
         App.Current.AppSettings.Value.QualityTest = settings;
         App.Current.AppSettings.Save();
@@ -1100,8 +1225,8 @@ public sealed class ImportWindow : ChromeWindow
 
     private void StartProbe(ProbeScope scope)
     {
-        if (_shown is { } row && Selected is { } q && _crf.Value is { } value)
-            StartProbeFor(row, q, (double)value, Encoder, scope);
+        if (_shown is { } row && Selected is { } q && ShownCrf is { } value)
+            StartProbeFor(row, q, value, Encoder, scope);
     }
 
     private QualityProbeTask? StartProbeFor(ImportRow row, QualityChoice q, double crf, ProbeEncoder encoder, ProbeScope scope, bool choose = true,
@@ -1154,12 +1279,12 @@ public sealed class ImportWindow : ChromeWindow
     }
 
     /// <summary>
-    /// 测试全部 for the given files: CPU/GPU as chosen; the bottom quality for one file, each file's best size for several, at every CRF of the test settings (none set: each file's own CRF)
+    /// 测试全部 for the given files: CPU/GPU as chosen; the bottom quality for one file, for several the one chosen for each, else its best size; at every CRF of the test settings (none set: each file's own CRF)
     /// and each file's own chosen frame rate and cap.
     /// </summary>
     private async Task TestAllAsync(IReadOnlyList<ImportRow> rows)
     {
-        if (_quality.SelectedItem is not QualityChoice current)
+        if (ShownQuality is not { } current)
             return;
         var encoder = Encoder;
         var crfs = TestSettings.Crfs;
@@ -1179,6 +1304,8 @@ public sealed class ImportWindow : ChromeWindow
             }
             q = q.At(row.ChosenQuality is { } chosen ? FrameRates.Split(chosen).Fps : null, CapOf(row, q));
             var own = row.ChosenQuality == q.Id && row.ChosenCrf is { } c ? c : q.Rung.Crf;
+            if (files.Count > 1 && row.ChosenQuality != null && ChoiceOf(row) is { } choice)
+                (q, own) = (choice.Full, choice.Crf);
             foreach (var crf in crfs.Count > 0 ? crfs.Select(x => (double)x) : [own])
                 StartProbeFor(row, q, crf, encoder, ProbeScope.Sample, choose: false);
         }
@@ -1201,7 +1328,7 @@ public sealed class ImportWindow : ChromeWindow
     /// <summary>Right-click 转码整片: asks for the largest size, one CRF and the cap, encodes every selected file at them and sets each encode once it is done.</summary>
     private async Task FullSelectedAsync()
     {
-        if (_quality.SelectedItem is not QualityChoice current)
+        if (ShownQuality is not { } current)
             return;
         var rows = SelectedRows().Where(Eligible).ToList();
         if (rows.Count == 0)
@@ -1210,10 +1337,11 @@ public sealed class ImportWindow : ChromeWindow
         var (sizes, largest) = await SizesAsync(rows, current.Rung.Codec);
         if (_closed || largest == null)
             return;
-        // One file: the quality picked below it. Several: the largest any of them has.
-        var size = rows.Count > 1 ? largest : new SizeLimit(TranscodePlanner.Box(current.Rung), current.Rung.Codec);
+        // One file: the quality picked below it. Several: the one they share, else the largest any of them has.
+        var chosenFor = rows.Select(r => ChoiceOf(r)).OfType<RowChoice>().ToList();
+        var size = rows.Count > 1 ? Shared.Of(chosenFor.Select(c => c.Size)) ?? largest : new SizeLimit(TranscodePlanner.Box(current.Rung), current.Rung.Codec);
         var rates = rows.Count > 1 ? FrameRates.Several : RatesOf(rows[0]);
-        var rate = rows.Count > 1 ? FrameRates.Current
+        var rate = rows.Count > 1 ? rates.FirstOrDefault(r => r.Name == Shared.Of(chosenFor.Select(c => c.Rate.Name))) ?? FrameRates.Current
             : rates.FirstOrDefault(r => rows[0] == _shown && r == _fps.SelectedItem as FrameRateOption) ?? FrameRates.DefaultOf(rates);
         var caps = new Dictionary<SizeLimit, SizeCap>();
         foreach (var at in sizes)
@@ -1228,7 +1356,7 @@ public sealed class ImportWindow : ChromeWindow
         if (_closed)
             return;
         if (await FullEncodeDialog.ShowAsync(this, $"{rows.Count} 个文件 · {EncoderName(encoder)}", sizes, sizes.Contains(size) ? size : largest,
-                _crf.Value ?? (decimal)current.Rung.Crf, _crf.Maximum, caps, rates, rate) is not { } chosen)
+                (decimal)((rows.Count > 1 ? Shared.OfValues(chosenFor.Select(c => c.Crf)) : null) ?? ShownCrf ?? current.Rung.Crf), _crf.Maximum, caps, rates, rate) is not { } chosen)
             return;
         var skipped = 0;
         foreach (var row in rows)
@@ -1358,7 +1486,7 @@ public sealed class ImportWindow : ChromeWindow
     {
         _results.Children.Clear();
         var row = _shown;
-        if (row?.Sha256 is not { } sha || _quality.SelectedItem is not QualityChoice q)
+        if (row?.Sha256 is not { } sha || ShownQuality is not { } q)
         {
             _panel.ShowSource = true;
             _panel.SetOverlays([]);
@@ -1521,6 +1649,15 @@ public sealed class ImportWindow : ChromeWindow
         AdoptionState.Superseded => "已由转码节点的结果替换",
         _ => "",
     };
+}
+
+/// <summary>What several files have in common.</summary>
+internal static class Shared
+{
+    /// <summary>The value all of them have; null when they differ or there are none.</summary>
+    public static T? Of<T>(IEnumerable<T> values) where T : class => values.Distinct().Take(2).ToList() is [var one] ? one : null;
+
+    public static T? OfValues<T>(IEnumerable<T> values) where T : struct => values.Distinct().Take(2).ToList() is [var one] ? one : null;
 }
 
 /// <summary>The encode set as a file's transcode, as the list shows it.</summary>

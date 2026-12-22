@@ -44,6 +44,13 @@ public static class FrameRates
     /// <summary>A choice made for several files, for one of them: null when it has that rate already.</summary>
     public static double? Resolve(double? fps, double? source, bool variable) => fps is { } f && !variable && Same(source, f) ? null : fps;
 
+    /// <summary>A choice made for several files as the option one of them has for it.</summary>
+    public static FrameRateOption For(FrameRateOption choice, double? source, bool variable)
+    {
+        var own = Of(source, variable);
+        return own.FirstOrDefault(o => o.Name == choice.Name) ?? DefaultOf(own);
+    }
+
     private static bool Same(double? a, double b) => a is { } v && Math.Abs(v - b) < Tolerance;
 
     /// <summary>" · 60fps"; empty when the source's own is kept.</summary>
