@@ -53,6 +53,15 @@ public static class FrameRates
     public static string LabelOf(string qualityId, double? source, bool variable) =>
         Split(qualityId).Fps is { } fps ? Label(fps) : source is > 0 ? Label(source) + (variable ? " (可变)" : "") : "";
 
+    /// <summary>The rate of the frames an encode really has: the one nearly all of its time has, else the average, marked as variable.</summary>
+    public static string LabelOf(QualityRecord record)
+    {
+        var times = record.Frames.Select(f => (int)Math.Round(f.Time * 1000)).Order().ToList();
+        if (Library.BitrateMath.MainFrameRate(times) is { } main)
+            return Label(main);
+        return times.Count > 1 && times[^1] > times[0] ? Label((times.Count - 1) * 1000.0 / (times[^1] - times[0])) + " (可变)" : "";
+    }
+
     private const string Unit = "fps";
 
     /// <summary>What a converted rate adds to the quality id; nothing otherwise, so ids made before it existed stay the same.</summary>

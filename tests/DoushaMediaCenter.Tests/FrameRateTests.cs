@@ -70,6 +70,13 @@ public sealed class FrameRateTests : IDisposable
         Assert.Equal(" · 29.97fps", FrameRates.LabelOf(own, 30000 / 1001.0, false));
         Assert.Equal(" · 29.955fps (可变)", FrameRates.LabelOf(own, 29.955, true));
         Assert.Equal("", FrameRates.LabelOf(own, null, false));
+        QualityRecord Encode(double fps) => new()
+        {
+            Key = new QualityKey("sha", own, 22, ProbeEncoder.Gpu), Scope = ProbeScope.Full, SourceDuration = 100, MaxKbps = 0, Spans = [(0, 100)],
+            Frames = Enumerable.Range(0, 2000).Select(i => new ProbeFrame(i / fps, 10, 90)).ToArray(), Created = DateTimeOffset.UnixEpoch,
+        };
+        Assert.Equal(" · 23.976fps", FrameRates.LabelOf(Encode(24000 / 1001.0)));
+        Assert.Equal(" · 29.97fps", FrameRates.LabelOf(Encode(30000 / 1001.0)));
         var record = new QualityRecord
         {
             Key = new QualityKey("sha", other, 22, ProbeEncoder.Gpu), Scope = ProbeScope.Full, SourceDuration = 1, MaxKbps = 0, Spans = [(0, 1)],

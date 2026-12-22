@@ -1263,8 +1263,21 @@ public sealed class ImportWindow : ChromeWindow
 
     private static string RateOf(ImportRow row, QualityKey key) => FrameRates.LabelOf(key.Quality, row.SourceFrameRate.Fps, row.SourceFrameRate.Variable);
 
+    // The list is filled again all the time.
+    private readonly Dictionary<(QualityKey, DateTimeOffset), string> _rates = [];
+
+    /// <summary>A whole-file encode says itself what it has; a test covers only pieces.</summary>
+    private string RateOf(ImportRow row, QualityRecord r)
+    {
+        if (r.Scope != ProbeScope.Full)
+            return RateOf(row, r.Key);
+        if (!_rates.TryGetValue((r.Key, r.Created), out var rate))
+            _rates[(r.Key, r.Created)] = rate = FrameRates.LabelOf(r);
+        return rate;
+    }
+
     private string Describe(ImportRow row, QualityRecord r) =>
-        $"CRF {r.Key.Crf:0.#} · {EncoderName(r.Key.Encoder)}{RateOf(row, r.Key)} · {(r.Scope == ProbeScope.Full ? "整片" : $"{r.CoveredSeconds:0.#} 秒")} · "
+        $"CRF {r.Key.Crf:0.#} · {EncoderName(r.Key.Encoder)}{RateOf(row, r)} · {(r.Scope == ProbeScope.Full ? "整片" : $"{r.CoveredSeconds:0.#} 秒")} · "
         + $"{_skip.Kbps(r):N0} kbps{(r.Capped ? "（达上限）" : "")} · {(r.Scope == ProbeScope.Full ? "" : "约 ")}{LibSize.Format(r.EstBytes)}"
         + (r.Scope == ProbeScope.Full && r.VmafRange is { } range ? $" · VMAF {range.Min:0.0}/{range.Mean:0.0}/{range.Max:0.0}"
             : r.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
