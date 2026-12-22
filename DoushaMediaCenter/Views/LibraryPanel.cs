@@ -334,7 +334,7 @@ public sealed class LibraryPanel : UserControl
         {
             Text = node.Title, FontWeight = node.Library != null ? FontWeight.SemiBold : FontWeight.Normal, TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        ToolTip.SetTip(title, node.Title);
+        ToolTip.SetTip(title, node.Item?.Name ?? node.Title);
         line.Children.Add(title);
         if (node.Streams.Count == 0)
             return line;
@@ -359,7 +359,7 @@ public sealed class LibraryPanel : UserControl
     /// <param name="Text">Everything the tree shows, to tell whether something changed.</param>
     private sealed record TreeContent(IReadOnlyList<LibraryRecord> Libraries, IReadOnlyList<ItemRecord> Items, Dictionary<string, string> Sources,
         HashSet<string> Transcoded, IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> Streams,
-        IReadOnlyDictionary<string, string> Lacking, string Text, string? Problem = null);
+        IReadOnlyDictionary<string, string> Lacking, IReadOnlyDictionary<string, string> Shown, string Text, string? Problem = null);
 
     private TreeContent Read()
     {
@@ -368,7 +368,7 @@ public sealed class LibraryPanel : UserControl
         Dictionary<string, string> sources;
         HashSet<string> transcoded;
         IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> streams;
-        IReadOnlyDictionary<string, string> lacking;
+        IReadOnlyDictionary<string, string> lacking, shown;
         try
         {
             libraries = _service.Store.ListLibraries();
@@ -377,19 +377,21 @@ public sealed class LibraryPanel : UserControl
             transcoded = App.Current.Transcode.Store.ListOutputs().Select(o => o.Sha256).ToHashSet();
             streams = App.Current.Transcode.Store.ListStreams();
             lacking = Storages.ArchiveFields.Missing(libraries, items, _service.Scrapes);
+            shown = Storages.ArchiveFields.Shown(libraries, items, _service.Scrapes);
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {
-            return new TreeContent([], [], [], [], new Dictionary<string, (string?, IReadOnlyList<StreamTag>)>(), new Dictionary<string, string>(), "", e.Message);
+            return new TreeContent([], [], [], [], new Dictionary<string, (string?, IReadOnlyList<StreamTag>)>(), new Dictionary<string, string>(),
+                new Dictionary<string, string>(), "", e.Message);
         }
 
         var text = JsonSerializer.Serialize(libraries) + string.Join('\n', items.Select(i => JsonSerializer.Serialize(new object?[]
         {
             i.Id, i.LibraryId, i.ParentId, i.Kind, i.Name, i.SortName, i.SortOrder, i.Number, i.StreamingStorageId, i.ArchiveFolder, i.DateModified,
             sources.GetValueOrDefault(i.Id), sources.TryGetValue(i.Id, out var file) && transcoded.Contains(file),
-            file != null && streams.TryGetValue(file, out var stream) ? stream.Tags : null, lacking.GetValueOrDefault(i.Id),
+            file != null && streams.TryGetValue(file, out var stream) ? stream.Tags : null, lacking.GetValueOrDefault(i.Id), shown.GetValueOrDefault(i.Id),
         })));
-        return new TreeContent(libraries, items, sources, transcoded, streams, lacking, text);
+        return new TreeContent(libraries, items, sources, transcoded, streams, lacking, shown, text);
     }
 
     /// <summary>Rebuilds the tree, keeping expanded nodes and the selection.</summary>
@@ -404,7 +406,7 @@ public sealed class LibraryPanel : UserControl
         if (content.Text == _shown)
             return;
         _shown = content.Text;
-        var (libraries, items, sources, transcoded, streams, lacking, _, _) = content;
+        var (libraries, items, sources, transcoded, streams, _, _, _, _) = content;
 
         var selectedKeys = SelectedNodes().Select(n => n.Key).ToHashSet();
         foreach (var node in Flatten(_roots))
@@ -423,7 +425,7 @@ public sealed class LibraryPanel : UserControl
         {
             var isNew = _knownLibraries.Add(library.Id);
             var node = new LibraryNode(library, null, null) { IsExpanded = _expanded.Contains(library.Id) || isNew };
-            AddChildren(node, library.Id, null, byParent, sources, streams, lacking);
+            AddChildren(node, library.Id, null, byParent, content);
             _roots.Add(node);
         }
         _empty.IsVisible = _roots.Count == 0;
@@ -439,8 +441,9 @@ public sealed class LibraryPanel : UserControl
     }
 
     private void AddChildren(LibraryNode parent, string libraryId, string? parentId, ILookup<(string, string?), ItemRecord> byParent,
-        Dictionary<string, string> sources, IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> streams, IReadOnlyDictionary<string, string> lacking)
+        TreeContent content)
     {
+        var (sources, streams) = (content.Sources, content.Streams);
         foreach (var item in byParent[(libraryId, parentId)])
         {
             var detail = item.Kind is ItemKind.Video or ItemKind.Audio && !sources.ContainsKey(item.Id) ? "无文件" : null;
@@ -448,10 +451,11 @@ public sealed class LibraryPanel : UserControl
             {
                 IsExpanded = _expanded.Contains(item.Id),
                 File = sources.GetValueOrDefault(item.Id),
-                Lacks = lacking.GetValueOrDefault(item.Id),
+                Lacks = content.Lacking.GetValueOrDefault(item.Id),
+                Shown = content.Shown.GetValueOrDefault(item.Id),
                 Streams = sources.TryGetValue(item.Id, out var source) && streams.TryGetValue(source, out var stream) ? stream.Tags : [],
             };
-            AddChildren(node, libraryId, item.Id, byParent, sources, streams, lacking);
+            AddChildren(node, libraryId, item.Id, byParent, content);
             parent.Children.Add(node);
         }
     }
@@ -585,6 +589,8 @@ public sealed class LibraryPanel : UserControl
                     var locations = dialog.Locations;
                     if (locations != library.Locations)
                         SetStreaming(() => _service.Store.SetLocations(library.Id, locations));
+                    if (dialog.NameField != library.NameField)
+                        _service.Store.SetNameField(library.Id, dialog.NameField);
                     if (dialog.ArchiveField != library.ArchiveField)
                         _service.Store.SetArchiveField(library.Id, dialog.ArchiveField);
                 });
@@ -902,7 +908,9 @@ public sealed class LibraryNode(LibraryRecord? library, ItemRecord? item, string
     public LibraryRecord? Library { get; } = library;
     public ItemRecord? Item { get; } = item;
     public string Key => Library?.Id ?? Item!.Id;
-    public string Title => Library?.Name ?? Item!.Name;
+    public string Title => Library?.Name ?? Shown ?? Item!.Name;
+    /// <summary>The value of the field the library shows its media by; null: the name.</summary>
+    public string? Shown { get; init; }
     public LayoutKind Kind => Library?.Id == LibraryStore.UnsortedId ? LayoutKind.Unsorted
         : Library != null || Item!.IsContainer ? LayoutKind.Media : LayoutKind.Video;
     public string? Detail { get; } = detail;

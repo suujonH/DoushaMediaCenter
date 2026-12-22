@@ -54,6 +54,29 @@ public static class ArchiveFields
             .ToDictionary(i => i.Id, i => set[i.LibraryId]);
     }
 
+    /// <summary>
+    /// What the media directly in a library are shown as (<see cref="LibraryRecord.NameField"/>), by item id; those shown by
+    /// their name are left out, also when they lack the field.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> Shown(IReadOnlyList<LibraryRecord> libraries, IReadOnlyList<ItemRecord> items, ScrapeStore scrapes)
+    {
+        var shown = new Dictionary<string, string>();
+        var videos = items.Where(i => i.Kind == ItemKind.Video && i.ParentId != null).ToLookup(i => i.ParentId!);
+        foreach (var group in libraries.Where(l => l.NameField != MetaFields.Title && l.Id != LibraryStore.UnsortedId).GroupBy(l => l.NameField))
+        {
+            if (MetaFields.Find(group.Key) is not { } field)
+                continue;
+            var stored = scrapes.ValuesOf(field.Key);
+            string? Of(ItemRecord item) => Text(field, stored.GetValueOrDefault(item.Id) ?? MetaFields.Values(item).GetValueOrDefault(field.Key));
+            var ids = group.Select(l => l.Id).ToHashSet();
+            foreach (var item in items.Where(i => i.ParentId == null && ids.Contains(i.LibraryId)))
+                // A movie also goes by the field of its video.
+                if ((Of(item) ?? (item.Kind == ItemKind.Collection && videos[item.Id].ToList() is [var only] ? Of(only) : null)) is { } text)
+                    shown[item.Id] = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        }
+        return shown;
+    }
+
     /// <summary>The fields to choose from: those the library's own items have, then those of all the others.</summary>
     public static IReadOnlyList<MetaField> Choices(LibraryRecord library, IReadOnlyList<ItemRecord> items, ScrapeStore scrapes)
     {
@@ -61,7 +84,7 @@ public static class ArchiveFields
         HashSet<string> Of(IEnumerable<ItemRecord> some) => some.SelectMany(i => stored[i.Id].Concat(MetaFields.Values(i).Keys)).ToHashSet();
         var own = Of(items.Where(i => i.LibraryId == library.Id));
         var all = Of(items);
-        all.UnionWith([MetaFields.Title, library.ArchiveField]);
+        all.UnionWith([MetaFields.Title, library.ArchiveField, library.NameField]);
         return MetaFields.All.Where(f => all.Contains(f.Key)).OrderBy(f => own.Contains(f.Key) ? 0 : 1).ToList();
     }
 

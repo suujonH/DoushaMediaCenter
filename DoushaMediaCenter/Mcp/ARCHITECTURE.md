@@ -67,7 +67,7 @@
 **关键列**：
 - `File`：`Uid`（随机、唯一，替换后不变，用于未分类归档命名与稳定标识）、`ArchiveStorageId / ArchivePath`（归档位置，只信 DB）、`OutputId`（当前播放用的产物，指向 `TranscodeOutput.Id`）。
 - `TranscodeOutput`：`Id = <jobId>-<attempt>`、`Sha256`、`StorageId`（产物所在的存储）、`Prefix`（`media/<jobId>-<attempt>/`；旧数据为 `media/<sha256>/`）、`Manifest`、`Retired`。同一内容可有多份产物，`File.OutputId` 指向当前的一份，新产物完成前继续用旧产物。
-- `Item.StreamingStorageId`：该媒体单独指定的流媒体存储（空 = 跟随媒体库）；`Library.StreamingStorageId`（v17，仅本地，不同步）：媒体库的流媒体位置；`Item.Number`：季号等序号，用于归档命名。`Item.ArchiveFolder`：该媒体在归档里的目录（相对归档根，`/` 分隔；空 = 以媒体名命名），仅本机，不同步。媒体库右键「归档目录…」设置，`ArchiveOrganizer` 随后把归档移过去，季文件夹和文件名规则不变。
+- `Item.StreamingStorageId`：该媒体单独指定的流媒体存储（空 = 跟随媒体库）；`Library.StreamingStorageId`（v17，仅本地，不同步）：媒体库的流媒体位置；`Item.Number`：季号等序号，用于归档命名。`Item.ArchiveFolder`：该媒体在归档里的目录（相对归档根，`/` 分隔；空 = 以媒体名命名），仅本机，不同步。媒体库右键「归档目录…」设置，`ArchiveOrganizer` 随后把归档移过去，季文件夹和文件名规则不变。`Library.NameField`（必填，默认 `Title`，仅本机，不同步）：库中的媒体在媒体库树里显示哪个字段，没有该字段的显示名称。
 - `TranscodeJob.SourceStorageId / OutputStorageId`：本次任务的源暂存存储与输出存储。
 
 库内任何资源只通过 MediaCenter 修改；MediaCenter 本地为准，断连后重新连上时先拉取远端在断连期间的变更（目前只有转码 Worker 的远端报告 `JobReport`，§11），再推送本地变更。

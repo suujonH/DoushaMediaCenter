@@ -38,8 +38,10 @@ public enum ImageType
 public sealed record LibraryLocations(string? Streaming = null, string? Image = null, string? Audio = null, string? Subtitle = null);
 
 /// <param name="ArchiveField">The metadata field its archived files are named after, see <see cref="Storages.ArchiveFields"/>. Not synced.</param>
+/// <param name="NameField">The metadata field its media are shown by in the library tree. Not synced.</param>
 public sealed record LibraryRecord(string Id, string Name, LibraryCategory Category, int SortOrder, string? StreamingStorageId = null,
-    string? ImageStorageId = null, string? AudioStorageId = null, string? SubtitleStorageId = null, string ArchiveField = Scraping.MetaFields.Title)
+    string? ImageStorageId = null, string? AudioStorageId = null, string? SubtitleStorageId = null, string ArchiveField = Scraping.MetaFields.Title,
+    string NameField = Scraping.MetaFields.Title)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public LibraryLocations Locations => new(StreamingStorageId, ImageStorageId, AudioStorageId, SubtitleStorageId);
@@ -82,7 +84,7 @@ public sealed class LibraryStore(ResourceDatabase database)
     /// <summary>The built-in 未分类 library; it is part of the resource.db template.</summary>
     public const string UnsortedId = "00000000-0000-4000-8000-000000000001";
 
-    private const string LibraryColumns = "Id, Name, Category, SortOrder, StreamingStorageId, ImageStorageId, AudioStorageId, SubtitleStorageId, ArchiveField";
+    private const string LibraryColumns = "Id, Name, Category, SortOrder, StreamingStorageId, ImageStorageId, AudioStorageId, SubtitleStorageId, ArchiveField, NameField";
 
     private const string ItemColumns =
         "Id, LibraryId, ParentId, Kind, Name, SortName, SortOrder, Overview, Year, PremiereDate, OfficialRating, " +
@@ -152,6 +154,12 @@ public sealed class LibraryStore(ResourceDatabase database)
     {
         RequireNotUnsorted(id);
         Execute("UPDATE Library SET ArchiveField = $field WHERE Id = $id", ("$id", id), ("$field", field));
+    }
+
+    public void SetNameField(string id, string field)
+    {
+        RequireNotUnsorted(id);
+        Execute("UPDATE Library SET NameField = $field WHERE Id = $id", ("$id", id), ("$field", field));
     }
 
     /// <summary>The library's picture (Primary: the cover); null when it has none.</summary>
@@ -690,7 +698,7 @@ public sealed class LibraryStore(ResourceDatabase database)
     private static LibraryRecord ReadLibrary(SqliteDataReader reader) =>
         new(reader.GetString(0), reader.GetString(1),
             Enum.TryParse<LibraryCategory>(reader.GetString(2), out var category) ? category : LibraryCategory.Mixed, reader.GetInt32(3),
-            Text(reader, 4), Text(reader, 5), Text(reader, 6), Text(reader, 7), reader.GetString(8));
+            Text(reader, 4), Text(reader, 5), Text(reader, 6), Text(reader, 7), reader.GetString(8), reader.GetString(9));
 
     private List<ItemRecord> QueryItems(string sql, params (string Name, object? Value)[] values)
     {

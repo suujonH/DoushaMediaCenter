@@ -83,6 +83,23 @@ public sealed class ArchiveFieldsTests : IDisposable
     }
 
     [Fact]
+    public void The_library_chooses_what_its_media_are_shown_as()
+    {
+        IReadOnlyDictionary<string, string> Shown() => ArchiveFields.Shown(_library.ListLibraries(), _library.ListAllItems(), _scrapes);
+        var with = Add(ItemKind.Collection, "有", null, null, (MetaFields.Number, "ABC-1"), (MetaFields.Overview, "一\n二"));
+        Add(ItemKind.Collection, "没有");
+        var movie = Add(ItemKind.Collection, "电影");
+        Add(ItemKind.Video, "v", movie.Id, null, (MetaFields.Number, "ABC-2"));
+        Assert.Equal(MetaFields.Title, _library.GetLibrary(_lib.Id)!.NameField);
+        Assert.Empty(Shown());
+        _library.SetNameField(_lib.Id, MetaFields.Number);
+        Assert.Equal(new Dictionary<string, string> { [with.Id] = "ABC-1", [movie.Id] = "ABC-2" }, Shown());
+        Assert.Equal(MetaFields.Title, _library.GetLibrary(_lib.Id)!.ArchiveField);
+        _library.SetNameField(_lib.Id, MetaFields.Overview);
+        Assert.Equal("一 二", Assert.Single(Shown()).Value);
+    }
+
+    [Fact]
     public void The_fields_of_the_librarys_own_media_come_first()
     {
         var other = _library.CreateLibrary("别的", LibraryCategory.Video);
