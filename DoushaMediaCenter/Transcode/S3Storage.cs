@@ -135,13 +135,13 @@ public sealed class S3Storage : IStorageClient, ISourceBucket
         };
         // The SDK raises this as it reads each chunk to send; blocking here paces all parts together.
         long counted = 0;
-        var started = DateTime.UtcNow;
+        var total = new FileInfo(path).Length;
+        using var meter = new TransferMeter((done, speed) =>
+            progress(done, total, $"{Size(done)} / {Size(total)} · {Size((long)speed)}/s"));
         request.UploadProgressEvent += (_, e) =>
         {
             Throttle.Upload.Wait(e.TransferredBytes - Interlocked.Exchange(ref counted, e.TransferredBytes), ct);
-            var seconds = Math.Max(0.001, (DateTime.UtcNow - started).TotalSeconds);
-            var speed = (long)(e.TransferredBytes / seconds);
-            progress(e.TransferredBytes, e.TotalBytes, $"{Size(e.TransferredBytes)} / {Size(e.TotalBytes)} · {Size(speed)}/s");
+            meter.Add(e.TransferredBytes, last: e.TransferredBytes >= total);
         };
         await transfer.UploadAsync(request, ct);
     }

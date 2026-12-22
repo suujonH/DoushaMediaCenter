@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
@@ -9,26 +8,29 @@ using DoushaMediaCenter.Tasks;
 namespace DoushaMediaCenter.Transcode;
 
 /// <summary>
-/// Writes a running stage's progress to its JobStage row (and so raises TranscodeStore.Changed) at most ~4 times a second.
-/// Speed is the average bytes per second since the stage started.
+/// Writes a running stage's progress and the bytes of its last second to its JobStage row (and so raises TranscodeStore.Changed)
+/// as <see cref="TransferMeter"/> reports them.
 /// </summary>
-internal sealed class StageReporter(TranscodeStore store, string jobId, JobStage stage, long total)
+internal sealed class StageReporter : IDisposable
 {
-    private readonly Stopwatch _clock = Stopwatch.StartNew();
-    private long _last = -1000;
+    private readonly TransferMeter _meter;
+    private long _of;
 
-    public TimeSpan Elapsed => _clock.Elapsed;
+    public StageReporter(TranscodeStore store, string jobId, JobStage stage, long total) =>
+        _meter = new TransferMeter((done, speed) =>
+        {
+            var of = Interlocked.Read(ref _of);
+            store.UpdateStageProgress(jobId, stage, of > 0 ? Math.Round(100.0 * done / of, 1) : null, speed, total);
+        });
 
     /// <param name="done">Bytes moved so far (may count a verify pass); <paramref name="of"/> is the matching total.</param>
     public void Report(long done, long of)
     {
-        var now = _clock.ElapsedMilliseconds;
-        if (now - _last < 250 && done < of)
-            return;
-        _last = now;
-        var speed = done / Math.Max(_clock.Elapsed.TotalSeconds, 0.001);
-        store.UpdateStageProgress(jobId, stage, of > 0 ? Math.Round(100.0 * done / of, 1) : null, speed, total);
+        Interlocked.Exchange(ref _of, of);
+        _meter.Add(done, last: done >= of);
     }
+
+    public void Dispose() => _meter.Dispose();
 }
 
 /// <summary>A task that runs one stage of a job; <see cref="Started"/> tells a cancel whether <c>ExecuteAsync</c> was ever entered.</summary>
@@ -75,7 +77,7 @@ public sealed class ArchiveTask(TranscodeStore store, FileStore files, Transcode
             if (localPath is null || !File.Exists(localPath))
                 throw new FileNotFoundException("本地文件不存在");
 
-            var reporter = new StageReporter(store, job.Id, JobStage.Archive, job.SourceSize);
+            using var reporter = new StageReporter(store, job.Id, JobStage.Archive, job.SourceSize);
             await client.PutFileAsync(localPath, key, job.Sha256, (done, total, text) =>
             {
                 progress.Report(total == 0 ? null : (double)done / total, text);
@@ -131,7 +133,7 @@ public sealed class UploadSourceTask(TranscodeStore store, TranscodeJobRecord jo
             var path = localPath is { } local && File.Exists(local) ? local
                 : archiveLocalPath is { } archived && File.Exists(archived) ? archived
                 : throw new FileNotFoundException("本地文件和归档副本都不存在，无法上传");
-            var reporter = new StageReporter(store, job.Id, JobStage.Bucket, job.SourceSize);
+            using var reporter = new StageReporter(store, job.Id, JobStage.Bucket, job.SourceSize);
             // Reading the source from the NAS archive counts against the download limit too.
             var fromArchive = path == archiveLocalPath;
             long counted = 0;
@@ -243,7 +245,7 @@ public static class Archive
         Action<long, long> progress, RateLimiter? limiter = null)
     {
         var buffer = new byte[4 << 20];
-        var clock = Stopwatch.StartNew();
+        using var meter = new TransferMeter((done, speed) => progress(done, (long)speed));
         long done = 0;
         int read;
         while ((read = await input.ReadAsync(buffer, cancellationToken)) > 0)
@@ -252,7 +254,7 @@ public static class Archive
                 await limiter.WaitAsync(read, cancellationToken);
             await handle(buffer, read);
             done += read;
-            progress(done, (long)(done / Math.Max(clock.Elapsed.TotalSeconds, 0.001)));
+            meter.Add(done, last: done >= total);
         }
     }
 

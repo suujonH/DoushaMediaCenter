@@ -484,7 +484,7 @@ public sealed class JobRow : INotifyPropertyChanged
         }
     }
 
-    /// <summary>The last second's when encoded here. The stage's own speed is an average, which the remaining time goes by.</summary>
+    /// <summary>The last second's. Only an encode's own speed is an average, which the remaining time goes by.</summary>
     public string SpeedText => Active switch
     {
         null => "",

@@ -92,12 +92,10 @@ internal sealed class AdoptUploadTask(AdoptionService owner, AdoptionRecord reco
             var total = paths.Sum(p => new FileInfo(p).Length);
             var files = new List<PackageFile>();
             long before = 0;
-            StageReporter? stage = null;
-            if (owner.Transcode.GpuOnly())
-            {
+            var staged = owner.Transcode.GpuOnly();
+            if (staged)
                 owner.Transcode.Store.SetStage(jobId, new StageRecord(JobStage.Process, StageState.Running, 0, Total: total));
-                stage = new StageReporter(owner.Transcode.Store, jobId, JobStage.Process, total);
-            }
+            using var stage = staged ? new StageReporter(owner.Transcode.Store, jobId, JobStage.Process, total) : null;
             owner.Store.HoldPartial(storage.Id, prefix);
             held = true;
             using var client = owner.Transcode.StorageFactory(storage);
