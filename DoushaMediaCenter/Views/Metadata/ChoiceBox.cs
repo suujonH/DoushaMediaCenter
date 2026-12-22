@@ -228,7 +228,8 @@ internal sealed class ChoiceBox : UserControl
         var value = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left };
         if (choice.Best)
         {
-            var best = new TextBlock { Text = "👍", FontSize = 12, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            var best = Controls.Icons.Of(Material.Icons.MaterialIconKind.ThumbUp, 14, Scrape.Ui.Amber);
+            (best.Margin, best.VerticalAlignment) = (new Thickness(6, 0, 0, 0), VerticalAlignment.Center);
             DockPanel.SetDock(best, Avalonia.Controls.Dock.Right);
             value.Children.Add(best);
         }

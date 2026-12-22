@@ -10,6 +10,8 @@ using Avalonia.Threading;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Scraping;
 using DoushaMediaCenter.Views.Scrape;
+using Material.Icons;
+using Material.Icons.Avalonia;
 
 namespace DoushaMediaCenter.Views.Metadata;
 
@@ -32,7 +34,7 @@ public sealed class MetadataForm : UserControl
     private readonly Dictionary<string, bool> _open = [];
 
     /// <summary>A category here and in the list, with what only shows while it is unfolded.</summary>
-    private sealed record Category(IReadOnlyList<FormField> Fields, Control Header, IReadOnlyList<Control> Bodies, IReadOnlyList<PathIcon> Arrows, PathIcon Check, Dictionary<FormField, PathIcon> Checks);
+    private sealed record Category(IReadOnlyList<FormField> Fields, Control Header, IReadOnlyList<Control> Bodies, IReadOnlyList<MaterialIcon> Arrows, MaterialIcon Check, Dictionary<FormField, MaterialIcon> Checks);
 
     public MetadataForm()
     {
@@ -148,11 +150,11 @@ public sealed class MetadataForm : UserControl
         Fold(name, _open[name]);
         ShowChecks(name);
 
-        static PathIcon Arrow() => new() { Width = 10, Height = 10, VerticalAlignment = VerticalAlignment.Center, [!ForegroundProperty] = ChoiceBox.Gray };
-        static PathIcon Check() => new() { Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Green, Data = Geometry.Parse(Ui.CheckPath) };
+        static MaterialIcon Arrow() => new() { IconSize = 18, VerticalAlignment = VerticalAlignment.Center, [!ForegroundProperty] = ChoiceBox.Gray };
+        static MaterialIcon Check() => new() { Kind = MaterialIconKind.Check, IconSize = 16, VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Green };
     }
 
-    private static Button Entry(string text, PathIcon check, double indent, Action go, FontWeight weight = FontWeight.Normal)
+    private static Button Entry(string text, MaterialIcon check, double indent, Action go, FontWeight weight = FontWeight.Normal)
     {
         var button = new Button
         {
@@ -170,7 +172,7 @@ public sealed class MetadataForm : UserControl
         foreach (var body in category.Bodies)
             body.IsVisible = open;
         foreach (var arrow in category.Arrows)
-            arrow.Data = Geometry.Parse(open ? "M5,8 L6.4,6.6 L12,12.2 L17.6,6.6 L19,8 L12,15 Z" : "M8,5 L15,12 L8,19 L6.6,17.6 L12.2,12 L6.6,6.4 Z");
+            arrow.Kind = open ? MaterialIconKind.ChevronDown : MaterialIconKind.ChevronRight;
     }
 
     private void ShowChecks(string name)
@@ -229,10 +231,10 @@ public sealed class MetadataForm : UserControl
         };
         hint.Tapped += (_, _) => box.Open();
         Grid.SetColumn(hint, 2);
-        var agreed = new PathIcon
+        var agreed = new MaterialIcon
         {
-            Width = 14, Height = 14, Margin = new Thickness(0, 9, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-            Foreground = Ui.Green, Data = Geometry.Parse(Ui.CheckPath),
+            Kind = MaterialIconKind.Check, IconSize = 18, Margin = new Thickness(0, 7, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Foreground = Ui.Green,
         };
         ToolTip.SetTip(agreed, "所有来源相同");
         Grid.SetColumn(agreed, 2);
@@ -334,7 +336,7 @@ public sealed class MetadataForm : UserControl
                 link.Tapped += (_, _) => _ = Library.ShellOpen.OpenAsync(url);
                 list.Children.Add(new DockPanel
                 {
-                    Height = 32, HorizontalSpacing = 8, Children = { Ui.Sign(Ui.CrossPath, "删除", () => Set(MetaFields.ToList(field.Value).Where(u => u != url))).Right(), link },
+                    Height = 32, HorizontalSpacing = 8, Children = { Ui.Sign(MaterialIconKind.Close, "删除", () => Set(MetaFields.ToList(field.Value).Where(u => u != url))).Right(), link },
                 });
             }
         }
@@ -354,11 +356,7 @@ public sealed class MetadataForm : UserControl
             {
                 Classes = { "remove" }, Padding = new Thickness(0), Width = 18, Height = 18, CornerRadius = new CornerRadius(3), IsTabStop = false,
                 VerticalAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
-                Content = new PathIcon
-                {
-                    Width = 10, Height = 10, [!ForegroundProperty] = ChoiceBox.Gray,
-                    Data = Geometry.Parse("M5.4,4 L12,10.6 L18.6,4 L20,5.4 L13.4,12 L20,18.6 L18.6,20 L12,13.4 L5.4,20 L4,18.6 L10.6,12 L4,5.4 Z"),
-                },
+                Content = new MaterialIcon { Kind = MaterialIconKind.Close, IconSize = 16, [!ForegroundProperty] = ChoiceBox.Gray },
             };
             ToolTip.SetTip(remove, "删除");
             remove.Click += async (_, _) => await RemoveAsync(field);

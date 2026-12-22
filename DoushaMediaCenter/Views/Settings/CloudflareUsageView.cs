@@ -19,12 +19,8 @@ public sealed class CloudflareUsageView : UserControl
     private readonly TextBlock _time = new() { FontSize = 12, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _refresh = new()
     {
-        Padding = new Thickness(6), Background = Brushes.Transparent,
-        Content = new PathIcon
-        {
-            Width = 14, Height = 14,
-            Data = Geometry.Parse("M17.65,6.35 C16.2,4.9 14.21,4 12,4 A8,8 0 1 0 19.73,14 H17.65 A6,6 0 1 1 12,6 C13.66,6 15.14,6.69 16.22,7.78 L13,11 H20 V4 Z"),
-        },
+        Padding = new Thickness(4), Background = Brushes.Transparent,
+        Content = Controls.Icons.Of(Material.Icons.MaterialIconKind.Refresh, 18),
     };
 
     public CloudflareUsageView(CloudflareUsageService usage)

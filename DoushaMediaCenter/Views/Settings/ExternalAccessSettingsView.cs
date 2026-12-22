@@ -49,7 +49,7 @@ public sealed class ExternalAccessSettingsView : UserControl
         {
             var cloud = new Button
             {
-                Content = "☁",
+                Content = Controls.Icons.Of(Material.Icons.MaterialIconKind.CloudOutline, 18),
                 FontSize = 16,
                 Padding = new Thickness(10, 2),
                 Opacity = storage.AccessMode == AccessMode.None ? 0.35 : 1,

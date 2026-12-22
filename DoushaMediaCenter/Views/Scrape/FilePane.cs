@@ -168,7 +168,7 @@ internal sealed class FilePane : UserControl
         return Track(new StackPanel
         {
             Spacing = 4,
-            Children = { new DockPanel { HorizontalSpacing = 6, Children = { Ui.Sign(Ui.CrossPath, "移除", () => Change(() => _plan.Remove(file))).Right(), name } }, line },
+            Children = { new DockPanel { HorizontalSpacing = 6, Children = { Ui.Sign(Material.Icons.MaterialIconKind.Close, "移除", () => Change(() => _plan.Remove(file))).Right(), name } }, line },
         }, () =>
         {
             numbers.IsVisible = _plan.HasEpisodes && file.Kind == ItemKind.Video;

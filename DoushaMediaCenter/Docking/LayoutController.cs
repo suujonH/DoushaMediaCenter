@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using DoushaMediaCenter.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Dock.Model.Controls;
@@ -12,8 +13,6 @@ namespace DoushaMediaCenter.Docking;
 /// </summary>
 public sealed class LayoutController(IFactory factory, IRootDock root)
 {
-    private static readonly Geometry CheckGeometry = Geometry.Parse("M1.5,6.5 L4.5,9.5 L10.5,2.5");
-
     private readonly List<(IDockable Dockable, string Category, string Name)> _panels = [];
 
     public event Action<IDockable>? PanelClosed;
@@ -76,24 +75,11 @@ public sealed class LayoutController(IFactory factory, IRootDock root)
         {
             if (item.Tag is IDockable dockable)
                 // An empty box keeps the check column when unchecked, so item text stays aligned.
-                item.Icon = IsOpen(dockable) ? CreateCheck(item) : new Border { Width = 12, Height = 12 };
+                item.Icon = IsOpen(dockable) ? CreateCheck() : new Border { Width = 16, Height = 16 };
             else
                 RefreshChecks(item);
         }
     }
 
-    private static Control CreateCheck(MenuItem owner)
-    {
-        var path = new Avalonia.Controls.Shapes.Path
-        {
-            Data = CheckGeometry,
-            Width = 12,
-            Height = 12,
-            StrokeThickness = 1.5,
-            StrokeLineCap = PenLineCap.Round,
-            StrokeJoin = PenLineJoin.Round,
-        };
-        path[!Avalonia.Controls.Shapes.Shape.StrokeProperty] = owner[!TemplatedControl.ForegroundProperty];
-        return path;
-    }
+    private static Control CreateCheck() => Icons.Of(Material.Icons.MaterialIconKind.Check);
 }

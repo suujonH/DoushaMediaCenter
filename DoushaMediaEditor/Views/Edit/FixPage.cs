@@ -55,9 +55,9 @@ public sealed class FixPage : UserControl, IEditPage
     private readonly Button _matchesButton = new() { Content = "匹配选区", Padding = new Thickness(16, 5) };
     private MatchWindow? _matchWindow;
     private SelectionSlot? _watched;
-    private readonly Button _prevFrame = new() { Content = "|◀", Width = 48, Height = 32, Focusable = false };
-    private readonly Button _play = new() { Content = "▶", Width = 48, Height = 32, Focusable = false, Classes = { "accent" } };
-    private readonly Button _nextFrame = new() { Content = "▶|", Width = 48, Height = 32, Focusable = false };
+    private readonly Button _prevFrame = new() { Content = Icons.Of(Material.Icons.MaterialIconKind.SkipPrevious, 20), Width = 48, Height = 32, Focusable = false };
+    private readonly Button _play = new() { Content = Icons.Of(Material.Icons.MaterialIconKind.Play, 20), Width = 48, Height = 32, Focusable = false, Classes = { "accent" } };
+    private readonly Button _nextFrame = new() { Content = Icons.Of(Material.Icons.MaterialIconKind.SkipNext, 20), Width = 48, Height = 32, Focusable = false };
     private readonly TextBlock _time = new()
     {
         VerticalAlignment = VerticalAlignment.Center, Text = "00:00:00.000 / 00:00:00.000", Margin = new Thickness(8, 0, 0, 0),
@@ -66,8 +66,8 @@ public sealed class FixPage : UserControl, IEditPage
     private readonly StackPanel _playbar = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     // Zoom of the picture: 100%..800% in 25% steps, around the mouse; right-drag pans while zoomed.
     private const int MinZoom = 100, MaxZoom = 800, ZoomStep = 25;
-    private readonly Button _zoomOut = new() { Content = "−", Width = 40, Height = 32, Focusable = false };
-    private readonly Button _zoomIn = new() { Content = "+", Width = 40, Height = 32, Focusable = false };
+    private readonly Button _zoomOut = new() { Content = Icons.Of(Material.Icons.MaterialIconKind.Minus, 20), Width = 40, Height = 32, Focusable = false };
+    private readonly Button _zoomIn = new() { Content = Icons.Of(Material.Icons.MaterialIconKind.Plus, 20), Width = 40, Height = 32, Focusable = false };
     private readonly TextBlock _zoomText = new() { Text = "100%", MinWidth = 48, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _resetView = new() { Content = "重置视图", Height = 32, Padding = new Thickness(12, 0), Focusable = false, IsVisible = false };
     private readonly Panel _videoArea = new() { Background = Brushes.Black, ClipToBounds = true };
@@ -561,7 +561,7 @@ public sealed class FixPage : UserControl, IEditPage
             _pendingSeek = null;
             _player.Seek(TimeSpan.FromSeconds(p.At));
         }
-        _play.Content = state.IsLoaded && !state.IsPaused ? "⏸" : "▶";
+        ((Material.Icons.Avalonia.MaterialIcon)_play.Content!).Kind = state.IsLoaded && !state.IsPaused ? Material.Icons.MaterialIconKind.Pause : Material.Icons.MaterialIconKind.Play;
         var duration = state.Duration.TotalSeconds;
         var position = state.Position.TotalSeconds;
         _time.Text = $"{Format(position)} / {Format(duration)}";

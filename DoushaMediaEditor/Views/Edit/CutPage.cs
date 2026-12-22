@@ -40,16 +40,16 @@ public sealed class CutPage : UserControl, IEditPage
         VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
     };
     private readonly TextBlock _summary = new() { Opacity = 0.7, Margin = new Thickness(2, 6, 0, 0), TextWrapping = TextWrapping.Wrap };
-    private readonly Button _prevFrame = new() { Content = "|◀", Width = 48, Height = 32, Focusable = false };
-    private readonly Button _play = new() { Content = "▶", Width = 48, Height = 32, Focusable = false, Classes = { "accent" } };
-    private readonly Button _nextFrame = new() { Content = "▶|", Width = 48, Height = 32, Focusable = false };
+    private readonly Button _prevFrame = new() { Content = Icons.Of(Material.Icons.MaterialIconKind.SkipPrevious, 20), Width = 48, Height = 32, Focusable = false };
+    private readonly Button _play = new() { Content = Icons.Of(Material.Icons.MaterialIconKind.Play, 20), Width = 48, Height = 32, Focusable = false, Classes = { "accent" } };
+    private readonly Button _nextFrame = new() { Content = Icons.Of(Material.Icons.MaterialIconKind.SkipNext, 20), Width = 48, Height = 32, Focusable = false };
     private readonly TextBlock _time = new()
     {
         VerticalAlignment = VerticalAlignment.Center, Text = "00:00:00.000 / 00:00:00.000", Margin = new Thickness(8, 0, 0, 0),
         FontFamily = new FontFamily("Consolas, Cascadia Mono, monospace"),
     };
-    private readonly Button _prevCut = new() { Content = "←", Width = 48, Height = 32, Focusable = false };
-    private readonly Button _nextCut = new() { Content = "→", Width = 48, Height = 32, Focusable = false };
+    private readonly Button _prevCut = new() { Content = Icons.Of(Material.Icons.MaterialIconKind.ArrowLeft, 20), Width = 48, Height = 32, Focusable = false };
+    private readonly Button _nextCut = new() { Content = Icons.Of(Material.Icons.MaterialIconKind.ArrowRight, 20), Width = 48, Height = 32, Focusable = false };
     private readonly TextBlock _cutText = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _playbar = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly Button _markIn = new() { Content = "起点", Padding = new Thickness(16, 5), Focusable = false };
@@ -200,7 +200,7 @@ public sealed class CutPage : UserControl, IEditPage
         var detail = new TextBlock { Text = Short(item.End - item.Start), FontSize = 11, Opacity = 0.7 };
         var close = new Button
         {
-            Content = "✕", FontSize = 11, Padding = new Thickness(4, 0), MinHeight = 0, MinWidth = 0,
+            Content = Icons.Of(Material.Icons.MaterialIconKind.Close, 16), Padding = new Thickness(2), MinHeight = 0, MinWidth = 0,
             Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center,
         };
         close.Click += (_, _) => RemoveRange(item);
@@ -347,7 +347,7 @@ public sealed class CutPage : UserControl, IEditPage
             _pendingSeek = null;
             _player.Seek(TimeSpan.FromSeconds(p.At));
         }
-        _play.Content = state.IsLoaded && !state.IsPaused ? "⏸" : "▶";
+        ((Material.Icons.Avalonia.MaterialIcon)_play.Content!).Kind = state.IsLoaded && !state.IsPaused ? Material.Icons.MaterialIconKind.Pause : Material.Icons.MaterialIconKind.Play;
         var position = state.Position.TotalSeconds;
         _time.Text = $"{Format(position)} / {Format(state.Duration.TotalSeconds)}";
         _timeline.Position = position;

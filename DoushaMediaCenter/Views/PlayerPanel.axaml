@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:mi="using:Material.Icons.Avalonia"
              xmlns:controls="using:DoushaMediaCenter.Controls"
              mc:Ignorable="d" d:DesignWidth="960" d:DesignHeight="600"
              x:Class="DoushaMediaCenter.Views.PlayerPanel"
@@ -38,11 +39,11 @@
         <Style Selector="Button.transport:pressed /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource TransportPressed}" />
         </Style>
-        <Style Selector="Button.transport Path">
-            <Setter Property="Fill" Value="{DynamicResource TransportForeground}" />
+        <Style Selector="Button.transport mi|MaterialIcon">
+            <Setter Property="Foreground" Value="{DynamicResource TransportForeground}" />
         </Style>
-        <Style Selector="Button.transport:disabled Path">
-            <Setter Property="Fill" Value="{DynamicResource TransportForegroundDisabled}" />
+        <Style Selector="Button.transport:disabled mi|MaterialIcon">
+            <Setter Property="Foreground" Value="{DynamicResource TransportForegroundDisabled}" />
         </Style>
     </UserControl.Styles>
     <Grid RowDefinitions="*,Auto">
@@ -61,7 +62,7 @@
             <!-- Play / pause just switched: the new state, fading out after a second. -->
             <Border x:Name="FlashIcon" Width="72" Height="72" CornerRadius="36" Background="#80000000" Opacity="0"
                     HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
-                <PathIcon x:Name="FlashGlyph" Width="32" Height="32" Foreground="White" />
+                <mi:MaterialIcon x:Name="FlashGlyph" IconSize="44" Foreground="White" />
             </Border>
 
             <!-- Highlight while a file is dragged over the window. -->
@@ -75,8 +76,7 @@
             <Button x:Name="PlayPauseButton" Classes="transport" Focusable="False" Margin="8"
                     Width="40" Height="40" CornerRadius="20" Padding="0"
                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
-                <!-- Fixed 24x24 coordinates (no stretch) so the play triangle keeps its optical offset. -->
-                <Path x:Name="PlayPauseIcon" Width="24" Height="24" Stretch="None" />
+                <mi:MaterialIcon x:Name="PlayPauseIcon" Kind="Play" IconSize="28" />
             </Button>
             <Slider Grid.Column="1" x:Name="PositionSlider" Focusable="False"
                     Minimum="0" Maximum="1" VerticalAlignment="Center" Margin="4,0" />

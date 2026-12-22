@@ -185,7 +185,7 @@ public sealed class EditWindow : ChromeWindow
         var name = new TextBlock { Text = entry.Name, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         var close = new Button
         {
-            Content = "✕", FontSize = 11, Padding = new Thickness(4, 0), MinHeight = 0, MinWidth = 0, Focusable = false,
+            Content = Icons.Of(Material.Icons.MaterialIconKind.Close, 16), Padding = new Thickness(2), MinHeight = 0, MinWidth = 0, Focusable = false,
             Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center,
         };
         close.Click += (_, _) => Remove(entry);

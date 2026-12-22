@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:tasks="using:DoushaMediaCenter.Tasks"
+             xmlns:mi="using:Material.Icons.Avalonia"
              xmlns:views="using:DoushaMediaCenter.Views"
              x:Class="DoushaMediaCenter.Views.TasksPanel"
              x:DataType="tasks:TaskBoard">
@@ -8,7 +9,7 @@
         <Style Selector="ToggleButton.expander">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="6" />
+            <Setter Property="Padding" Value="1" />
             <Setter Property="Margin" Value="0,0,4,0" />
         </Style>
         <!-- The theme paints checked/hovered toggles with the accent; keep the chevron plain. -->
@@ -16,7 +17,7 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseHighBrush}" />
         </Style>
-        <Style Selector="ToggleButton.expander:checked Path">
+        <Style Selector="ToggleButton.expander:checked Panel.turn">
             <Setter Property="RenderTransform" Value="rotate(90deg)" />
         </Style>
     </UserControl.Styles>
@@ -75,8 +76,7 @@
                                     BorderThickness="0,0,0,1">
                                 <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
                                     <ToggleButton x:Name="Expander" Classes="expander" IsChecked="{Binding IsExpanded, Mode=TwoWay}" VerticalAlignment="Center">
-                                        <Path Data="M 0,0 L 5,4 L 0,8 Z" Fill="{DynamicResource SystemControlForegroundBaseMediumBrush}"
-                                              Width="5" Height="8" Stretch="Fill" />
+                                        <Panel Classes="turn"><mi:MaterialIcon Kind="ChevronRight" IconSize="18" Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" /></Panel>
                                     </ToggleButton>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                                         <Border Padding="5,0" CornerRadius="3" VerticalAlignment="Center"

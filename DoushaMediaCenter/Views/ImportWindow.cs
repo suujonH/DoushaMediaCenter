@@ -393,12 +393,10 @@ public sealed class ImportWindow : ChromeWindow
         spinner.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsWorking)));
         Grid.SetColumn(spinner, 2);
         // Takes the spinner's place once an encode is set.
-        var done = new Avalonia.Controls.Shapes.Path
-        {
-            Data = Geometry.Parse("M2,8.5 L6.5,13 L14,4"), Stroke = new SolidColorBrush(Color.Parse("#22A55B")), StrokeThickness = 2,
-            StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round, Width = 16, Height = 16, IsHitTestVisible = false,
-            Margin = new Avalonia.Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center,
-        };
+        var done = Icons.Of(Material.Icons.MaterialIconKind.Check, 20, new SolidColorBrush(Color.Parse("#22A55B")));
+        done.IsHitTestVisible = false;
+        done.Margin = new Avalonia.Thickness(6, 0, 0, 0);
+        done.VerticalAlignment = VerticalAlignment.Center;
         done.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsDone)));
         Grid.SetColumn(done, 2);
         var left = new StackPanel { Spacing = 1, Children = { name, tags, result, status, bar } };

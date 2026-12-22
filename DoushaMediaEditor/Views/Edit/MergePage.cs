@@ -1,6 +1,7 @@
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
+using DoushaMediaCenter.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -157,9 +158,9 @@ public sealed class MergePage : UserControl
             Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                Small("↑", "上移", index > 0, () => Move(index, index - 1)),
-                Small("↓", "下移", index < _items.Count - 1, () => Move(index, index + 1)),
-                Small("✕", "移出列表", true, () => Remove(item.Path)),
+                Small(Material.Icons.MaterialIconKind.ArrowUp, "上移", index > 0, () => Move(index, index - 1)),
+                Small(Material.Icons.MaterialIconKind.ArrowDown, "下移", index < _items.Count - 1, () => Move(index, index + 1)),
+                Small(Material.Icons.MaterialIconKind.Close, "移出列表", true, () => Remove(item.Path)),
             },
         };
         Grid.SetColumn(text, 1);
@@ -169,9 +170,9 @@ public sealed class MergePage : UserControl
         return new Border { Padding = new Thickness(12, 8), CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(Colors.Gray, 0.12), Child = row };
     }
 
-    private Button Small(string text, string tip, bool enabled, Action click)
+    private Button Small(Material.Icons.MaterialIconKind icon, string tip, bool enabled, Action click)
     {
-        var button = new Button { Content = text, Padding = new Thickness(8, 3), Background = Brushes.Transparent, Focusable = false, IsEnabled = enabled && !Busy };
+        var button = new Button { Content = Icons.Of(icon), Padding = new Thickness(6, 4), Background = Brushes.Transparent, Focusable = false, IsEnabled = enabled && !Busy };
         ToolTip.SetTip(button, tip);
         button.Click += (_, _) => click();
         return button;

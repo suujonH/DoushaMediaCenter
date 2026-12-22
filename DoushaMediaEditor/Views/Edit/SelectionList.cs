@@ -169,7 +169,7 @@ public sealed class SelectionList : UserControl
             {
                 var close = new Button
                 {
-                    Content = "✕", FontSize = 11, Padding = new Thickness(4, 0), MinHeight = 0, MinWidth = 0,
+                    Content = Icons.Of(Material.Icons.MaterialIconKind.Close, 16), Padding = new Thickness(2), MinHeight = 0, MinWidth = 0,
                     Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Right,
                     VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -4, -4, 0),
                 };

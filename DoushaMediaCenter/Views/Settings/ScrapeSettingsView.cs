@@ -68,11 +68,7 @@ public sealed class ScrapeSettingsView : UserControl
         {
             Padding = new Thickness(4), Background = Avalonia.Media.Brushes.Transparent,
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
-            Content = new PathIcon
-            {
-                Width = 12, Height = 12, Foreground = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#3B82F6")),
-                Data = Avalonia.Media.Geometry.Parse("M14,3 H21 V10 H19 V6.4 L10.4,15 L9,13.6 L17.6,5 H14 Z M3,5 H11 V7 H5 V19 H17 V13 H19 V21 H3 Z"),
-            },
+            Content = Controls.Icons.Of(Material.Icons.MaterialIconKind.OpenInNew, 16, new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#3B82F6"))),
         };
         ToolTip.SetTip(button, tip);
         button.Click += (_, _) =>

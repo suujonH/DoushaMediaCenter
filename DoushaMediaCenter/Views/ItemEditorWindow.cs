@@ -290,7 +290,7 @@ public sealed class ItemEditorWindow : ChromeWindow
                 Spacing = 2,
                 Children =
                 {
-                    new DockPanel { Children = { Ui.Sign(Ui.CrossPath, "移除", () => SetSources(_sources.Where(s => s.SourceKey != source.SourceKey).ToList())).Right(), name } },
+                    new DockPanel { Children = { Ui.Sign(Material.Icons.MaterialIconKind.Close, "移除", () => SetSources(_sources.Where(s => s.SourceKey != source.SourceKey).ToList())).Right(), name } },
                     Ui.Gray(source.ProviderId),
                 },
             };

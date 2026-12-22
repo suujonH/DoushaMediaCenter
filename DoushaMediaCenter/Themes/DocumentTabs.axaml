@@ -3,6 +3,7 @@
                     xmlns:dmc="using:Dock.Model.Controls"
                     xmlns:core="using:Dock.Model.Core"
                     xmlns:converters="using:Dock.Avalonia.Converters"
+                    xmlns:mi="using:Material.Icons.Avalonia"
                     x:CompileBindings="True">
 
     <!-- Tab close button like VS Code: a dot while the panel has unsaved changes, the × when hovered (or no changes). -->
@@ -33,10 +34,8 @@
                 </MultiBinding>
             </Button.IsVisible>
             <Panel>
-                <Path x:Name="PART_ClosePath" Classes="tabclose"
-                      Margin="{DynamicResource DockTabContentMargin}" Stretch="Uniform" UseLayoutRounding="False"
-                      Data="{DynamicResource DockIconCloseGeometry}"
-                      Fill="{Binding $parent[DocumentTabStripItem].Foreground}" />
+                <mi:MaterialIcon Classes="tabclose" Kind="Close" IconSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                 Foreground="{Binding $parent[DocumentTabStripItem].Foreground}" />
                 <Ellipse Classes="tabdot" Width="8" Height="8" HorizontalAlignment="Center" VerticalAlignment="Center"
                          Fill="{Binding $parent[DocumentTabStripItem].Foreground}" />
             </Panel>
@@ -47,7 +46,7 @@
                 <Style Selector="Button.modified:not(:pointerover) Ellipse.tabdot">
                     <Setter Property="IsVisible" Value="True" />
                 </Style>
-                <Style Selector="Button.modified:not(:pointerover) Path.tabclose">
+                <Style Selector="Button.modified:not(:pointerover) mi|MaterialIcon.tabclose">
                     <Setter Property="Opacity" Value="0" />
                 </Style>
             </Button.Styles>

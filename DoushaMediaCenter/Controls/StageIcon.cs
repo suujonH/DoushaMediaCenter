@@ -6,6 +6,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DoushaMediaCenter.Data;
+using Material.Icons;
 
 namespace DoushaMediaCenter.Controls;
 
@@ -39,15 +40,11 @@ public sealed class StageIcon : Control
         new SolidColorBrush(Color.Parse("#EC4899")), // process
     ];
 
-    // 16x16 outline glyphs.
-    private static readonly Geometry[] Glyphs =
-    [
-        Geometry.Parse("M2,4 H14 V7 H2 Z M3,7 V13 H13 V7 M6.5,9.5 H9.5"),
-        Geometry.Parse("M4,3 H12 V14 H4 Z M6.5,2 H9.5 V4 H6.5 Z M6,9 L7.5,10.5 L10.5,7"),
-        Geometry.Parse("M4.5,12 A3,3 0 0 1 4.5,6 A4,4 0 0 1 12,5.5 A3,3 0 0 1 11.5,12 M8,13 V8 M6,9.8 L8,7.8 L10,9.8"),
-        Geometry.Parse("M2,3 H14 V13 H2 Z M5,3 V13 M11,3 V13 M2,6 H5 M2,10 H5 M11,6 H14 M11,10 H14"),
-        Geometry.Parse("M2,3 H14 V7 H2 Z M2,9 H14 V13 H2 Z M4.5,5 H5 M4.5,11 H5"),
-    ];
+    private static readonly Geometry[] Glyphs = new[]
+    {
+        MaterialIconKind.ArchiveOutline, MaterialIconKind.ClipboardCheckOutline, MaterialIconKind.CloudUploadOutline, MaterialIconKind.MovieOutline, MaterialIconKind.PackageVariantClosed,
+    }.Select(Icons.PathOf).ToArray();
+    private static readonly Geometry Cross = Icons.PathOf(MaterialIconKind.CloseThick), Pause = Icons.PathOf(MaterialIconKind.PauseCircle);
 
     private DispatcherTimer? _spin;
 
@@ -104,16 +101,14 @@ public sealed class StageIcon : Control
         switch (state)
         {
             case StageState.NotStarted:
-                DrawGlyph(context, Grey, 0.4, 14);
+                DrawGlyph(context, Grey, 0.4, 18);
                 break;
             case StageState.Done:
-                DrawGlyph(context, StageBrushes[(int)Stage], 1, 14);
+                DrawGlyph(context, StageBrushes[(int)Stage], 1, 18);
                 break;
             case StageState.Failed:
-                DrawGlyph(context, Grey, 0.7, 14);
-                var cross = new Pen(Red, 2, lineCap: PenLineCap.Round);
-                context.DrawLine(cross, new Point(16, 16), new Point(24, 24));
-                context.DrawLine(cross, new Point(24, 16), new Point(16, 24));
+                DrawGlyph(context, Grey, 0.7, 18);
+                Draw(context, Cross, Red, new Rect(14, 14, 14, 14));
                 break;
             default:
                 DrawRing(context, center, radius, state == StageState.Paused);
@@ -123,11 +118,15 @@ public sealed class StageIcon : Control
 
     private void DrawGlyph(DrawingContext context, IBrush brush, double opacity, double size)
     {
-        var scale = size / 16;
-        var offset = (Size - size) / 2;
-        using (context.PushOpacity(opacity))
-        using (context.PushTransform(Matrix.CreateScale(scale, scale) * Matrix.CreateTranslation(offset, offset)))
-            context.DrawGeometry(null, new Pen(brush, 1.4 / scale, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round), Glyphs[(int)Stage]);
+        using var _ = context.PushOpacity(opacity);
+        Draw(context, Glyphs[(int)Stage], brush, new Rect((Size - size) / 2, (Size - size) / 2, size, size));
+    }
+
+    /// <summary>The library's canvas is 24×24.</summary>
+    private static void Draw(DrawingContext context, Geometry icon, IBrush brush, Rect at)
+    {
+        using var _ = context.PushTransform(Matrix.CreateScale(at.Width / 24, at.Height / 24) * Matrix.CreateTranslation(at.X, at.Y));
+        context.DrawGeometry(brush, null, icon);
     }
 
     private void DrawRing(DrawingContext context, Point center, double radius, bool paused)
@@ -158,15 +157,14 @@ public sealed class StageIcon : Control
         }
         else
         {
-            DrawGlyph(context, brush, 1, 10);
+            DrawGlyph(context, brush, 1, 14);
         }
 
         if (paused)
         {
             // Small pause badge at the lower right.
-            context.DrawEllipse(Red, null, new Point(23, 23), 4.5, 4.5);
-            context.DrawRectangle(Brushes.White, null, new Rect(21.4, 20.8, 1.2, 4.4));
-            context.DrawRectangle(Brushes.White, null, new Rect(23.6, 20.8, 1.2, 4.4));
+            context.DrawEllipse(Brushes.White, null, new Point(22, 22), 4.5, 4.5);
+            Draw(context, Pause, Red, new Rect(15.5, 15.5, 13, 13));
         }
     }
 

@@ -1,6 +1,7 @@
 <ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:controls="using:DoushaMediaCenter.Controls"
+                    xmlns:mi="using:Material.Icons.Avalonia"
                     xmlns:dockmodel="clr-namespace:Dock.Model.Controls;assembly=Dock.Model">
 
     <ResourceDictionary.ThemeDictionaries>
@@ -34,7 +35,7 @@
     <SolidColorBrush x:Key="ChromeCloseHover" Color="#C42B1C" />
     <SolidColorBrush x:Key="ChromeClosePressed" Color="#C83C30" />
 
-    <!-- Caption button: flat, 46x32 like the native ones, glyph drawn with a 1px stroke. -->
+    <!-- Caption button: flat, 46x32 like the native ones. -->
     <ControlTheme x:Key="ChromeCaptionButton" TargetType="Button">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseHighBrush}" />
@@ -97,17 +98,17 @@
                                             WindowDecorationProperties.ElementRole="User">
                                     <Button Name="PART_MinimizeButton" Theme="{StaticResource ChromeCaptionButton}"
                                             IsVisible="{TemplateBinding CanMinimize}">
-                                        <Path Classes="glyph" Data="M0,5.5 H10" />
+                                        <mi:MaterialIcon Kind="Minus" IconSize="16" />
                                     </Button>
                                     <Button Name="PART_MaximizeButton" Theme="{StaticResource ChromeCaptionButton}"
                                             IsVisible="{TemplateBinding CanMaximize}">
                                         <Panel>
-                                            <Path Classes="glyph" Name="PART_MaximizeGlyph" Data="M0.5,0.5 H9.5 V9.5 H0.5 Z" />
-                                            <Path Classes="glyph" Name="PART_RestoreGlyph" Data="M2.5,0.5 H9.5 V7.5 M0.5,2.5 H7.5 V9.5 H0.5 Z" IsVisible="False" />
+                                            <mi:MaterialIcon Name="PART_MaximizeGlyph" Kind="CropSquare" IconSize="16" />
+                                            <mi:MaterialIcon Name="PART_RestoreGlyph" Kind="CheckboxMultipleBlankOutline" IconSize="14" IsVisible="False" />
                                         </Panel>
                                     </Button>
                                     <Button Name="PART_CloseButton" Classes="close" Theme="{StaticResource ChromeCaptionButton}">
-                                        <Path Classes="glyph" Data="M0.5,0.5 L9.5,9.5 M9.5,0.5 L0.5,9.5" />
+                                        <mi:MaterialIcon Kind="Close" IconSize="16" />
                                     </Button>
                                 </StackPanel>
                             </Grid>
@@ -122,17 +123,10 @@
                 </Panel>
             </ControlTemplate>
         </Setter>
-        <Style Selector="^ /template/ Path.glyph">
-            <Setter Property="Stroke" Value="{Binding $parent[Button].Foreground}" />
-            <Setter Property="StrokeThickness" Value="1" />
-            <Setter Property="Width" Value="10" />
-            <Setter Property="Height" Value="10" />
-            <Setter Property="Stretch" Value="None" />
-        </Style>
-        <Style Selector="^:maximized /template/ Path#PART_MaximizeGlyph">
+        <Style Selector="^:maximized /template/ mi|MaterialIcon#PART_MaximizeGlyph">
             <Setter Property="IsVisible" Value="False" />
         </Style>
-        <Style Selector="^:maximized /template/ Path#PART_RestoreGlyph">
+        <Style Selector="^:maximized /template/ mi|MaterialIcon#PART_RestoreGlyph">
             <Setter Property="IsVisible" Value="True" />
         </Style>
     </ControlTheme>
@@ -181,17 +175,17 @@
                                             WindowDecorationProperties.ElementRole="User">
                                     <Button Name="PART_MinimizeButton" Theme="{StaticResource ChromeCaptionButton}"
                                             IsVisible="{TemplateBinding CanMinimize}">
-                                        <Path Classes="glyph" Data="M0,5.5 H10" />
+                                        <mi:MaterialIcon Kind="Minus" IconSize="16" />
                                     </Button>
                                     <Button Name="PART_MaximizeButton" Theme="{StaticResource ChromeCaptionButton}"
                                             IsVisible="{TemplateBinding CanMaximize}">
                                         <Panel>
-                                            <Path Classes="glyph" Name="PART_MaximizeGlyph" Data="M0.5,0.5 H9.5 V9.5 H0.5 Z" />
-                                            <Path Classes="glyph" Name="PART_RestoreGlyph" Data="M2.5,0.5 H9.5 V7.5 M0.5,2.5 H7.5 V9.5 H0.5 Z" IsVisible="False" />
+                                            <mi:MaterialIcon Name="PART_MaximizeGlyph" Kind="CropSquare" IconSize="16" />
+                                            <mi:MaterialIcon Name="PART_RestoreGlyph" Kind="CheckboxMultipleBlankOutline" IconSize="14" IsVisible="False" />
                                         </Panel>
                                     </Button>
                                     <Button Name="PART_CloseButton" Classes="close" Theme="{StaticResource ChromeCaptionButton}">
-                                        <Path Classes="glyph" Data="M0.5,0.5 L9.5,9.5 M9.5,0.5 L0.5,9.5" />
+                                        <mi:MaterialIcon Kind="Close" IconSize="16" />
                                     </Button>
                                 </StackPanel>
                             </Grid>
@@ -206,17 +200,10 @@
                 </Panel>
             </ControlTemplate>
         </Setter>
-        <Style Selector="^ /template/ Path.glyph">
-            <Setter Property="Stroke" Value="{Binding $parent[Button].Foreground}" />
-            <Setter Property="StrokeThickness" Value="1" />
-            <Setter Property="Width" Value="10" />
-            <Setter Property="Height" Value="10" />
-            <Setter Property="Stretch" Value="None" />
-        </Style>
-        <Style Selector="^:maximized /template/ Path#PART_MaximizeGlyph">
+        <Style Selector="^:maximized /template/ mi|MaterialIcon#PART_MaximizeGlyph">
             <Setter Property="IsVisible" Value="False" />
         </Style>
-        <Style Selector="^:maximized /template/ Path#PART_RestoreGlyph">
+        <Style Selector="^:maximized /template/ mi|MaterialIcon#PART_RestoreGlyph">
             <Setter Property="IsVisible" Value="True" />
         </Style>
     </ControlTheme>

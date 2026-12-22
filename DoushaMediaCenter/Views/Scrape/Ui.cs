@@ -5,16 +5,14 @@ using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using DoushaMediaCenter.Scraping;
 using DoushaMediaCenter.Views.Metadata;
+using Material.Icons;
+using Material.Icons.Avalonia;
 
 namespace DoushaMediaCenter.Views.Scrape;
 
 /// <summary>Small parts the windows for adding and editing share.</summary>
 internal static class Ui
 {
-    public const string CrossPath = "M5.4,4 L12,10.6 L18.6,4 L20,5.4 L13.4,12 L20,18.6 L18.6,20 L12,13.4 L5.4,20 L4,18.6 L10.6,12 L4,5.4 Z";
-    private const string OutPath = "M14,3 V5 H17.6 L7.8,14.8 L9.2,16.2 L19,6.4 V10 H21 V3 Z M19,19 H5 V5 H12 V3 H5 C3.9,3 3,3.9 3,5 V19 C3,20.1 3.9,21 5,21 H19 C20.1,21 21,20.1 21,19 V12 H19 Z";
-    public const string CheckPath = "M9,16.2 L4.8,12 L3.4,13.4 L9,19 L21,7 L19.6,5.6 Z";
-
     public static readonly IBrush Green = new SolidColorBrush(Color.Parse("#30A46C"));
 
     public static readonly IBrush Red = new SolidColorBrush(Color.Parse("#E5484D"));
@@ -48,13 +46,13 @@ internal static class Ui
     }
 
     /// <summary>A button that is only its sign.</summary>
-    public static Button Sign(string path, string tip, Action click)
+    public static Button Sign(MaterialIconKind kind, string tip, Action click)
     {
         var button = new Button
         {
             Width = 22, Height = 22, Padding = new Thickness(0), Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center, IsTabStop = false,
             HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
-            Content = new PathIcon { Width = 10, Height = 10, Data = Geometry.Parse(path), [!Avalonia.Controls.Primitives.TemplatedControl.ForegroundProperty] = ChoiceBox.Gray },
+            Content = new MaterialIcon { Kind = kind, IconSize = 16, [!Avalonia.Controls.Primitives.TemplatedControl.ForegroundProperty] = ChoiceBox.Gray },
         };
         ToolTip.SetTip(button, tip);
         button.Click += (_, _) => click();
@@ -65,7 +63,7 @@ internal static class Ui
     public static Button OpenPage(string? url)
     {
         var web = MetaFields.IsWeb(url);
-        var button = Sign(OutPath, web ? url! : "", () => _ = Library.ShellOpen.OpenAsync(url!));
+        var button = Sign(MaterialIconKind.OpenInNew, web ? url! : "", () => _ = Library.ShellOpen.OpenAsync(url!));
         button.IsVisible = web;
         return button;
     }

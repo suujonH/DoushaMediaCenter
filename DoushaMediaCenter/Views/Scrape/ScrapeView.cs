@@ -313,7 +313,7 @@ internal sealed class ScrapeView : UserControl
         {
             Width = 24, Height = 24, CornerRadius = new CornerRadius(12), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(6), IsVisible = false, [!Border.BackgroundProperty] = Ui.Accent,
-            Child = new PathIcon { Width = 12, Height = 12, Foreground = Brushes.White, Data = Geometry.Parse(Ui.CheckPath) },
+            Child = Controls.Icons.Of(Material.Icons.MaterialIconKind.Check, 18, Brushes.White),
         };
         var card = new Button
         {
@@ -417,7 +417,7 @@ internal sealed class ScrapeView : UserControl
                 Children =
                 {
                     Poster(hit, 48, 70).Left(),
-                    new StackPanel { Orientation = Orientation.Horizontal, Children = { Ui.OpenPage(hit.Result.Url), Ui.Sign(Ui.CrossPath, "移除", () => Toggle(hit)) } }.Right(),
+                    new StackPanel { Orientation = Orientation.Horizontal, Children = { Ui.OpenPage(hit.Result.Url), Ui.Sign(Material.Icons.MaterialIconKind.Close, "移除", () => Toggle(hit)) } }.Right(),
                     new StackPanel
                     {
                         VerticalAlignment = VerticalAlignment.Center, Spacing = 2,

@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:mi="using:Material.Icons.Avalonia"
                     xmlns:controls="using:DoushaMediaCenter.Controls">
 
     <!-- Looks like the Fluent ComboBox; the drop-down hosts a TreeView. -->
@@ -29,8 +30,7 @@
                             <ContentPresenter Content="{TemplateBinding SelectedItem}"
                                               ContentTemplate="{TemplateBinding ItemTemplate}"
                                               VerticalAlignment="Center" />
-                            <PathIcon Grid.Column="1" Width="12" Height="12" Opacity="0.8"
-                                      Data="M1939 486L2029 576L1024 1581L19 576L109 486L1024 1401L1939 486Z" />
+                            <mi:MaterialIcon Grid.Column="1" Kind="ChevronDown" IconSize="18" Opacity="0.8" />
                         </Grid>
                     </ToggleButton>
                     <Popup Name="PART_Popup"

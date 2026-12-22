@@ -1,5 +1,6 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mi="using:Material.Icons.Avalonia"
              x:Class="DoushaMediaEditor.App"
              RequestedThemeVariant="Default">
     <Application.Resources>
@@ -12,5 +13,6 @@
     </Application.Resources>
     <Application.Styles>
         <FluentTheme />
+        <mi:MaterialIconStyles />
     </Application.Styles>
 </Application>

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using DoushaMediaCenter.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
@@ -74,7 +75,7 @@ public sealed class RangeList : UserControl
         var detail = new TextBlock { Text = $"{range.X},{range.Y} · {range.W}×{range.H}", FontSize = 11, Opacity = 0.7 };
         var close = new Button
         {
-            Content = "✕", FontSize = 11, Padding = new Thickness(4, 0), MinHeight = 0, MinWidth = 0,
+            Content = Icons.Of(Material.Icons.MaterialIconKind.Close, 16), Padding = new Thickness(2), MinHeight = 0, MinWidth = 0,
             Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center,
         };
         close.Click += (_, _) => DeleteRequested?.Invoke(range);

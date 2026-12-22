@@ -14,6 +14,8 @@
     <!-- ChromeHostWindow (floating dock windows of MediaCenter) shares Themes/ChromeWindow.axaml. -->
     <PackageReference Include="Dock.Avalonia" Version="12.2.0" />
     <PackageReference Include="Dock.Model.Avalonia" Version="12.2.0" />
+    <!-- Material Design Icons (SVG paths): every icon in the program but its own. -->
+    <PackageReference Include="Material.Icons.Avalonia" Version="3.0.2" />
   </ItemGroup>
 
   <ItemGroup>

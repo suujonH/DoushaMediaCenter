@@ -12,9 +12,6 @@ namespace DoushaMediaCenter.Views;
 /// <summary>Video surface plus transport bar; the first dockable panel.</summary>
 public partial class PlayerPanel : UserControl
 {
-    private static readonly Geometry PlayGeometry = Geometry.Parse("M8.5,5 L19,12 L8.5,19 Z");
-    private static readonly Geometry PauseGeometry = Geometry.Parse("M7,5 H10.5 V19 H7 Z M13.5,5 H17 V19 H13.5 Z");
-
     private readonly MpvPlayer _player;
     private bool _updatingSlider;
     // True while the user holds the slider: the player's position must not move the thumb under the pointer.
@@ -124,7 +121,7 @@ public partial class PlayerPanel : UserControl
         var duration = cued ? _cue!.Duration!.Value : state.Duration;
         var position = cued ? _cueSeek ?? TimeSpan.Zero : state.Position;
         PositionSlider.IsEnabled = state.IsLoaded || cued;
-        PlayPauseIcon.Data = !state.IsLoaded || state.IsPaused ? PlayGeometry : PauseGeometry;
+        PlayPauseIcon.Kind = !state.IsLoaded || state.IsPaused ? Material.Icons.MaterialIconKind.Play : Material.Icons.MaterialIconKind.Pause;
         TimeText.Text = $"{Format(position, duration)} / {Format(duration, duration)}";
         // A cued job keeps its own name even when its NAS copy (named by hash) is what plays.
         TitleChanged?.Invoke(_blank ? null : _cue != null && (_loadedKey == _cue.Key || !state.IsLoaded) ? _cue.Title
@@ -330,7 +327,7 @@ public partial class PlayerPanel : UserControl
     /// <summary>Shows the play or pause glyph in the middle of the video, then fades it out after one second.</summary>
     private void Flash(bool playing)
     {
-        FlashGlyph.Data = playing ? PlayGeometry : PauseGeometry;
+        FlashGlyph.Kind = playing ? Material.Icons.MaterialIconKind.Play : Material.Icons.MaterialIconKind.Pause;
         FlashIcon.Transitions = null;
         FlashIcon.Opacity = 1;
         _flashTimer?.Stop();
