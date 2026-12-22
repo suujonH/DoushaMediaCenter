@@ -60,9 +60,10 @@ public static class QualityProbe
     /// <summary>
     /// Encodes (CPU: Worker args; GPU: NVENC), reads per-frame sizes (ffprobe on the output), measures per-frame VMAF.
     /// </summary>
+    /// <param name="sourceFps">The frame rate nearly all of the source has; null: what the file says.</param>
     public static async Task<QualityRecord> RunAsync(string sha256, string source, TranscodePlan plan, VideoRung rung, double crf,
         ProbeEncoder encoder, ProbeScope scope, double duration, Action<double, string> onProgress, CancellationToken ct, string? keepEncodeAs = null,
-        QualityTestSettings? sampling = null, LiveProbe? live = null)
+        QualityTestSettings? sampling = null, LiveProbe? live = null, double? sourceFps = null)
     {
         if (duration <= 0)
             throw new InvalidOperationException("时长未知，无法测量");
@@ -76,9 +77,13 @@ public static class QualityProbe
         if (gpu && !await HasNvencAsync(hevc, ct))
             throw new InvalidOperationException("没有可用的 NVENC");
         var fps = !gpu && !hevc ? rung.Fps ?? await ProbeFpsAsync(source, ct) : 30;
-        var encodeArgs = gpu ? GpuArgs(plan, rung, crf) : CpuArgs(plan, rung, crf, fps);
-        encodeArgs.AddRange(TimeArgs(rung));
         var chain = FilterChain(plan, rung, encoder);
+        // x264 goes by the frames' own times.
+        var capped = rung.MaxKbps > 0 && rung.Fps == null && (gpu || hevc)
+            ? rung with { MaxKbps = CapFor(rung.MaxKbps, await EncoderFpsAsync(source, chain, ct), sourceFps ?? await ProbeFpsAsync(source, ct)) }
+            : rung;
+        var encodeArgs = gpu ? GpuArgs(plan, capped, crf) : CpuArgs(plan, capped, crf, fps);
+        encodeArgs.AddRange(TimeArgs(rung));
         const double encodeShare = 0.5;
         var total = spans.Sum(s => s.End - s.Start);
         // A kept whole-file encode works next to its target, where a later session finds it and goes on.
@@ -684,6 +689,29 @@ public static class QualityProbe
     /// come faster later are dropped. Converted frames count in their own rate already.
     /// </summary>
     internal static string[] TimeArgs(VideoRung rung) => rung.Fps == null ? ["-enc_time_base", "demux"] : [];
+
+    /// <summary>
+    /// The cap to give an encoder that shares it out per frame at the rate ffmpeg tells it. That is the one a file begins with: with
+    /// more frames per second later on, the bit rate would exceed the cap by as much. ffmpeg cannot be told another one without
+    /// dropping or repeating frames.
+    /// </summary>
+    internal static int CapFor(int maxKbps, double? told, double real) =>
+        told is > 0 and var t && real > 0 && Math.Abs(t / real - 1) > 0.01 ? Math.Max(1, (int)Math.Round(maxKbps * t / real)) : maxKbps;
+
+    /// <summary>The frame rate ffmpeg gives the encoder behind <paramref name="chain"/>; null when it does not say.</summary>
+    private static async Task<double?> EncoderFpsAsync(string source, string chain, CancellationToken ct)
+    {
+        var (_, log) = await RunToolAsync("ffmpeg.exe", ["-hide_banner", "-nostdin", "-nostats", "-i", source, "-filter_complex", $"[0:V:0]{chain}[e]",
+            "-map", "[e]", "-frames:v", "1", "-enc_time_base", "demux", "-fps_mode", "vfr", "-f", "null", "-"], null, _ => { }, ct);
+        return OutputFps(log);
+    }
+
+    internal static double? OutputFps(string log)
+    {
+        var output = log.IndexOf("Output #0", StringComparison.Ordinal);
+        return output >= 0 && System.Text.RegularExpressions.Regex.Match(log[output..], @"Video:.*?, ([\d.]+) fps") is { Success: true } m
+               && double.TryParse(m.Groups[1].Value, NumberStyles.Float, Inv, out var fps) ? fps : null;
+    }
 
     private static List<string> KeyframeArgs(TranscodePlan plan) =>
         ["-force_key_frames", $"expr:gte(t,n_forced*{Math.Max(1, plan.SegmentSeconds).ToString(Inv)})", "-g", "99999", "-forced-idr", "1"];

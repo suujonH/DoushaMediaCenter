@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using DoushaMediaCenter.Edit;
 using DoushaMediaCenter.Library;
+using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
 using DoushaMediaCenter.Tasks;
 
@@ -127,11 +128,28 @@ public sealed class QualityProbeTask : TrackedTask
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return -1; }
     }
 
+    /// <summary>The rate nearly all of the source has, else its average, from its packet times; null without them.</summary>
+    private double? SourceFps()
+    {
+        try
+        {
+            if (PacketSizeStore.Default.Load(Key.Sha256) is not { Samples.Length: > 2 } data)
+                return null;
+            var times = data.Samples.Select(s => s.PtsMs).Order().ToList();
+            return BitrateMath.MainFrameRate(times) ?? (times[^1] > times[0] ? (times.Count - 1) * 1000.0 / (times[^1] - times[0]) : null);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning("Quality", $"Could not read the packet sizes of {Path.GetFileName(_source)}: {e.Message}");
+            return null;
+        }
+    }
+
     protected internal override async Task ExecuteAsync(TaskProgress progress, CancellationToken cancellationToken)
     {
         Task<QualityRecord> Work() => QualityProbe.RunAsync(Key.Sha256, _source, _plan, _rung, Key.Crf, Key.Encoder, Scope, _duration,
             (p, text) => progress.Report(p, text), cancellationToken,
-            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null, _sampling, Live);
+            Scope == ProbeScope.Full ? QualityStore.Default.EncodePathOf(Key) : null, _sampling, Live, SourceFps());
 
         QualityRecord record;
         if (Key.Encoder == ProbeEncoder.Gpu)

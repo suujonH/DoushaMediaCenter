@@ -660,6 +660,39 @@ public sealed class QualityProbeTests : IDisposable
         Assert.True(test.MeanVmaf > 85, $"VMAF {test.MeanVmaf}");
     }
 
+    /// <summary>The encoder is told the rate the file begins with; its cap must hold at the later, higher one.</summary>
+    [Theory]
+    [InlineData("h265", ProbeEncoder.Gpu)]
+    [InlineData("h264", ProbeEncoder.Gpu)]
+    [InlineData("h265", ProbeEncoder.Cpu)]
+    [InlineData("h264", ProbeEncoder.Cpu)]
+    public async Task The_cap_holds_when_the_rate_rises(string codec, ProbeEncoder encoder)
+    {
+        var clip = Path.Combine(_dir, "capped.mkv");
+        if (!await HasGpuVmafAsync() || !await TryRunFfmpeg("-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24000/1001:duration=8", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30000/1001:duration=32",
+                "-filter_complex", "[0]settb=1/90000[a];[1]settb=1/90000[b];[a][b]concat=n=2,noise=alls=40:allf=t", "-fps_mode", "vfr",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", clip))
+            return;
+        var r = await QualityProbe.RunAsync("sha", clip, Plan("ultrafast"), Rung(codec, 640, 360, 18, 1500), 18, encoder, ProbeScope.Full, 40, (_, _) => { },
+            CancellationToken.None, sourceFps: 30000 / 1001.0);
+        Assert.Equal(1500, r.MaxKbps);
+        var kbps = r.Frames.Where(f => f.Time is >= 14 and < 38).Sum(f => (long)f.Size) * 8 / 24_000.0;
+        Assert.InRange(kbps, 1200, 1600);  // about 1300 also for a source of one rate, 1800 without the correction
+    }
+
+    [Fact]
+    public void The_cap_follows_the_rate_the_encoder_is_told()
+    {
+        Assert.Equal(2000, QualityProbe.CapFor(2500, 24, 30));
+        Assert.Equal(5000, QualityProbe.CapFor(2500, 60, 30));
+        Assert.Equal(2500, QualityProbe.CapFor(2500, 29.97, 29.955));
+        Assert.Equal(2500, QualityProbe.CapFor(2500, null, 30));
+        const string input = "Input #0\n  Stream #0:0: Video: h264, 1280x720, 31520 kb/s, 28.42 fps, 23.98 tbr\n";
+        Assert.Equal(23.98, QualityProbe.OutputFps(input + "Output #0, null\n  Stream #0:0: Video: wrapped_avframe, 200 kb/s, 23.98 fps, 90k tbn"));
+        Assert.Null(QualityProbe.OutputFps(input));
+    }
+
     /// <summary>VC-1 in WMV: packets without presentation times, first frame not at 0. A segment one frame off would score about 30.</summary>
     [Fact]
     public async Task A_source_without_presentation_times_is_compared_frame_by_frame()
