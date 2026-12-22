@@ -1261,8 +1261,10 @@ public sealed class ImportWindow : ChromeWindow
 
     private static string EncoderName(ProbeEncoder encoder) => encoder == ProbeEncoder.Gpu ? "GPU" : "CPU";
 
-    private string Describe(QualityRecord r) =>
-        $"CRF {r.Key.Crf:0.#} · {EncoderName(r.Key.Encoder)}{FrameRates.Label(FrameRates.Split(r.Key.Quality).Fps)} · {(r.Scope == ProbeScope.Full ? "整片" : $"{r.CoveredSeconds:0.#} 秒")} · "
+    private static string RateOf(ImportRow row, QualityKey key) => FrameRates.LabelOf(key.Quality, row.SourceFrameRate.Fps, row.SourceFrameRate.Variable);
+
+    private string Describe(ImportRow row, QualityRecord r) =>
+        $"CRF {r.Key.Crf:0.#} · {EncoderName(r.Key.Encoder)}{RateOf(row, r.Key)} · {(r.Scope == ProbeScope.Full ? "整片" : $"{r.CoveredSeconds:0.#} 秒")} · "
         + $"{_skip.Kbps(r):N0} kbps{(r.Capped ? "（达上限）" : "")} · {(r.Scope == ProbeScope.Full ? "" : "约 ")}{LibSize.Format(r.EstBytes)}"
         + (r.Scope == ProbeScope.Full && r.VmafRange is { } range ? $" · VMAF {range.Min:0.0}/{range.Mean:0.0}/{range.Max:0.0}"
             : r.MeanVmaf is { } v ? $" · VMAF {v:0.0}" : "");
@@ -1308,7 +1310,7 @@ public sealed class ImportWindow : ChromeWindow
                 part = _skip.Apply(part);
             if (part != null)
                 live.Add((part, text));
-            text.Text = $"CRF {task.Key.Crf:0.#} · {EncoderName(task.Key.Encoder)}{FrameRates.Label(task.Fps)} · {(task.Scope == ProbeScope.Full ? "整片" : "测试")} · "
+            text.Text = $"CRF {task.Key.Crf:0.#} · {EncoderName(task.Key.Encoder)}{RateOf(row, task.Key)} · {(task.Scope == ProbeScope.Full ? "整片" : "测试")} · "
                         + (task.Progress is { } p ? $"{p:P0} · {task.Message}" : task.Message ?? "排队中…")
                         + (part != null ? LiveText(part) : "");
             _results.Children.Add(text);
@@ -1353,7 +1355,7 @@ public sealed class ImportWindow : ChromeWindow
             // Results follow 片头 / 片尾 at once, also those measured before.
             var record = _skip.Apply(records[i]);
             var color = Palette[i % Palette.Length];
-            var box = new CheckBox { IsChecked = !_hidden.Contains(record.Key), Content = Describe(record), FontSize = 12 };
+            var box = new CheckBox { IsChecked = !_hidden.Contains(record.Key), Content = Describe(row, record), FontSize = 12 };
             box.Foreground = new SolidColorBrush(color);
             box.IsCheckedChanged += (_, _) =>
             {

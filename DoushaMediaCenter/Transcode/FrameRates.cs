@@ -49,6 +49,10 @@ public static class FrameRates
     /// <summary>" · 60fps"; empty when the source's own is kept.</summary>
     public static string Label(double? fps) => fps is { } f ? $" · {Text(f)}fps" : "";
 
+    /// <summary>The rate an encode has: the one it was converted to, else the source's own. Empty when that is unknown.</summary>
+    public static string LabelOf(string qualityId, double? source, bool variable) =>
+        Split(qualityId).Fps is { } fps ? Label(fps) : source is > 0 ? Label(source) + (variable ? " (可变)" : "") : "";
+
     private const string Unit = "fps";
 
     /// <summary>What a converted rate adds to the quality id; nothing otherwise, so ids made before it existed stay the same.</summary>
