@@ -26,6 +26,8 @@ internal sealed class ChoiceBox : UserControl
     private readonly ListBox _list = new() { Focusable = false, Background = Brushes.Transparent, MaxHeight = 320 };
     private readonly Popup _popup;
     private bool _setting;
+    // The press that is going on gave the box the focus.
+    private bool _entered;
 
     public ChoiceBox(bool multiline = false)
     {
@@ -63,11 +65,20 @@ internal sealed class ChoiceBox : UserControl
         };
         // Before the box itself uses the arrows and Enter.
         AddHandler(KeyDownEvent, OnKey, RoutingStrategies.Tunnel);
+        Box.GotFocus += (_, e) => _entered = e.NavigationMethod == NavigationMethod.Pointer;
         // The box handles the click itself. Dragging marks text.
         Box.AddHandler(PointerReleasedEvent, (_, e) =>
         {
+            var entered = _entered;
+            _entered = false;
             if (e.InitialPressMouseButton == MouseButton.Left && Box.SelectionStart == Box.SelectionEnd && !_popup.IsOpen)
-                OpenMatching();
+            {
+                // Coming to a box that holds one of the choices is to compare it with the others, not to look for it.
+                if (entered && Holding(Choices, Box.Text, Current?.Invoke()) is { } held)
+                    Show(Choices, held);
+                else
+                    OpenMatching();
+            }
         }, RoutingStrategies.Bubble, handledEventsToo: true);
         Box.PropertyChanged += (_, e) =>
         {
@@ -116,6 +127,10 @@ internal sealed class ChoiceBox : UserControl
             found = [current];
         Show(found, Box.AcceptsReturn ? null : current != null && found.Contains(current) ? current : found.FirstOrDefault());
     }
+
+    /// <summary>The choice whose text is exactly this one, the current one first; null when there is none.</summary>
+    public static Choice? Holding(IReadOnlyList<Choice> choices, string? text, Choice? current) =>
+        string.IsNullOrEmpty(text) ? null : current != null && current.Text == text ? current : choices.FirstOrDefault(c => c.Text == text);
 
     /// <summary>The choices that contain the text: the same first, then those starting with it; otherwise the order stays.</summary>
     public static IReadOnlyList<Choice> Rank(IReadOnlyList<Choice> choices, string? text)

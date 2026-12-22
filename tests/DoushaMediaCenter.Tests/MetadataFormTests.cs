@@ -169,6 +169,17 @@ public class MetadataFormTests
     }
 
     [Fact]
+    public void A_box_holds_a_choice_only_when_the_text_is_exactly_the_same()
+    {
+        Choice[] choices = [new("1999", "a", 1), new("1999-03-31", "b", 2), new("1999", "c", 3)];
+        Assert.Equal(1, ChoiceBox.Holding(choices, "1999", null)!.Value);
+        Assert.Equal(3, ChoiceBox.Holding(choices, "1999", choices[2])!.Value);
+        Assert.Equal(1, ChoiceBox.Holding(choices, "1999", choices[1])!.Value);
+        Assert.Null(ChoiceBox.Holding(choices, "199", choices[0]));
+        Assert.Null(ChoiceBox.Holding(choices, "", null));
+    }
+
+    [Fact]
     public void Only_backdrops_add_up()
     {
         Assert.Equal(["b"], ImagePicker.Pick(ImageType.Primary, ["a"], "b"));
