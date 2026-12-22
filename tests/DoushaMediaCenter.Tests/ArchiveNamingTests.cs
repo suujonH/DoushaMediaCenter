@@ -29,6 +29,24 @@ public sealed class ArchiveNamingTests
     }
 
     [Fact]
+    public void A_work_number_names_folder_and_file()
+    {
+        var (media, a, b) = (Item(ItemKind.Collection, "很长的标题", 2024), Item(ItemKind.Video, "e"), Item(ItemKind.Video, "f"));
+        string Of(ItemRecord video, int count, ItemRecord parent, params (ItemRecord Item, string Number)[] numbers) =>
+            ArchiveNaming.RelativePath("u", ".mp4", [video, parent], 1, count, numbers.ToDictionary(n => n.Item.Id, n => n.Number));
+        Assert.Equal("ABC-123/ABC-123.mp4", Of(a, 1, media, (media, "ABC-123"), (a, "ABC-123")));
+        Assert.Equal("ABC-123/ABC-123.mp4", Of(a, 1, media, (a, "ABC-123")));
+        Assert.Equal("ABC-123/ABC-123 - 01.mp4", Of(a, 2, media, (media, "ABC-123"), (a, "ABC-123")));
+        Assert.Equal("很长的标题 (2024)/ABC-123.mp4", Of(a, 2, media, (a, "ABC-123"), (b, "ABC-124")));
+        Assert.Equal("FC2/ABC-123.mp4", Of(a, 1, media with { ArchiveFolder = "FC2" }, (media, "ABC-123")));
+        Assert.Equal("很长的标题 (2024)/很长的标题 (2024).mp4", Of(a, 1, media, (b, "ABC-124")));
+        Assert.Equal("ABC-123/ABC-123.mp4", ArchiveNaming.RelativePath("u", ".mp4", [a], 1, 1, new Dictionary<string, string> { [a.Id] = "ABC-123" }));
+        Assert.Equal("ABC-123", ArchiveNaming.FolderOf(media, a, new Dictionary<string, string> { [a.Id] = "ABC-123" }));
+        var unsorted = Item(ItemKind.Video, "x", library: LibraryStore.UnsortedId);
+        Assert.Equal("未分类/u.mp4", ArchiveNaming.RelativePath("u", ".mp4", [unsorted], 1, 1, new Dictionary<string, string> { [unsorted.Id] = "ABC-123" }));
+    }
+
+    [Fact]
     public void Rule_3_and_4_a_video_directly_in_a_media_is_numbered()
     {
         var media = Item(ItemKind.Collection, "三部曲", 2001);

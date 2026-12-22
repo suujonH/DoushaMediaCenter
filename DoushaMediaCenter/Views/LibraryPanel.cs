@@ -634,7 +634,10 @@ public sealed class LibraryPanel : UserControl
     {
         if (node?.Item is not { } item || App.Current.Storages.Archive is not { } archive || TopLevel.GetTopLevel(this) is not Window owner)
             return;
-        var dialog = new ArchiveFolderDialog(item, archive.IsObject ? null : archive.Path);
+        var videos = _service.Store.ListChildren(item.LibraryId, item.Id).Where(i => i.Kind == ItemKind.Video).ToList();
+        var standard = Storages.ArchiveNaming.FolderOf(item with { ArchiveFolder = null }, videos.Count == 1 ? videos[0] : null,
+            _service.Scrapes.ValuesOf(Scraping.MetaFields.Number));
+        var dialog = new ArchiveFolderDialog(item, standard, archive.IsObject ? null : archive.Path);
         if (await dialog.ShowDialog<bool>(owner))
             Run(() => _service.Store.SetArchiveFolder(item.Id, dialog.Folder));
     }

@@ -22,7 +22,8 @@ public sealed class ArchiveFolderDialog : ChromeWindow
     private readonly TextBlock _error;
     private readonly TreeView? _tree;
 
-    public ArchiveFolderDialog(ItemRecord media, string? root)
+    /// <param name="standard">The folder it has when none is chosen.</param>
+    public ArchiveFolderDialog(ItemRecord media, string standard, string? root)
     {
         _root = root;
         Title = "归档目录 · " + media.Name;
@@ -32,7 +33,7 @@ public sealed class ArchiveFolderDialog : ChromeWindow
         CanMinimize = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        var current = ArchiveNaming.FolderOf(media);
+        var current = media.ArchiveFolder ?? standard;
         _path = new TextBox { Text = root == null ? current : Path.Combine(root, current.Replace('/', Path.DirectorySeparatorChar)) };
         _error = new TextBlock { Foreground = new SolidColorBrush(Color.Parse("#E5484D")), FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
         _path.TextChanged += (_, _) => _error.IsVisible = false;
@@ -45,7 +46,7 @@ public sealed class ArchiveFolderDialog : ChromeWindow
             if (ArchiveFolder.Parse(_root, _path.Text, out var error) is { } folder)
             {
                 // The default folder stays the default, so it follows a new name.
-                Folder = folder == ArchiveNaming.FolderOf(media with { ArchiveFolder = null }) ? null : folder;
+                Folder = folder == standard ? null : folder;
                 Close(true);
             }
             else

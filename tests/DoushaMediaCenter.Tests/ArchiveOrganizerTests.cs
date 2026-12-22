@@ -101,6 +101,23 @@ public sealed class ArchiveOrganizerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_is_renamed_to_its_work_number_once_it_has_one()
+    {
+        var file = AddFile();
+        var item = Video("很长的标题", null, file, year: 2024);
+        Pass();
+        await Eventually(() => KeyOf(file) == "很长的标题 (2024)/很长的标题 (2024).mkv", "the title");
+        var scrapes = new ScrapeStore(_db.Database);
+        scrapes.SetFields(item.Id, [new(Scraping.MetaFields.Number, "ABC-123", null, Removed: true)]);
+        Assert.Equal(KeyOf(file), _organizer.TargetKey(file.Sha));
+        scrapes.SetFields(item.Id, [new(Scraping.MetaFields.Number, "ABC-123", null)]);
+        Pass();
+        await Eventually(() => KeyOf(file) == "ABC-123/ABC-123.mkv", "the number");
+        Assert.Equal(file.Bytes, await File.ReadAllBytesAsync(PathOf(KeyOf(file)!)));
+        Assert.False(Directory.Exists(PathOf("很长的标题 (2024)")));
+    }
+
+    [Fact]
     public async Task A_file_moved_back_to_the_unsorted_library_returns_to_its_uid_name()
     {
         var file = AddFile();
@@ -245,7 +262,7 @@ public sealed class ArchiveOrganizerTests : IDisposable
         Pass();
         await Eventually(() => KeyOf(file) == "剧 (2023)/Season 01/剧 (2023) - S01E01.mkv", "the default folder");
 
-        Assert.Equal("剧 (2023)", ArchiveNaming.FolderOf(_library.GetItem(media.Id)!));
+        Assert.Equal("剧 (2023)", ArchiveNaming.FolderOf(_library.GetItem(media.Id)!, null, new Dictionary<string, string>()));
         _library.SetArchiveFolder(media.Id, "美剧/波西");
         // Saving the metadata keeps it.
         _library.UpdateItem(_library.GetItem(media.Id)! with { Overview = "x" });

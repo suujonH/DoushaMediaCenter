@@ -6,6 +6,7 @@ namespace DoushaMediaCenter.Storages;
 
 /// <summary>
 /// Computes the archive-relative path of a file purely from DB data (library tree), never from the disk.
+/// Where an item has a 番号, that is its name here instead of "title (year)".
 /// </summary>
 public static class ArchiveNaming
 {
@@ -18,28 +19,37 @@ public static class ArchiveNaming
     /// <param name="chain">The item using the file and its ancestors, nearest first; empty = 未分类.</param>
     /// <param name="position">1-based position of the video among the video children of its parent.</param>
     /// <param name="videoCount">Videos under the same parent; a media holding just one directly is a movie.</param>
-    public static string RelativePath(string uid, string extension, IReadOnlyList<ItemRecord> chain, int position, int videoCount = 0)
+    /// <param name="numbers">番号 by item id.</param>
+    public static string RelativePath(string uid, string extension, IReadOnlyList<ItemRecord> chain, int position, int videoCount = 0,
+        IReadOnlyDictionary<string, string>? numbers = null)
     {
-        var path = DefaultPath(uid, extension, chain, position, videoCount);
+        var path = DefaultPath(uid, extension, chain, position, videoCount, numbers ?? new Dictionary<string, string>());
         // The folder chosen for the media takes the place of the one named after it.
         return chain.Count > 0 && chain[0].LibraryId != LibraryStore.UnsortedId && chain[^1].ArchiveFolder is { } folder
             ? folder + path[path.IndexOf('/')..] : path;
     }
 
     /// <summary>The folder of a media (an item directly in a library) inside the archive.</summary>
-    public static string FolderOf(ItemRecord media) => media.ArchiveFolder ?? Title(media);
+    /// <param name="only">Its video when it is a movie.</param>
+    public static string FolderOf(ItemRecord media, ItemRecord? only, IReadOnlyDictionary<string, string> numbers) =>
+        media.ArchiveFolder ?? Sanitize(MovieName(media, only, numbers));
 
-    private static string DefaultPath(string uid, string extension, IReadOnlyList<ItemRecord> chain, int position, int videoCount)
+    private static string MovieName(ItemRecord media, ItemRecord? only, IReadOnlyDictionary<string, string> numbers) =>
+        numbers.GetValueOrDefault(media.Id) ?? (only == null ? null : numbers.GetValueOrDefault(only.Id)) ?? Raw(media);
+
+    private static string DefaultPath(string uid, string extension, IReadOnlyList<ItemRecord> chain, int position, int videoCount,
+        IReadOnlyDictionary<string, string> numbers)
     {
         var ext = NormalizeExtension(extension);
 
         if (chain.Count == 0 || chain[0].LibraryId == LibraryStore.UnsortedId)
             return $"未分类/{Sanitize(uid)}{ext}";
 
+        string Name(ItemRecord item) => numbers.GetValueOrDefault(item.Id) ?? Raw(item);
         var video = chain[0];
         if (chain.Count == 1)
         {
-            var t = Title(video);
+            var t = Sanitize(Name(video));
             return $"{t}/{t}{ext}";
         }
 
@@ -51,36 +61,41 @@ public static class ArchiveNaming
             if (chain[i].Kind == ItemKind.Session) { group = chain[i]; break; }
 
         var e = Math.Max(position, 1).ToString("00");
+        // One of several works in a media goes by its own 番号; parts of the media's own work are numbered.
+        var own = numbers.GetValueOrDefault(video.Id) is { } n && n != numbers.GetValueOrDefault((media ?? group ?? video).Id) ? n : null;
 
         if (media is null && group is null)
         {
             // Nothing to organise under: treat like a top-level video.
-            var t = Title(video);
+            var t = Sanitize(Name(video));
             return $"{t}/{t}{ext}";
         }
 
         if (media is null)
         {
             // Rule 6: the group stands in for the media.
-            var g = Title(group!);
-            return $"{g}/{g} - {e}{ext}";
+            var g = Sanitize(Name(group!));
+            return $"{g}/{(own == null ? $"{g} - {e}" : Sanitize(own))}{ext}";
         }
 
-        var m = Title(media);
         // A movie: the media holds its one video directly.
         if (group is null && chain[1] == media && videoCount == 1)
-            return $"{m}/{m}{ext}";
+        {
+            var t = Sanitize(MovieName(media, video, numbers));
+            return $"{t}/{t}{ext}";
+        }
+        var m = Sanitize(Name(media));
         if (group is null)
-            return $"{m}/{m} - {e}{ext}";
+            return $"{m}/{(own == null ? $"{m} - {e}" : Sanitize(own))}{ext}";
 
         if (SeasonOf(group) is { } s)
         {
             var sn = s.ToString("00");
-            return $"{m}/Season {sn}/{Sanitize($"{Raw(media)} - S{sn}E{e}")}{ext}";
+            return $"{m}/Season {sn}/{Sanitize(own ?? $"{Name(media)} - S{sn}E{e}")}{ext}";
         }
 
         var gn = Sanitize(group.Name);
-        return $"{m}/{gn}/{Sanitize($"{Raw(media)} - {group.Name} - {e}")}{ext}";
+        return $"{m}/{gn}/{Sanitize(own ?? $"{Name(media)} - {group.Name} - {e}")}{ext}";
     }
 
     public static string Sanitize(string segment)
@@ -107,8 +122,6 @@ public static class ArchiveNaming
 
     // Segment text of "Name (Year)" before sanitizing.
     private static string Raw(ItemRecord item) => item.Year is { } y ? $"{item.Name} ({y})" : item.Name;
-
-    private static string Title(ItemRecord item) => Sanitize(Raw(item));
 
     private static string NormalizeExtension(string extension)
     {
