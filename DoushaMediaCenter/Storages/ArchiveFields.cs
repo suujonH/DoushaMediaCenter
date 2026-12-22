@@ -4,8 +4,8 @@ using DoushaMediaCenter.Scraping;
 namespace DoushaMediaCenter.Storages;
 
 /// <summary>
-/// The metadata field a library names its archived files after (<see cref="LibraryRecord.ArchiveField"/>). With none set it is
-/// the 番号 of what has one. An item without the field goes by "title (year)", as with <see cref="MetaFields.Title"/>.
+/// The metadata field a library names its archived files after (<see cref="LibraryRecord.ArchiveField"/>). An item without the
+/// field goes by "title (year)", as everything does with <see cref="MetaFields.Title"/>.
 /// </summary>
 public static class ArchiveFields
 {
@@ -17,7 +17,7 @@ public static class ArchiveFields
     {
         var names = new Dictionary<string, string>();
         var inLibrary = items.ToLookup(i => i.LibraryId);
-        foreach (var group in libraries.Where(l => l.Id != LibraryStore.UnsortedId).GroupBy(l => l.ArchiveField ?? MetaFields.Number))
+        foreach (var group in libraries.Where(l => l.Id != LibraryStore.UnsortedId).GroupBy(l => l.ArchiveField))
         {
             if (group.Key == MetaFields.Title || MetaFields.Find(group.Key) is not { } field)
                 continue;
@@ -39,11 +39,11 @@ public static class ArchiveFields
         return names;
     }
 
-    /// <summary>What is directly in a library that has a field set, but has no value for it: item id → name of the field.</summary>
+    /// <summary>What is directly in a library but has no value for its field: item id → name of the field.</summary>
     public static IReadOnlyDictionary<string, string> Missing(IReadOnlyList<LibraryRecord> libraries, IReadOnlyList<ItemRecord> items, ScrapeStore scrapes)
     {
-        var set = libraries.Where(l => l.ArchiveField is { } f && f != MetaFields.Title && l.Id != LibraryStore.UnsortedId && MetaFields.Find(f) != null)
-            .ToDictionary(l => l.Id, l => MetaFields.Find(l.ArchiveField!)!.Name);
+        var set = libraries.Where(l => l.ArchiveField != MetaFields.Title && l.Id != LibraryStore.UnsortedId && MetaFields.Find(l.ArchiveField) != null)
+            .ToDictionary(l => l.Id, l => MetaFields.Find(l.ArchiveField)!.Name);
         if (set.Count == 0)
             return new Dictionary<string, string>();
         var names = Names(libraries, items, scrapes);
@@ -61,8 +61,7 @@ public static class ArchiveFields
         HashSet<string> Of(IEnumerable<ItemRecord> some) => some.SelectMany(i => stored[i.Id].Concat(MetaFields.Values(i).Keys)).ToHashSet();
         var own = Of(items.Where(i => i.LibraryId == library.Id));
         var all = Of(items);
-        if (library.ArchiveField is { } set)
-            all.Add(set);
+        all.UnionWith([MetaFields.Title, library.ArchiveField]);
         return MetaFields.All.Where(f => all.Contains(f.Key)).OrderBy(f => own.Contains(f.Key) ? 0 : 1).ToList();
     }
 

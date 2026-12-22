@@ -98,7 +98,7 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
         _archiveField = new ComboBox
         {
             ItemsSource = fields, SelectedItem = fields.FirstOrDefault(f => f.Key == library.ArchiveField), Width = 260,
-            DisplayMemberBinding = new Avalonia.Data.ReflectionBinding(nameof(Scraping.MetaField.Name)), PlaceholderText = "番号，没有则用名称",
+            DisplayMemberBinding = new Avalonia.Data.ReflectionBinding(nameof(Scraping.MetaField.Name)),
         };
         _streaming = StorageChoice.Box(storages, library.StreamingStorageId, defaults.Streaming);
         _image = StorageChoice.Box(storages, library.ImageStorageId, defaults.Image);
@@ -178,7 +178,7 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
     public LibraryLocations Locations => new(StorageChoice.Of(_streaming, _library.StreamingStorageId), StorageChoice.Of(_image, _library.ImageStorageId),
         StorageChoice.Of(_audio, _library.AudioStorageId), StorageChoice.Of(_subtitle, _library.SubtitleStorageId));
 
-    public string? ArchiveField => (_archiveField.SelectedItem as Scraping.MetaField)?.Key;
+    public string ArchiveField => (_archiveField.SelectedItem as Scraping.MetaField)?.Key ?? _library.ArchiveField;
 
     public bool CoverChanged { get; private set; }
 

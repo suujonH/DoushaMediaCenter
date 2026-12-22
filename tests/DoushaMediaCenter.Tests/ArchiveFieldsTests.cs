@@ -36,8 +36,11 @@ public sealed class ArchiveFieldsTests : IDisposable
     {
         var media = Add(ItemKind.Collection, "标题", null, null, (MetaFields.Number, "ABC-1"), (MetaFields.OriginalTitle, "Original"));
         var video = Add(ItemKind.Video, "v", media.Id);
+        // The title unless another one is chosen.
+        Assert.Equal((MetaFields.Title, MetaFields.Title), (_lib.ArchiveField, _library.GetLibrary(_lib.Id)!.ArchiveField));
+        Assert.Equal("标题 (2024)/标题 (2024).mp4", PathOf(video, media));
+        _library.SetArchiveField(_lib.Id, MetaFields.Number);
         Assert.Equal("ABC-1/ABC-1.mp4", PathOf(video, media));
-        Assert.Null(_library.GetLibrary(_lib.Id)!.ArchiveField);
 
         _library.SetArchiveField(_lib.Id, MetaFields.OriginalTitle);
         Assert.Equal(MetaFields.OriginalTitle, _library.GetLibrary(_lib.Id)!.ArchiveField);
@@ -72,7 +75,7 @@ public sealed class ArchiveFieldsTests : IDisposable
         var movie = Add(ItemKind.Collection, "电影");
         Add(ItemKind.Video, "v", movie.Id, null, (MetaFields.Number, "ABC-2"));
         var unsorted = Add(ItemKind.Video, "x", null, LibraryStore.UnsortedId);
-        Assert.Empty(Missing());  // nothing chosen
+        Assert.Empty(Missing());
         _library.SetArchiveField(_lib.Id, MetaFields.Number);
         Assert.Equal([new KeyValuePair<string, string>(without.Id, "番号")], Missing());
         _library.SetArchiveField(_lib.Id, MetaFields.Title);
@@ -84,6 +87,7 @@ public sealed class ArchiveFieldsTests : IDisposable
     {
         var other = _library.CreateLibrary("别的", LibraryCategory.Video);
         Add(ItemKind.Collection, "a", null, other.Id, (MetaFields.OriginalTitle, "A"));
+        Assert.Equal([MetaFields.Title], ArchiveFields.Choices(_lib, [], _scrapes).Select(f => f.Key));
         string[] Keys(LibraryRecord l) => ArchiveFields.Choices(l, _library.ListAllItems(), _scrapes).Select(f => f.Key).ToArray();
         // Without media of its own: those of all libraries.
         Assert.Equal([MetaFields.Title, MetaFields.OriginalTitle, MetaFields.Year], Keys(_lib));

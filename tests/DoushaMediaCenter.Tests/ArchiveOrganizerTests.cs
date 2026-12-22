@@ -105,6 +105,7 @@ public sealed class ArchiveOrganizerTests : IDisposable
     {
         var file = AddFile();
         var item = Video("很长的标题", null, file, year: 2024);
+        _library.SetArchiveField(_lib.Id, Scraping.MetaFields.Number);
         Pass();
         await Eventually(() => KeyOf(file) == "很长的标题 (2024)/很长的标题 (2024).mkv", "the title");
         var scrapes = new ScrapeStore(_db.Database);
