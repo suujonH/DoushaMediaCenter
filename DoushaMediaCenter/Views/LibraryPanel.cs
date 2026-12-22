@@ -317,6 +317,13 @@ public sealed class LibraryPanel : UserControl
         };
         tag.Bind(Border.BackgroundProperty, tag.GetResourceObservable("SystemControlBackgroundBaseLowBrush"));
         line.Children.Add(tag);
+        if (node.Lacks is { } field)
+        {
+            var sign = Controls.Icons.Of(Material.Icons.MaterialIconKind.AlertCircle, 16, Brush.Parse("#E5484D"));
+            sign.VerticalAlignment = VerticalAlignment.Center;
+            ToolTip.SetTip(sign, $"没有{field}，归档以名称命名");
+            line.Children.Add(sign);
+        }
         if (node.Detail != null)
         {
             var detail = new TextBlock { Text = node.Detail, Opacity = 0.55, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
@@ -351,7 +358,8 @@ public sealed class LibraryPanel : UserControl
 
     /// <param name="Text">Everything the tree shows, to tell whether something changed.</param>
     private sealed record TreeContent(IReadOnlyList<LibraryRecord> Libraries, IReadOnlyList<ItemRecord> Items, Dictionary<string, string> Sources,
-        HashSet<string> Transcoded, IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> Streams, string Text, string? Problem = null);
+        HashSet<string> Transcoded, IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> Streams,
+        IReadOnlyDictionary<string, string> Lacking, string Text, string? Problem = null);
 
     private TreeContent Read()
     {
@@ -360,6 +368,7 @@ public sealed class LibraryPanel : UserControl
         Dictionary<string, string> sources;
         HashSet<string> transcoded;
         IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> streams;
+        IReadOnlyDictionary<string, string> lacking;
         try
         {
             libraries = _service.Store.ListLibraries();
@@ -367,19 +376,20 @@ public sealed class LibraryPanel : UserControl
             sources = _service.Store.ListFiles().Where(f => f.Role == LibraryStore.SourceRole).ToDictionary(f => f.ItemId, f => f.Sha256);
             transcoded = App.Current.Transcode.Store.ListOutputs().Select(o => o.Sha256).ToHashSet();
             streams = App.Current.Transcode.Store.ListStreams();
+            lacking = Storages.ArchiveFields.Missing(libraries, items, _service.Scrapes);
         }
         catch (Microsoft.Data.Sqlite.SqliteException e)
         {
-            return new TreeContent([], [], [], [], new Dictionary<string, (string?, IReadOnlyList<StreamTag>)>(), "", e.Message);
+            return new TreeContent([], [], [], [], new Dictionary<string, (string?, IReadOnlyList<StreamTag>)>(), new Dictionary<string, string>(), "", e.Message);
         }
 
         var text = JsonSerializer.Serialize(libraries) + string.Join('\n', items.Select(i => JsonSerializer.Serialize(new object?[]
         {
             i.Id, i.LibraryId, i.ParentId, i.Kind, i.Name, i.SortName, i.SortOrder, i.Number, i.StreamingStorageId, i.ArchiveFolder, i.DateModified,
             sources.GetValueOrDefault(i.Id), sources.TryGetValue(i.Id, out var file) && transcoded.Contains(file),
-            file != null && streams.TryGetValue(file, out var stream) ? stream.Tags : null,
+            file != null && streams.TryGetValue(file, out var stream) ? stream.Tags : null, lacking.GetValueOrDefault(i.Id),
         })));
-        return new TreeContent(libraries, items, sources, transcoded, streams, text);
+        return new TreeContent(libraries, items, sources, transcoded, streams, lacking, text);
     }
 
     /// <summary>Rebuilds the tree, keeping expanded nodes and the selection.</summary>
@@ -394,7 +404,7 @@ public sealed class LibraryPanel : UserControl
         if (content.Text == _shown)
             return;
         _shown = content.Text;
-        var (libraries, items, sources, transcoded, streams, _, _) = content;
+        var (libraries, items, sources, transcoded, streams, lacking, _, _) = content;
 
         var selectedKeys = SelectedNodes().Select(n => n.Key).ToHashSet();
         foreach (var node in Flatten(_roots))
@@ -413,7 +423,7 @@ public sealed class LibraryPanel : UserControl
         {
             var isNew = _knownLibraries.Add(library.Id);
             var node = new LibraryNode(library, null, null) { IsExpanded = _expanded.Contains(library.Id) || isNew };
-            AddChildren(node, library.Id, null, byParent, sources, streams);
+            AddChildren(node, library.Id, null, byParent, sources, streams, lacking);
             _roots.Add(node);
         }
         _empty.IsVisible = _roots.Count == 0;
@@ -429,7 +439,7 @@ public sealed class LibraryPanel : UserControl
     }
 
     private void AddChildren(LibraryNode parent, string libraryId, string? parentId, ILookup<(string, string?), ItemRecord> byParent,
-        Dictionary<string, string> sources, IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> streams)
+        Dictionary<string, string> sources, IReadOnlyDictionary<string, (string? OutputId, IReadOnlyList<StreamTag> Tags)> streams, IReadOnlyDictionary<string, string> lacking)
     {
         foreach (var item in byParent[(libraryId, parentId)])
         {
@@ -438,9 +448,10 @@ public sealed class LibraryPanel : UserControl
             {
                 IsExpanded = _expanded.Contains(item.Id),
                 File = sources.GetValueOrDefault(item.Id),
+                Lacks = lacking.GetValueOrDefault(item.Id),
                 Streams = sources.TryGetValue(item.Id, out var source) && streams.TryGetValue(source, out var stream) ? stream.Tags : [],
             };
-            AddChildren(node, libraryId, item.Id, byParent, sources, streams);
+            AddChildren(node, libraryId, item.Id, byParent, sources, streams, lacking);
             parent.Children.Add(node);
         }
     }
@@ -563,7 +574,7 @@ public sealed class LibraryPanel : UserControl
             return;
         var cover = _service.Store.GetLibraryImage(library.Id);
         var dialog = new LibraryPropertiesDialog(library, node.Children.Count > 0, App.Current.Storages.List(), App.Current.Storages.Defaults(),
-            cover == null ? null : _service.Images.PathOf(cover));
+            cover == null ? null : _service.Images.PathOf(cover), Storages.ArchiveFields.Choices(library, _service.Store.ListAllItems(), _service.Scrapes));
         switch (await dialog.ShowDialog<LibraryPropertiesDialog.Outcome>(owner))
         {
             case LibraryPropertiesDialog.Outcome.Saved:
@@ -574,6 +585,8 @@ public sealed class LibraryPanel : UserControl
                     var locations = dialog.Locations;
                     if (locations != library.Locations)
                         SetStreaming(() => _service.Store.SetLocations(library.Id, locations));
+                    if (dialog.ArchiveField != library.ArchiveField)
+                        _service.Store.SetArchiveField(library.Id, dialog.ArchiveField);
                 });
                 if (dialog.CoverChanged)
                     await SetCoverAsync(library.Id, dialog.Cover);
@@ -636,7 +649,7 @@ public sealed class LibraryPanel : UserControl
             return;
         var videos = _service.Store.ListChildren(item.LibraryId, item.Id).Where(i => i.Kind == ItemKind.Video).ToList();
         var standard = Storages.ArchiveNaming.FolderOf(item with { ArchiveFolder = null }, videos.Count == 1 ? videos[0] : null,
-            _service.Scrapes.ValuesOf(Scraping.MetaFields.Number));
+            Storages.ArchiveFields.Names(_service.Store, _service.Scrapes));
         var dialog = new ArchiveFolderDialog(item, standard, archive.IsObject ? null : archive.Path);
         if (await dialog.ShowDialog<bool>(owner))
             Run(() => _service.Store.SetArchiveFolder(item.Id, dialog.Folder));
@@ -895,6 +908,8 @@ public sealed class LibraryNode(LibraryRecord? library, ItemRecord? item, string
     public string? Detail { get; } = detail;
     /// <summary>Hash of the file the item was made from; null when it has none.</summary>
     public string? File { get; init; }
+    /// <summary>The name of the field the library names its archive after, when the item has none.</summary>
+    public string? Lacks { get; init; }
     /// <summary>What the file's current stream offers.</summary>
     public IReadOnlyList<StreamTag> Streams { get; init; } = [];
     public string Tag => Library?.Id == LibraryStore.UnsortedId ? "未分类" : Library != null ? CategoryChoice.All.First(c => c.Value == Library.Category).Name + "库" : ItemKindNames.Of(Item!.Kind);

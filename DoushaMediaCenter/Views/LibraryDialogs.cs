@@ -71,13 +71,16 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
     private readonly TextBox _name;
     private readonly ComboBox _category;
     private readonly ComboBox _streaming, _image, _audio, _subtitle;
+    private readonly ComboBox _archiveField;
     private readonly Image _cover = new() { MaxWidth = 160, MaxHeight = 90 };
     private readonly Button _removeCover = new() { Content = "移除", Padding = new Thickness(12, 5), VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _error = new() { Foreground = Brush.Parse("#E5484D"), FontSize = 12, IsVisible = false };
 
     /// <param name="defaults">Shown for the kinds of file the library sets no location for.</param>
     /// <param name="cover">File of the cover it has now.</param>
-    public LibraryPropertiesDialog(LibraryRecord library, bool hasItems, IReadOnlyList<StorageRecord> storages, LibraryLocations defaults, string? cover)
+    /// <param name="fields">To name archived files after.</param>
+    public LibraryPropertiesDialog(LibraryRecord library, bool hasItems, IReadOnlyList<StorageRecord> storages, LibraryLocations defaults, string? cover,
+        IReadOnlyList<Scraping.MetaField> fields)
     {
         _library = library;
         Title = "属性";
@@ -91,6 +94,11 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
         _category = new ComboBox
         {
             ItemsSource = CategoryChoice.All, SelectedItem = CategoryChoice.All.First(x => x.Value == library.Category), Width = 260,
+        };
+        _archiveField = new ComboBox
+        {
+            ItemsSource = fields, SelectedItem = fields.FirstOrDefault(f => f.Key == library.ArchiveField), Width = 260,
+            DisplayMemberBinding = new Avalonia.Data.ReflectionBinding(nameof(Scraping.MetaField.Name)), PlaceholderText = "番号，没有则用名称",
         };
         _streaming = StorageChoice.Box(storages, library.StreamingStorageId, defaults.Streaming);
         _image = StorageChoice.Box(storages, library.ImageStorageId, defaults.Image);
@@ -144,6 +152,7 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
                     Header = "封面", Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _cover, choose, _removeCover } },
                 },
                 _error,
+                new SettingItem { Header = "归档文件名", Content = _archiveField },
                 new TextBlock { Text = "存储位置", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 4, 0, 0) },
                 new SettingItem { Header = StorageChoice.Streaming, Content = _streaming },
                 new SettingItem { Header = StorageChoice.Image, Content = _image },
@@ -168,6 +177,8 @@ public sealed class LibraryPropertiesDialog : ChromeWindow
     /// <summary>The locations as chosen; a kind left as it was keeps following the default.</summary>
     public LibraryLocations Locations => new(StorageChoice.Of(_streaming, _library.StreamingStorageId), StorageChoice.Of(_image, _library.ImageStorageId),
         StorageChoice.Of(_audio, _library.AudioStorageId), StorageChoice.Of(_subtitle, _library.SubtitleStorageId));
+
+    public string? ArchiveField => (_archiveField.SelectedItem as Scraping.MetaField)?.Key;
 
     public bool CoverChanged { get; private set; }
 

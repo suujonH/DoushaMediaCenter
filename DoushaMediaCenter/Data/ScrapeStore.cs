@@ -81,6 +81,11 @@ public sealed class ScrapeStore(ResourceDatabase database)
         Query("SELECT ItemId, Value FROM ItemField WHERE Field = $field AND Removed = 0 AND TRIM(IFNULL(Value, '')) <> ''",
             r => (Id: r.GetString(0), Value: r.GetString(1)), ("$field", field)).ToDictionary(v => v.Id, v => v.Value);
 
+    /// <summary>The keys of the fields every item has a value for.</summary>
+    public ILookup<string, string> FieldsOfItems() =>
+        Query("SELECT ItemId, Field FROM ItemField WHERE Removed = 0 AND TRIM(IFNULL(Value, '')) <> ''", r => (Id: r.GetString(0), Field: r.GetString(1)))
+            .ToLookup(f => f.Id, f => f.Field);
+
     public void SetFields(string itemId, IEnumerable<ItemFieldRecord> fields) => Write(connection =>
     {
         Run(connection, "DELETE FROM ItemField WHERE ItemId = $id", ("$id", itemId));

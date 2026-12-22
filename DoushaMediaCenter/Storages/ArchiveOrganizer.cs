@@ -42,17 +42,17 @@ public sealed class ArchiveOrganizer(ResourceDatabase database, StorageStore sto
         if (storages.Archive is not { } archive || _files.GetArchive(sha256) is not { } current || current.StorageId != archive.Id
             || _files.GetUid(sha256) is not { } uid)
             return null;
-        return DesiredKey(archive, sha256, uid, current.Key, Numbers());
+        return DesiredKey(archive, sha256, uid, current.Key, Names());
     }
 
-    private IReadOnlyDictionary<string, string> Numbers() => _scrapes.ValuesOf(Scraping.MetaFields.Number);
+    private IReadOnlyDictionary<string, string> Names() => ArchiveFields.Names(_library, _scrapes);
 
-    private string DesiredKey(StorageRecord archive, string sha256, string uid, string currentKey, IReadOnlyDictionary<string, string> numbers)
+    private string DesiredKey(StorageRecord archive, string sha256, string uid, string currentKey, IReadOnlyDictionary<string, string> names)
     {
         var chain = _library.PrimaryItemOf(sha256) is { } item ? _library.Chain(item.Id) : [];
         var position = chain.Count > 0 ? _library.PositionOf(chain[0]) : 1;
         var count = chain.Count > 0 ? _library.VideoCount(chain[0]) : 0;
-        return ArchiveAccess.FullKey(archive, ArchiveNaming.RelativePath(uid, Path.GetExtension(currentKey), chain, position, count, numbers));
+        return ArchiveAccess.FullKey(archive, ArchiveNaming.RelativePath(uid, Path.GetExtension(currentKey), chain, position, count, names));
     }
 
     private void Fire()
@@ -132,12 +132,12 @@ public sealed class ArchiveOrganizer(ResourceDatabase database, StorageStore sto
 
         // Every key in use (case-insensitive: the archive may be a Windows folder) plus the targets handed out so far.
         var taken = new HashSet<string>(rows.Select(r => r.Key), StringComparer.OrdinalIgnoreCase);
-        var numbers = Numbers();
+        var names = Names();
         foreach (var (sha, uid, key) in rows)
         {
             if (active.Contains(sha))
                 continue;
-            var wanted = DesiredKey(archive, sha, uid, key, numbers);
+            var wanted = DesiredKey(archive, sha, uid, key, names);
             if (wanted == key)
                 continue;
 
