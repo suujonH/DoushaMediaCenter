@@ -353,7 +353,7 @@ public sealed class ImportWindow : ChromeWindow
         bar.Bind(Avalonia.Controls.Primitives.RangeBase.ValueProperty, new ReflectionBinding(nameof(ImportRow.Progress)));
         bar.Bind(ProgressBar.IsIndeterminateProperty, new ReflectionBinding(nameof(ImportRow.IsIndeterminate)));
         bar.Bind(Avalonia.Visual.IsVisibleProperty, new ReflectionBinding(nameof(ImportRow.IsBusy)));
-        // Every quality the file can have, one line each, and under them what the set encode measured; a click on that jumps to its
+        // Every quality the file can have, the set one on its own line, and under them what the set encode measured; a click on that jumps to its
         // quality and CRF. Test results stay out of the list.
         var tags = new ItemsControl
         {
@@ -914,9 +914,11 @@ public sealed class ImportWindow : ChromeWindow
     private void ShowCap(ImportRow? row, QualityChoice q, int maxKbps)
     {
         _capped.IsChecked = maxKbps > 0;
-        _cap.Value = maxKbps > 0 ? maxKbps : q.Rung.MaxKbps > 0 ? q.Rung.MaxKbps
-            : row?.PresetCaps.GetValueOrDefault(q.Rung.Id) is > 0 and var preset ? preset : 6000;
+        _cap.Value = maxKbps > 0 ? maxKbps : PresetCap(row, q) is > 0 and var preset ? preset : 6000;
     }
+
+    private static int PresetCap(ImportRow? row, QualityChoice q) =>
+        q.Rung.MaxKbps > 0 ? q.Rung.MaxKbps : row?.PresetCaps.GetValueOrDefault(q.Rung.Id) ?? 0;
 
     /// <summary>The cap chosen for this file at this quality, else the one of its plan.</summary>
     private static int CapOf(ImportRow row, QualityChoice q) =>
@@ -1196,7 +1198,7 @@ public sealed class ImportWindow : ChromeWindow
         ShowResults();
     }
 
-    /// <summary>Right-click 转码整片: asks for the largest size and one CRF, encodes every selected file at them and its own cap and sets each encode once it is done.</summary>
+    /// <summary>Right-click 转码整片: asks for the largest size, one CRF and the cap, encodes every selected file at them and sets each encode once it is done.</summary>
     private async Task FullSelectedAsync()
     {
         if (_quality.SelectedItem is not QualityChoice current)
@@ -1213,8 +1215,20 @@ public sealed class ImportWindow : ChromeWindow
         var rates = rows.Count > 1 ? FrameRates.Several : RatesOf(rows[0]);
         var rate = rows.Count > 1 ? FrameRates.Current
             : rates.FirstOrDefault(r => rows[0] == _shown && r == _fps.SelectedItem as FrameRateOption) ?? FrameRates.DefaultOf(rates);
+        var caps = new Dictionary<SizeLimit, SizeCap>();
+        foreach (var at in sizes)
+        {
+            var own = new List<(int, int)>();
+            foreach (var row in rows)
+                if (await WithinAsync(row, at) is { } q)
+                    // As shown below the list, also when it was not chosen for the file yet.
+                    own.Add((row == _shown && rows.Count == 1 && Selected is { } s && s.Base == q.Base ? s.Rung.MaxKbps : CapOf(row, q), PresetCap(row, q)));
+            caps[at] = SizeCap.Of(own);
+        }
+        if (_closed)
+            return;
         if (await FullEncodeDialog.ShowAsync(this, $"{rows.Count} 个文件 · {EncoderName(encoder)}", sizes, sizes.Contains(size) ? size : largest,
-                _crf.Value ?? (decimal)current.Rung.Crf, _crf.Maximum, rates, rate) is not { } chosen)
+                _crf.Value ?? (decimal)current.Rung.Crf, _crf.Maximum, caps, rates, rate) is not { } chosen)
             return;
         var skipped = 0;
         foreach (var row in rows)
@@ -1227,7 +1241,7 @@ public sealed class ImportWindow : ChromeWindow
                 skipped++;
                 continue;
             }
-            _ = FullAndSetAsync(row, q.At(FrameRates.Resolve(chosen.Rate.Fps, row.SourceFrameRate.Fps, row.SourceFrameRate.Variable), CapOf(row, q)),
+            _ = FullAndSetAsync(row, q.At(FrameRates.Resolve(chosen.Rate.Fps, row.SourceFrameRate.Fps, row.SourceFrameRate.Variable), chosen.MaxKbps ?? CapOf(row, q)),
                 chosen.Crf, encoder);
         }
         if (skipped > 0)
@@ -1523,7 +1537,8 @@ internal sealed record RowSetting(string Id, string Quality, double Crf, bool Gp
 /// <param name="Gpu">How the encode set for it was made; null when none is set.</param>
 internal sealed record RowTag(string Text, bool? Gpu)
 {
-    /// <summary>One line per quality, the highest first; in it H.265 before H.264. The set one has its CRF in brackets.</summary>
+    /// <summary>The highest quality first, H.265 before H.264. The set one has its CRF in brackets and a line for its quality; those above it
+    /// share a line, and so do those below.</summary>
     public static IReadOnlyList<IReadOnlyList<RowTag>> Of(IReadOnlyCollection<(TranscodePlan Plan, VideoRung Rung)> qualities, RowSetting? setting)
     {
         var (set, fps) = setting == null ? (null, null) : FrameRates.Split(setting.Quality);
@@ -1537,7 +1552,9 @@ internal sealed record RowTag(string Text, bool? Gpu)
             tags.RemoveAll(t => t.Height == height && t.Codec == size.Codec);
             tags.Add((height, size.Codec, true));
         }
-        return tags.OrderByDescending(t => t.Height).ThenByDescending(t => t.Codec, StringComparer.Ordinal).GroupBy(t => t.Height)
+        var own = tags.Where(t => t.IsSet).Select(t => (int?)t.Height).FirstOrDefault();
+        return tags.OrderByDescending(t => t.Height).ThenByDescending(t => t.Codec, StringComparer.Ordinal)
+            .GroupBy(t => own is { } o ? t.Height.CompareTo(o) : 0)
             .Select(g => (IReadOnlyList<RowTag>)g.Select(t => t.IsSet
                 ? new RowTag($"{t.Height}p: {t.Codec} ({QualityProbe.CrfText(setting!.Crf)}){FrameRates.Label(fps)}", setting.Gpu)
                 : new RowTag($"{t.Height}p: {t.Codec}", null)).ToList()).ToList();

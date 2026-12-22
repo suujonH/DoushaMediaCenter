@@ -113,7 +113,7 @@ public sealed class FrameRateTests : IDisposable
     }
 
     [Fact]
-    public void Row_tags_have_a_line_per_quality_and_mark_the_set_one()
+    public void Row_tags_give_the_set_quality_its_own_line()
     {
         (TranscodePlan, VideoRung)[] qualities =
         [
@@ -121,7 +121,7 @@ public sealed class FrameRateTests : IDisposable
         ];
         static string Lines(IReadOnlyList<IReadOnlyList<RowTag>> tags) =>
             string.Join(" / ", tags.Select(l => string.Join(", ", l.Select(t => t.Text + (t.Gpu == null ? "" : "*")))));
-        Assert.Equal("1080p: H.265, 1080p: H.264 / 720p: H.264", Lines(RowTag.Of(qualities, null)));
+        Assert.Equal("1080p: H.265, 1080p: H.264, 720p: H.264", Lines(RowTag.Of(qualities, null)));
         Assert.Equal("1080p: H.265 (22)*, 1080p: H.264 / 720p: H.264",
             Lines(RowTag.Of(qualities, new RowSetting("a", QualityProbe.QualityId(Plan, Rung), 22, true, "", default))));
         // At another frame rate, and with settings the presets no longer have.
@@ -129,6 +129,10 @@ public sealed class FrameRateTests : IDisposable
             Lines(RowTag.Of(qualities, new RowSetting("a", QualityProbe.QualityId(Plan, Rung with { Fps = 60 }), 24, false, "", default))));
         Assert.Equal("1080p: H.265 (24)*, 1080p: H.264 / 720p: H.264",
             Lines(RowTag.Of(qualities, new RowSetting("a", QualityProbe.QualityId(Plan, Rung with { MaxKbps = 1 }), 24, false, "", default))));
+        // Those above it share a line, and those below.
+        (TranscodePlan, VideoRung)[] all = [.. new[] { 240, 1440, 720, 2160, 480 }.Select(h => (Plan, Rung with { Id = $"{h}-h265", Width = h * 16 / 9, Height = h })), (Plan, Rung)];
+        Assert.Equal("2160p: H.265, 1440p: H.265 / 1080p: H.265 (22)* / 720p: H.265, 480p: H.265, 240p: H.265",
+            Lines(RowTag.Of(all, new RowSetting("a", QualityProbe.QualityId(Plan, Rung), 22, true, "", default))));
     }
 
     [Fact]
