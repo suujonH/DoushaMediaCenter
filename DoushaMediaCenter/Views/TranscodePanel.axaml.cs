@@ -425,9 +425,9 @@ public sealed class JobRow : INotifyPropertyChanged
                 parts.Add(_worker);
             if (_record.Attempts > 1)
                 parts.Add($"第 {_record.Attempts} 次");
-            if (_record.FinishedAt is { } end)
-                parts.Add($"结束 {end.ToLocalTime():MM-dd HH:mm}");
-            else if (_record.ClaimedAt is { } claimed && _record.State == JobState.Running)
+            if (_record.FrameRate is > 0 and var fps)
+                parts.Add(fps.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "fps");
+            if (_record.FinishedAt == null && _record.ClaimedAt is { } claimed && _record.State == JobState.Running)
                 parts.Add($"开始 {claimed.ToLocalTime():HH:mm}");
             return string.Join(" · ", parts);
         }
