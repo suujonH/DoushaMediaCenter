@@ -18,9 +18,6 @@ namespace DoushaMediaCenter.Tests;
 public sealed class McpServerTests : IAsyncLifetime
 {
     private const string Token = "mcp-test-token";
-    private const string S3Secret = "s3-secret-value-123";
-    private const string JoinSecret = "join-secret-value-456";
-    private const string PublishToken = "publish-token-value-789";
 
     private readonly TestDatabase _db = new();
     private readonly McpSettings _mcpSettings = new() { Port = FreePort(), Token = Token };
@@ -35,9 +32,6 @@ public sealed class McpServerTests : IAsyncLifetime
         _video = _db.AddVideo();
         // Not saved: the file name only decides where Save() would write.
         var pipeline = new JsonSettings<PipelineSettings>($"mcp-test-{Guid.NewGuid():N}.json");
-        pipeline.Value.Storage.Distribution = new S3Location { Bucket = "dist", AccessKeyId = "AKIDDIST", SecretAccessKey = S3Secret };
-        pipeline.Value.Dispatch.JoinSecret = JoinSecret;
-        pipeline.Value.Publish.Token = PublishToken;
         _storages = new TestStorages(_db);
         _storages.AddLocalArchive();
         var tasks = new TaskCenter();
@@ -49,13 +43,6 @@ public sealed class McpServerTests : IAsyncLifetime
             {
                 StorageFactory = _storages.Create,
             },
-            Files = files,
-            Libraries = new MediaLibrary.LibraryService(_db.Database, pipeline),
-            Workers = new WorkerStore(_db.App),
-            Tasks = tasks,
-            AppSettings = new AppSettings(),
-            McpSettings = () => _mcpSettings,
-            CatalogPath = Path.Combine(_db.Directory, "catalog.db"),
         };
         _server = new McpHttpServer(_backend, () => _mcpSettings);
         await _server.ApplyAsync();
@@ -97,76 +84,11 @@ public sealed class McpServerTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Lists_all_tools_and_resources()
+    public async Task Offers_only_the_transcode_tools()
     {
-        var tools = (await _client.ListToolsAsync()).Select(t => t.Name).ToHashSet();
-        string[] expected =
-        [
-            "list_files", "get_file", "find_orphans", "add_files", "list_tasks", "get_task", "list_presets", "plan_transcode",
-            "queue_transcode", "list_jobs", "get_job", "retry_job", "cancel_job", "list_workers", "export_catalog",
-            "publish_catalog", "get_settings", "create_library", "create_library_item", "move_item", "set_item_order",
-        ];
-        Assert.All(expected, name => Assert.Contains(name, tools));
-
-        var resources = (await _client.ListResourcesAsync()).Select(r => r.Uri).ToList();
-        Assert.Contains(McpResources.ArchitectureUri, resources);
-        Assert.Contains(McpResources.SchemaUri, resources);
-    }
-
-    [Fact]
-    public async Task Library_flow_is_drivable_end_to_end_without_leaving_copies_in_unsorted()
-    {
-        var store = _backend.Libraries!.Store;
-        // The transcode flow adopts a recorded file into 未分类 first.
-        store.CreateItems([(ItemRecord.New(LibraryStore.UnsortedId, null, ItemKind.Video, "散片") with { SortOrder = -1 }, _video)]);
-
-        // No libraryId: must not land in 未分类, a 电影 library is created instead.
-        var added = await CallJsonAsync("add_to_library", new() { ["sha256"] = new[] { _video }, ["title"] = "第一集" });
-        Assert.NotEqual(LibraryStore.UnsortedId, added.GetProperty("libraryId").GetString());
-        Assert.Empty(store.ListItems(LibraryStore.UnsortedId));
-
-        var library = await CallJsonAsync("create_library", new() { ["name"] = "剧集", ["category"] = "Video" });
-        var libraryId = library.GetProperty("id").GetString()!;
-        var series = await CallJsonAsync("create_library_item", new() { ["libraryId"] = libraryId, ["kind"] = "Collection", ["name"] = "某剧" });
-        var season = await CallJsonAsync("create_library_item", new()
-        {
-            ["libraryId"] = libraryId, ["kind"] = "Session", ["name"] = "第 1 季", ["number"] = 1,
-            ["parentId"] = series.GetProperty("itemId").GetString(),
-        });
-        Assert.Equal(1, season.GetProperty("number").GetInt32());
-
-        var episodeId = added.GetProperty("itemId").GetString()!;
-        await CallJsonAsync("move_item", new() { ["itemId"] = episodeId, ["libraryId"] = libraryId, ["parentId"] = season.GetProperty("itemId").GetString() });
-        var order = await CallJsonAsync("set_item_order", new() { ["itemId"] = episodeId, ["sortOrder"] = 3 });
-        Assert.Equal(3, order.GetProperty("sortOrder").GetInt32());
-
-        var moved = store.GetItem(episodeId)!;
-        Assert.Equal(libraryId, moved.LibraryId);
-        Assert.Equal(season.GetProperty("itemId").GetString(), moved.ParentId);
-        Assert.Single(store.ListItems(libraryId).Where(i => i.Kind == ItemKind.Video));
-    }
-
-    [Fact]
-    public async Task Library_tools_reject_bad_input()
-    {
-        Assert.True((await CallAsync("create_library", new() { ["name"] = "x", ["category"] = "Nope" })).IsError);
-        Assert.True((await CallAsync("create_library_item", new() { ["libraryId"] = LibraryStore.UnsortedId, ["kind"] = "Collection", ["name"] = "x" })).IsError);
-        Assert.True((await CallAsync("move_item", new() { ["itemId"] = "missing", ["libraryId"] = LibraryStore.UnsortedId })).IsError);
-        Assert.True((await CallAsync("set_item_order", new() { ["itemId"] = "missing", ["sortOrder"] = 1 })).IsError);
-    }
-
-    [Fact]
-    public async Task Get_settings_redacts_secrets()
-    {
-        var (isError, text) = await CallAsync("get_settings");
-        Assert.False(isError, text);
-        foreach (var secret in new[] { S3Secret, JoinSecret, PublishToken, Token, "AKIDDIST" })
-            Assert.DoesNotContain(secret, text);
-        var json = JsonDocument.Parse(text).RootElement;
-        Assert.Equal(McpJson.Redacted, json.GetProperty("pipeline").GetProperty("storage").GetProperty("distribution").GetProperty("secretAccessKey").GetString());
-        Assert.Equal(McpJson.Redacted, json.GetProperty("mcp").GetProperty("token").GetString());
-        Assert.Equal("dist", json.GetProperty("pipeline").GetProperty("storage").GetProperty("distribution").GetProperty("bucket").GetString());
-        Assert.Equal(_mcpSettings.Port, json.GetProperty("mcp").GetProperty("port").GetInt32());
+        var tools = (await _client.ListToolsAsync()).Select(t => t.Name).Order();
+        Assert.Equal(["list_files", "list_presets", "plan_transcode", "queue_transcode"], tools);
+        Assert.Null(_client.ServerCapabilities.Resources);
     }
 
     [Fact]
@@ -187,14 +109,20 @@ public sealed class McpServerTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Get_file_returns_media_and_audio()
+    public async Task Names_are_neither_listed_nor_searchable()
     {
-        var json = await CallJsonAsync("get_file", new() { ["sha256"] = _video });
-        Assert.Equal(1920, json.GetProperty("mediaInfo").GetProperty("width").GetInt32());
-        Assert.Equal("aac", json.GetProperty("audio")[0].GetProperty("codec").GetString());
+        _backend.Jobs.Add(Guid.NewGuid().ToString(), _video, "secret movie.mkv", @"C:\films\secret movie.mkv", TranscodePreset.StandardName, "{}", JobState.Pending);
 
-        var list = await CallJsonAsync("list_files", new() { ["query"] = _video[..8] });
-        Assert.Equal(1, list.GetProperty("total").GetInt32());
+        var (isError, text) = await CallAsync("list_files", new() { ["query"] = _video[..8] });
+        Assert.False(isError, text);
+        Assert.DoesNotContain("secret", text);
+        Assert.DoesNotContain("fileName", text, StringComparison.OrdinalIgnoreCase);
+        var file = Assert.Single(JsonDocument.Parse(text).RootElement.GetProperty("files").EnumerateArray());
+        Assert.Equal(_video, file.GetProperty("sha256").GetString());
+        Assert.Equal(1920, file.GetProperty("width").GetInt32());
+
+        Assert.Equal(0, (await CallJsonAsync("list_files", new() { ["query"] = "secret" })).GetProperty("total").GetInt32());
+        Assert.DoesNotContain("secret", (await CallAsync("queue_transcode", new() { ["sha256"] = new[] { _video } })).Text);
     }
 
     [Fact]
@@ -209,8 +137,8 @@ public sealed class McpServerTests : IAsyncLifetime
         Assert.Equal(id, second.GetProperty("results")[0].GetProperty("jobId").GetString());
         Assert.True(second.GetProperty("results")[0].GetProperty("alreadyQueued").GetBoolean());
 
-        var job = await CallJsonAsync("get_job", new() { ["id"] = id });
-        Assert.Equal("1080-h265", job.GetProperty("plan").GetProperty("video")[0].GetProperty("id").GetString());
+        using var plan = JsonDocument.Parse(_backend.Jobs.Get(id!)!.Plan);
+        Assert.Equal("1080-h265", plan.RootElement.GetProperty("video")[0].GetProperty("id").GetString());
     }
 
     [Fact]
@@ -221,51 +149,6 @@ public sealed class McpServerTests : IAsyncLifetime
         Assert.True(isError);
         Assert.Contains("未设置归档存储", text);
         Assert.Empty(new DoushaMediaCenter.Data.TranscodeStore(_db.Database).List());
-    }
-
-    [Fact]
-    public async Task Destructive_tools_require_confirm()
-    {
-        var id = Guid.NewGuid().ToString();
-        _backend.Jobs.Add(id, _video, "movie.mkv", null, TranscodePreset.StandardName, "{}", JobState.Pending);
-
-        var (isError, text) = await CallAsync("cancel_job", new() { ["id"] = id });
-        Assert.True(isError);
-        Assert.Contains("confirm=true", text);
-        Assert.Equal(JobState.Pending, _backend.Jobs.Get(id)!.State);
-
-        (isError, _) = await CallAsync("cancel_job", new() { ["id"] = id, ["confirm"] = false });
-        Assert.True(isError);
-        Assert.Equal(JobState.Pending, _backend.Jobs.Get(id)!.State);
-
-        var canceled = await CallJsonAsync("cancel_job", new() { ["id"] = id, ["confirm"] = true });
-        Assert.Equal("Canceled", canceled.GetProperty("state").GetString());
-        Assert.Equal(JobState.Canceled, _backend.Jobs.Get(id)!.State);
-
-        (isError, text) = await CallAsync("publish_catalog");
-        Assert.True(isError);
-        Assert.Contains("confirm=true", text);
-    }
-
-    [Fact]
-    public async Task Export_catalog_writes_the_file()
-    {
-        var json = await CallJsonAsync("export_catalog");
-        Assert.True(File.Exists(json.GetProperty("path").GetString()));
-        Assert.Equal(0, json.GetProperty("videos").GetInt32());
-        Assert.True(json.GetProperty("tables").EnumerateObject().Any());
-    }
-
-    [Fact]
-    public async Task Resources_return_schema_and_architecture()
-    {
-        var schema = await _client.ReadResourceAsync(McpResources.SchemaUri);
-        var sql = string.Concat(schema.Contents.OfType<TextResourceContents>().Select(c => c.Text));
-        Assert.Contains("CREATE TABLE File", sql);
-        Assert.Contains("CREATE VIEW OrphanFile", sql);
-
-        var architecture = await _client.ReadResourceAsync(McpResources.ArchitectureUri);
-        Assert.Contains("DoushaMedia", string.Concat(architecture.Contents.OfType<TextResourceContents>().Select(c => c.Text)));
     }
 
     [Fact]
@@ -291,7 +174,7 @@ public sealed class McpServerTests : IAsyncLifetime
         await using (var client = await McpClient.CreateAsync(new StreamClientTransport(toServer.Writer.AsStream(), toClient.Reader.AsStream())))
         {
             var tools = await client.ListToolsAsync();
-            Assert.Contains(tools, t => t.Name == "get_settings");
+            Assert.Contains(tools, t => t.Name == "queue_transcode");
         }
         // As when the agent closes stdin.
         await toServer.Writer.CompleteAsync();

@@ -1,4 +1,3 @@
-using Avalonia.Threading;
 using DoushaMediaCenter.Settings;
 
 namespace DoushaMediaCenter.Mcp;
@@ -15,14 +14,6 @@ public sealed class McpHost : IAsyncDisposable
         {
             Database = app.Database,
             Transcode = app.Transcode,
-            Workers = app.Workers,
-            Files = app.Files,
-            Tasks = app.Tasks,
-            Publisher = app.Publisher,
-            Libraries = app.Libraries,
-            AppSettings = app.AppSettings.Value,
-            McpSettings = () => Settings.Value,
-            OnUi = f => Dispatcher.UIThread.InvokeAsync(f).GetTask(),
         };
         Server = new McpHttpServer(Backend, () => Settings.Value, SetStatus);
     }

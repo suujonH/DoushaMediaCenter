@@ -20,9 +20,8 @@ public static class McpServerSetup
     public const string ServerName = "doushamedia";
 
     private const string Instructions =
-        "DoushaMediaCenter：本地媒体管理端。文件以 sha256 标识；先 list_files/get_file 查询，plan_transcode 预览，" +
-        "queue_transcode 入队，list_jobs/get_job 跟踪。cancel_job、publish_catalog 需 confirm=true。" +
-        " Files are identified by sha256. Destructive tools need confirm=true.";
+        "DoushaMediaCenter：本地媒体管理端。文件以 sha256 标识，不提供名称；先 list_files 查询，plan_transcode 预览，" +
+        "queue_transcode 加入转码。Files are identified by sha256 only; names are not given.";
 
     public static IMcpServerBuilder AddDoushaMcp(this IServiceCollection services, McpBackend backend)
     {
@@ -37,9 +36,7 @@ public static class McpServerSetup
                 };
                 options.ServerInstructions = Instructions;
             })
-            .WithTools<McpTools>()
-            .WithTools<McpLibraryTools>()
-            .WithResources<McpResources>();
+            .WithTools<McpTools>();
     }
 
     /// <summary>Serves MCP over the given streams (stdin/stdout for --mcp-stdio) until the client disconnects.</summary>

@@ -4,7 +4,7 @@ DoushaMedia 的 Windows 桌面管理端（.NET 10 + Avalonia）。总体设计�
 
 ## MCP
 
-MediaCenter 内置 MCP 服务，供 AI Agent 查询文件与媒体信息、推算/入队转码、查看任务与 Worker、生成并发布 catalog.db。
+MediaCenter 内置 MCP 服务，供 AI Agent 设置转码：列出文件、查看预设、推算计划、加入转码。文件只以 sha256 标识，不返回文件名和媒体名。
 
 - 默认开启，只监听本机：`http://127.0.0.1:8781/mcp`（Streamable HTTP）。
 - 设置 › MCP：开关、状态、“复制配置”（生成下面的 `.mcp.json`）；端口与访问令牌在“高级”里。
