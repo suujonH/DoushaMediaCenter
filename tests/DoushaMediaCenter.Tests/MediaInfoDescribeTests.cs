@@ -1,4 +1,3 @@
-using DoushaMediaCenter.Catalog;
 using DoushaMediaCenter.Data;
 
 namespace DoushaMediaCenter.Tests;
@@ -84,62 +83,6 @@ public class MediaInfoDescribeTests
 
         edits.Set(sha, new MediaField("audio", 0, "language"), null);
         Assert.False(store.Describe(sha).Single(e => e.EditKey == "audio:0:language").IsEdited);
-    }
-
-    [Fact]
-    public void PublishedTracksUseTheEdits()
-    {
-        var manifest = new Manifest("j", "s", 1000, [], [new ManifestAudio(0, "aac", 2, 128000, "und", null, false, "k", "p", null)],
-            [new ManifestSubtitle(0, "webvtt", null, null, false, false, "k")], null);
-        var entry = new CatalogEntry("s", "clip", manifest, DateTimeOffset.UnixEpoch, []);
-        var edited = CatalogWriter.ApplyEdits(entry, new Dictionary<MediaField, string>
-        {
-            [new MediaField("audio", 0, "language")] = "chi",
-            [new MediaField("audio", 0, "title")] = "国语",
-            [new MediaField("audio", 0, "default")] = "1",
-            [new MediaField("subtitle", 0, "language")] = "eng",
-            [new MediaField("file", 0, "title")] = "封神第一部",
-        });
-        Assert.Equal(("chi", "国语", true), (edited.Manifest.Audio![0].Language, edited.Manifest.Audio[0].Title, edited.Manifest.Audio[0].IsDefault));
-        Assert.Equal("eng", edited.Manifest.Subtitles![0].Language);
-        Assert.Equal("封神第一部", edited.Name);
-    }
-
-    [Fact]
-    public void PublisherAndUserTagsArePublished()
-    {
-        var manifest = new Manifest("j", "s", 1000, [], [], [], null);
-        var entry = new CatalogEntry("s", "clip", manifest, DateTimeOffset.UnixEpoch, []);
-        var probed = new Dictionary<string, string> { ["publisher"] = "华夏", ["encoder"] = "x" };
-        var edits = new Dictionary<MediaField, string>
-        {
-            [new MediaField("file", 0, "title")] = "封神",
-            [new MediaField("file", 0, "出品年份")] = "2023",
-            [new MediaField("file", 0, "artist")] = "",
-        };
-        var published = CatalogWriter.ApplyEdits(entry, edits, probed);
-        Assert.Equal([new CatalogField("发行商", "华夏"), new CatalogField("出品年份", "2023")], published.Extra);
-
-        edits[new MediaField("file", 0, "publisher")] = "";
-        Assert.DoesNotContain(CatalogWriter.ApplyEdits(entry, edits, probed).Extra, f => f.Name == "发行商");
-
-        var path = Path.Combine(Path.GetTempPath(), $"catalog-{Guid.NewGuid():N}.db");
-        try
-        {
-            CatalogWriter.Write(path, [published], 1, DateTimeOffset.UnixEpoch, null);
-            using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False");
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT Studios, Extra FROM Item";
-            using var reader = command.ExecuteReader();
-            Assert.True(reader.Read());
-            Assert.True(reader.IsDBNull(0));
-            Assert.Contains("\"出品年份\"", reader.GetString(1));
-        }
-        finally
-        {
-            File.Delete(path);
-        }
     }
 
     [Fact]

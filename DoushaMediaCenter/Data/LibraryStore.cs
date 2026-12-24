@@ -74,7 +74,7 @@ public sealed record ItemFileRecord(string ItemId, string Role, string Sha256);
 public sealed record ItemImageRecord(string ItemId, ImageType Type, int Ordinal, string Sha256, int? Side = null);
 
 /// <summary>
-/// Rows of Library, Item, ItemFile and ItemImage in resource.db: the media libraries that catalog.db is built from.
+/// Rows of Library, Item, ItemFile and ItemImage in resource.db: the media libraries that are published.
 /// Every write raises <see cref="Changed"/> (on the writing thread).
 /// </summary>
 public sealed class LibraryStore(ResourceDatabase database)
@@ -182,7 +182,7 @@ public sealed class LibraryStore(ResourceDatabase database)
                 Run(connection, "INSERT INTO LibraryImage (LibraryId, Type, Ordinal, Sha256) VALUES ($id, $type, 0, $sha) " +
                                 "ON CONFLICT (LibraryId, Type, Ordinal) DO UPDATE SET Sha256 = excluded.Sha256",
                     ("$id", id), ("$type", type.ToString()), ("$sha", sha256));
-            // LibraryImage itself is not in the ChangeLog: the library counts as changed, which uploads its picture.
+            // The library counts as changed too, which sends the pictures of what is in it again.
             Run(connection, "UPDATE Library SET Name = Name WHERE Id = $id", ("$id", id));
             transaction.Commit();
         }

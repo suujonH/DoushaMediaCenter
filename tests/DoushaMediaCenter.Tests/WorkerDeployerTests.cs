@@ -8,14 +8,13 @@ using DoushaMediaCenter.Sync;
 
 namespace DoushaMediaCenter.Tests;
 
-/// <summary>WorkerDeployer against a stub handler and a local bundle folder (never the real Cloudflare API or GitHub).</summary>
+/// <summary>WorkerDeployer against a stub handler (never the real Cloudflare API).</summary>
 public sealed class WorkerDeployerTests : IDisposable
 {
     private const string ApiToken = "cf-token-secret-value";
     private const string Account = "acct";
 
     private readonly TestDatabase _db = new();
-    private readonly string _bundleDir;
     private readonly StubCloudflare _stub = new();
     private readonly JsonSettings<PipelineSettings> _settings;
     private readonly StorageStore _storages;
@@ -23,28 +22,17 @@ public sealed class WorkerDeployerTests : IDisposable
 
     public WorkerDeployerTests()
     {
-        _bundleDir = Path.Combine(_db.Directory, "bundle");
-        Directory.CreateDirectory(Path.Combine(_bundleDir, "worker"));
-        Directory.CreateDirectory(Path.Combine(_bundleDir, "web", "assets"));
-        File.WriteAllText(Path.Combine(_bundleDir, "worker", "worker.js"), "export default {}");
-        File.WriteAllText(Path.Combine(_bundleDir, "worker", "manifest.json"),
-            $$"""{"version":"0.6.0","syncSchemaVersion":{{SyncSchema.Version}},"compatibilityDate":"2025-06-01"}""");
-        File.WriteAllText(Path.Combine(_bundleDir, "web", "index.html"), "<html/>");
-        File.WriteAllText(Path.Combine(_bundleDir, "web", "assets", "app.js"), "x");
-
         _settings = new JsonSettings<PipelineSettings>(_db.App, "pipeline");
         var cf = _settings.Value.Cloudflare;
         cf.ApiToken = ApiToken;
         cf.TokenId = "token-id";
         cf.AccountId = Account;
         cf.Verified = true;
-        cf.BundleDirectory = _bundleDir;
 
         _storages = new StorageStore(_db.App);
         var http = new HttpClient(_stub);
         var client = new CloudflareClient(http, () => _settings.Value.Cloudflare.ApiToken);
-        var bundle = new WorkerBundle(http, () => _settings.Value.Cloudflare, Path.Combine(_db.Directory, "cache"));
-        _deployer = new WorkerDeployer(client, bundle, _settings, _storages, s => s, http)
+        _deployer = new WorkerDeployer(client, _settings, _storages, s => s, http)
         {
             HealthCheckInterval = TimeSpan.FromMilliseconds(10),
             HealthCheckTimeout = TimeSpan.FromMilliseconds(100),
@@ -89,8 +77,6 @@ public sealed class WorkerDeployerTests : IDisposable
             return (method, rest) switch
             {
                 ("POST", "d1/database") => Ok("""{"uuid":"d1-id"}"""),
-                ("POST", "storage/kv/namespaces") => Ok("""{"id":"kv-id"}"""),
-                ("GET", var r) when r.EndsWith("/keys") => Ok("""[{"name":"web/old/index.html"},{"name":"web/current"}]"""),
                 ("GET", "workers/subdomain") => Ok("""{"subdomain":"acme"}"""),
                 ("PUT", "workers/domains") => Ok("""{"id":"dom-id"}"""),
                 _ => Ok(null),
@@ -104,7 +90,7 @@ public sealed class WorkerDeployerTests : IDisposable
             new(status) { Content = new StringContent($$"""{"success":false,"errors":[{"message":"{{message}}"}]}""", Encoding.UTF8, "application/json") };
 
         public string[] Signatures(string? contains = null) =>
-            Calls.Where(c => c.Path.StartsWith("/client/v4/accounts/" + Account + "/") || c.Path.EndsWith("/System/Info/Public"))
+            Calls.Where(c => c.Path.StartsWith("/client/v4/accounts/" + Account + "/") || c.Path.EndsWith("/health"))
                 .Select(c => $"{c.Method} {c.Path.Replace("/client/v4/accounts/" + Account + "/", "")}")
                 .Where(s => contains == null || s.Contains(contains)).ToArray();
     }
@@ -127,7 +113,7 @@ public sealed class WorkerDeployerTests : IDisposable
     private static int IndexOf(string[] calls, string call, int from = 0) => Array.FindIndex(calls, from, c => c == call);
 
     [Fact]
-    public async Task CreateRunsStepsInOrderAndSwitchesPublishToSync()
+    public async Task CreateRunsStepsInOrderAndLeavesTheBackendSettingsAlone()
     {
         var storage = AddWorkerStorage();
         var messages = new Messages();
@@ -137,10 +123,8 @@ public sealed class WorkerDeployerTests : IDisposable
         var calls = _stub.Signatures();
         var order = new[]
         {
-            "GET workers/scripts/doushamedia", "POST d1/database", "POST storage/kv/namespaces", "PUT workers/scripts/doushamedia",
+            "GET workers/scripts/doushamedia", "POST d1/database", "PUT workers/scripts/doushamedia",
             "PUT workers/scripts/doushamedia/secrets", "PUT workers/scripts/doushamedia/secrets",
-            "PUT storage/kv/namespaces/kv-id/bulk", "PUT storage/kv/namespaces/kv-id/bulk",
-            "GET storage/kv/namespaces/kv-id/keys", "POST storage/kv/namespaces/kv-id/bulk/delete",
             "GET workers/subdomain", "POST workers/scripts/doushamedia/subdomain",
         };
         var at = -1;
@@ -158,28 +142,27 @@ public sealed class WorkerDeployerTests : IDisposable
         Assert.Equal("AKID-visible", storageSecret.GetProperty("accessKeyId").GetString());
         Assert.Equal("storage-secret-key", storageSecret.GetProperty("secretAccessKey").GetString());
 
-        // The web version is written under its own prefix, web/current points at it and stale keys are removed.
-        var worker = _settings.Value.Cloudflare.Worker!;
-        var bulks = _stub.Calls.Where(c => c.Method == "PUT" && c.Path.EndsWith("/bulk")).ToList();
-        Assert.Contains($"web/{worker.WebVersion}/index.html", bulks[0].Body);
-        Assert.Contains("web/current", bulks[1].Body);
-        var deletion = _stub.Calls.Single(c => c.Path.EndsWith("/bulk/delete")).Body;
-        Assert.Contains("web/old/index.html", deletion);
-        Assert.DoesNotContain("web/current", deletion);
+        // The script carries the storages without their keys; the backend address is not set yet.
+        var upload = _stub.Calls.Single(c => c.Method == "PUT" && c.Path.EndsWith("/workers/scripts/doushamedia")).Body;
+        Assert.Contains("ORIGIN_URL", upload);
+        Assert.Contains("STORAGES", upload);
+        Assert.Contains(storage.Id, upload);
+        Assert.DoesNotContain("storage-secret-key", upload);
+        Assert.DoesNotContain("kv_namespace", upload);
 
+        var worker = _settings.Value.Cloudflare.Worker!;
         Assert.True(worker.Complete);
         Assert.True(worker.ScriptUploaded);
         Assert.Equal("d1-id", worker.D1Id);
-        Assert.Equal("kv-id", worker.KvId);
-        Assert.Equal("0.6.0", worker.BackendVersion);
+        Assert.Null(worker.KvId);
+        Assert.Equal(WorkerBundle.Version, worker.ScriptVersion);
+        Assert.True(worker.IsReady);
         Assert.Equal("https://doushamedia.acme.workers.dev", worker.WorkersDevUrl);
         Assert.Equal([SecretName(storage)], worker.SecretNames);
-        var publish = _settings.Value.Publish;
-        Assert.Equal(PublishMode.Sync, publish.Mode);
-        Assert.Equal(worker.Url, publish.BackendUrl);
-        Assert.Equal(worker.AdminSecret, publish.Token);
+        Assert.Null(_settings.Value.Publish.BackendUrl);
+        Assert.Null(_settings.Value.Publish.Token);
         Assert.False(string.IsNullOrEmpty(worker.AdminSecret));
-        Assert.Contains(_stub.Calls, c => c.Path == "/System/Info/Public");
+        Assert.Contains(_stub.Calls, c => c.Path == "/health");
     }
 
     [Fact]
@@ -208,7 +191,6 @@ public sealed class WorkerDeployerTests : IDisposable
 
         var worker = _settings.Value.Cloudflare.Worker!;
         Assert.Equal("d1-id", worker.D1Id);
-        Assert.Equal("kv-id", worker.KvId);
         Assert.False(worker.ScriptUploaded);
         Assert.False(worker.Complete);
         Assert.Single(_stub.Signatures("POST d1/database"));
@@ -217,7 +199,6 @@ public sealed class WorkerDeployerTests : IDisposable
         await _deployer.UpdateAsync(new Messages(), CancellationToken.None);
 
         Assert.Single(_stub.Signatures("POST d1/database"));
-        Assert.Single(_stub.Signatures().Where(c => c == "POST storage/kv/namespaces"));
         Assert.True(worker.Complete);
         Assert.True(worker.ScriptUploaded);
         Assert.Equal(worker, _settings.Value.Cloudflare.Worker);
@@ -264,7 +245,7 @@ public sealed class WorkerDeployerTests : IDisposable
         await _deployer.SetDomainAsync(zone, " Media ", new Messages(), CancellationToken.None);
         Assert.Equal("dom-id", worker.DomainId);
         Assert.Equal("media.example.com", worker.Hostname);
-        Assert.Equal("https://media.example.com", _settings.Value.Publish.BackendUrl);
+        Assert.Null(_settings.Value.Publish.BackendUrl);
         var attach = _stub.Calls.Single(c => c.Method == "PUT" && c.Path.EndsWith("/workers/domains"));
         var json = JsonDocument.Parse(attach.Body).RootElement;
         Assert.Equal("media.example.com", json.GetProperty("hostname").GetString());
@@ -280,7 +261,6 @@ public sealed class WorkerDeployerTests : IDisposable
         await _deployer.SetDomainAsync(null, null, new Messages(), CancellationToken.None);
         Assert.Null(worker.DomainId);
         Assert.Null(worker.Hostname);
-        Assert.Equal(worker.WorkersDevUrl, _settings.Value.Publish.BackendUrl);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _deployer.SetDomainAsync(zone, "bad_name", new Messages(), CancellationToken.None));
         Assert.Equal("子域名格式不正确", ex.Message);
@@ -293,6 +273,9 @@ public sealed class WorkerDeployerTests : IDisposable
         await _deployer.SetDomainAsync(new CloudflareZone("zone-1", "example.com"), "media", new Messages(), CancellationToken.None);
         var changed = 0;
         _deployer.Changed += () => changed++;
+        _settings.Value.Cloudflare.Worker!.KvId = "kv-id"; // left by a former backend
+        _settings.Value.Publish.BackendUrl = "https://jelly.example";
+        _settings.Value.Publish.Token = "api-key";
         _stub.Calls.Clear();
 
         await _deployer.DeleteAsync(new Messages(), CancellationToken.None);
@@ -300,8 +283,8 @@ public sealed class WorkerDeployerTests : IDisposable
         Assert.Equal(["DELETE workers/domains/dom-id", "DELETE workers/scripts/doushamedia", "DELETE d1/database/d1-id",
             "DELETE storage/kv/namespaces/kv-id"], _stub.Signatures());
         Assert.Null(_settings.Value.Cloudflare.Worker);
-        Assert.Null(_settings.Value.Publish.BackendUrl);
-        Assert.Null(_settings.Value.Publish.Token);
+        Assert.Equal("https://jelly.example", _settings.Value.Publish.BackendUrl);
+        Assert.Equal("api-key", _settings.Value.Publish.Token);
         Assert.True(changed > 0);
     }
 
@@ -310,6 +293,7 @@ public sealed class WorkerDeployerTests : IDisposable
     {
         await _deployer.CreateAsync("doushamedia", new Messages(), CancellationToken.None);
         _stub.FailDeleteKv = true;
+        _settings.Value.Cloudflare.Worker!.KvId = "kv-id";
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _deployer.DeleteAsync(new Messages(), CancellationToken.None));
 
@@ -368,5 +352,49 @@ public sealed class WorkerDeployerTests : IDisposable
         await Task.Delay(150);
 
         Assert.Single(_stub.Signatures($"DELETE workers/scripts/doushamedia/secrets/{SecretName(storage)}"));
+    }
+
+    private string[] Uploads() => _stub.Calls.Where(c => c.Method == "PUT" && c.Path.EndsWith("/workers/scripts/doushamedia"))
+        .Select(c => c.Body).ToArray();
+
+    [Fact]
+    public async Task VariablesAreUploadedAgainOnlyWhenTheyChange()
+    {
+        AddWorkerStorage();
+        await _deployer.CreateAsync("doushamedia", new Messages(), CancellationToken.None);
+        _stub.Calls.Clear();
+        await _deployer.SyncSecretsAsync(CancellationToken.None);
+        Assert.Empty(Uploads());
+
+        _settings.Value.Publish.BackendUrl = "https://jelly.example/";
+        await _deployer.SyncSecretsAsync(CancellationToken.None);
+        Assert.Contains("https://jelly.example", Assert.Single(Uploads()));
+
+        // The Worker's own address (left by the former backend) is not handed to it.
+        _stub.Calls.Clear();
+        _settings.Value.Publish.BackendUrl = _settings.Value.Cloudflare.Worker!.Url;
+        await _deployer.SyncSecretsAsync(CancellationToken.None);
+        Assert.DoesNotContain("workers.dev", Assert.Single(Uploads()));
+    }
+
+    [Fact]
+    public async Task AFormerBackendIsReplacedOnlyByUpdate()
+    {
+        var cf = _settings.Value.Cloudflare;
+        cf.Worker = new WorkerDeployment
+        {
+            Name = "doushamedia", D1Id = "d1-old", KvId = "kv-old", AdminSecret = "old-admin", ScriptUploaded = true, Complete = true,
+            WorkersDevUrl = "https://doushamedia.acme.workers.dev",
+        };
+        AddWorkerStorage();
+        await _deployer.SyncSecretsAsync(CancellationToken.None);
+        Assert.Empty(Uploads());
+        Assert.False(cf.Worker.IsReady);
+
+        await _deployer.UpdateAsync(new Messages(), CancellationToken.None);
+        Assert.Contains("d1-old", Assert.Single(Uploads()));
+        Assert.Empty(_stub.Signatures("POST d1/database"));
+        Assert.Equal(("kv-old", "old-admin", "https://doushamedia.acme.workers.dev"), (cf.Worker.KvId, cf.Worker.AdminSecret, cf.Worker.Url));
+        Assert.True(cf.Worker.IsReady);
     }
 }

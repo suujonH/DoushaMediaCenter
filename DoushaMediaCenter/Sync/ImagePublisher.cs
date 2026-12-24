@@ -60,7 +60,7 @@ public sealed class ImagePublisher(ResourceDatabase database, StorageStore stora
             case "ItemImage":
                 if (Text(row, "Sha256") is { } image)
                     needs.Add(new(image, ImageScaler.ItemImageSide, LibraryOf(Text(row, "ItemId"))));
-                // The size it is wanted in stays on this computer, so the row does not have it.
+                // Also in the size chosen for it.
                 if (Text(row, "ItemId") is { } owner)
                     InUse(needs, "i.Id = $id", owner);
                 break;

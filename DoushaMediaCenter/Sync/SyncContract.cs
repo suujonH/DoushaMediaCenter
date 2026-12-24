@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace DoushaMediaCenter.Sync;
 
@@ -25,14 +26,29 @@ public sealed record RemoteChangesResponse(IReadOnlyList<RemoteChange> Changes, 
 
 public sealed record AckRequest(string Token, long Seq);
 
+/// <summary>One storage as the backend gets it; the keys are set only for storages the backend signs itself.</summary>
 public sealed record ConfigStorage(string Id, string Kind, string? Bucket, string? Endpoint, string? Region, bool UseHttp, bool ForcePathStyle,
-    string AccessMode, string Delivery, int? HmacTtlSeconds, string? CacheControl, bool IsDefaultStreaming);
+    string AccessMode, string Delivery, int? HmacTtlSeconds, string? CacheControl, bool IsDefaultStreaming,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AccessKeyId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SecretAccessKey = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SessionToken = null)
+{
+    public override string ToString() => $"ConfigStorage {Id}"; // never the keys
+}
 
-public sealed record ConfigWorker(string Id, string Name, string TokenHash);
+/// <summary>The Cloudflare Worker that serves the Worker storages, and its admin secret.</summary>
+public sealed record ConfigWorker(string Url, string Secret)
+{
+    public override string ToString() => $"ConfigWorker {Url}";
+}
 
-public sealed record SyncConfig(IReadOnlyList<ConfigStorage> Storages, IReadOnlyList<ConfigWorker> Workers);
+public sealed record ConfigLibrary(string Id, string? ImageStorageId);
 
-public sealed record ConfigRequest(string Token, IReadOnlyList<ConfigStorage> Storages, IReadOnlyList<ConfigWorker> Workers);
+public sealed record SyncConfig(IReadOnlyList<ConfigStorage> Storages, ConfigWorker? Worker, IReadOnlyList<ConfigLibrary> Libraries);
+
+/// <summary><see cref="Workers"/> (transcode nodes) is always empty: the backend ignores it.</summary>
+public sealed record ConfigRequest(string Token, IReadOnlyList<ConfigStorage> Storages, IReadOnlyList<string> Workers,
+    ConfigWorker? Worker, IReadOnlyList<ConfigLibrary> Libraries);
 
 /// <summary>A transcode result a worker handed to the backend while this MediaCenter was unreachable.</summary>
 public sealed record JobReport(string JobId, string Prefix, string WorkerId, string Kind, JsonObject? Manifest, string? Error, string? Log)
@@ -82,7 +98,7 @@ public interface ISyncImages
 public static class SyncSchema
 {
     /// <summary>同步表结构版本；只在同步表的列或键变化时提升，与 resource.db 的 user_version 无关。必须等于后端 <c>SYNC_SCHEMA_VERSION</c>。</summary>
-    public const int Version = 14;
+    public const int Version = 15;
 
     public static readonly IReadOnlyDictionary<string, (string[] Key, string[] Columns)> Tables =
         new Dictionary<string, (string[] Key, string[] Columns)>
@@ -116,7 +132,9 @@ public static class SyncSchema
             ["ItemFile"] = (["ItemId", "Role"],
                 ["ItemId", "Role", "Sha256"]),
             ["ItemImage"] = (["ItemId", "Type", "Ordinal"],
-                ["ItemId", "Type", "Ordinal", "Sha256"]),
+                ["ItemId", "Type", "Ordinal", "Sha256", "Side"]),
+            ["LibraryImage"] = (["LibraryId", "Type", "Ordinal"],
+                ["LibraryId", "Type", "Ordinal", "Sha256"]),
             ["TranscodeOutput"] = (["Id"],
                 ["Id", "Sha256", "JobId", "StorageId", "Prefix", "Manifest", "CompletedAt", "Retired"]),
         };

@@ -12,8 +12,6 @@ namespace DoushaMediaCenter.Views.Settings;
 public sealed class WorkerSection : UserControl
 {
     private readonly StackPanel _body = new() { Spacing = 8 };
-    private string? _latest;
-    private bool _checked;
     private string? _error;
 
     public WorkerSection()
@@ -83,40 +81,18 @@ public sealed class WorkerSection : UserControl
             _body.Children.Add(new TextBlock { Text = worker.Name, FontSize = 22, FontWeight = FontWeight.SemiBold });
             if (worker.Url is { } url)
                 _body.Children.Add(new SelectableTextBlock { Text = url });
-            _body.Children.Add(new TextBlock { Text = $"版本 {worker.BackendVersion}", Opacity = 0.6, FontSize = 12 });
+            _body.Children.Add(new TextBlock { Text = $"版本 {worker.ScriptVersion ?? "旧版"}", Opacity = 0.6, FontSize = 12 });
             var row = Buttons(edit, DeleteButton(worker));
-            if (_latest != null)
+            if (WorkerBundle.UpdateFor(worker) is { } latest)
             {
-                var latest = _latest;
                 var update = new Button { Content = $"更新到 {latest}", Padding = new Thickness(16, 5), Classes = { "accent" } };
                 update.Click += async (_, _) => await RunAsync("更新 Worker", (p, ct) => App.Current.Deployer.UpdateAsync(p, ct));
                 row.Children.Insert(0, update);
             }
             _body.Children.Add(row);
-            if (!_checked)
-            {
-                _checked = true;
-                _ = CheckLatestAsync(worker);
-            }
         }
         if (_error != null)
             _body.Children.Add(new TextBlock { Text = _error, Foreground = ErrorBrush, FontSize = 12, TextWrapping = TextWrapping.Wrap });
-    }
-
-    private async Task CheckLatestAsync(WorkerDeployment worker)
-    {
-        try
-        {
-            var latest = await App.Current.WorkerBundle.UpdateForAsync(worker, CancellationToken.None);
-            if (latest == null)
-                return;
-            _latest = latest;
-            Dispatcher.UIThread.Post(Rebuild);
-        }
-        catch
-        {
-            // The update hint is optional.
-        }
     }
 
     private static StackPanel Buttons(params Control[] buttons)
@@ -135,7 +111,7 @@ public sealed class WorkerSection : UserControl
             if (TopLevel.GetTopLevel(this) is not Window owner)
                 return;
             var ok = await new ConfirmDialog("删除 Worker",
-                $"删除 Worker「{worker.Name}」？它的数据库（用户与播放记录）和网页文件也会删除。", "删除").ShowDialog<bool>(owner);
+                $"删除 Worker「{worker.Name}」？它的数据库也会删除。", "删除").ShowDialog<bool>(owner);
             if (ok)
                 await RunAsync("删除 Worker", (p, ct) => App.Current.Deployer.DeleteAsync(p, ct));
         };
@@ -150,8 +126,6 @@ public sealed class WorkerSection : UserControl
         var dialog = new WorkerProgressDialog(title, action);
         await dialog.ShowDialog<bool>(owner);
         _error = dialog.Error;
-        _latest = null;
-        _checked = false;
         App.Current.SettingsChanged();
         Rebuild();
     }

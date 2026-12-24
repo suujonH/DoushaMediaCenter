@@ -34,6 +34,10 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.1" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Cloudflare\Worker\worker.js" LogicalName="worker.js" />
+  </ItemGroup>
+
   <!-- Schema and seed data live in this file; the app opens it but never creates it. -->
   <ItemGroup>
     <!-- Schema template; the live database next to the exe is created and upgraded from it at start. -->

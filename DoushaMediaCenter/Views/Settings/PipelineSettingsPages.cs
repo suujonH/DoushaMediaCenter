@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using DoushaMediaCenter.Settings;
+using DoushaMediaCenter.Sync;
 
 namespace DoushaMediaCenter.Views.Settings;
 
@@ -20,7 +21,7 @@ public sealed class AudioSettingsView : UserControl
     }
 }
 
-/// <summary>发布: backend URL and token for uploading catalog.db.</summary>
+/// <summary>发布: the backend (Jellyfin address and API key) and the publish status.</summary>
 public sealed class PublishSettingsView : UserControl
 {
     public PublishSettingsView()
@@ -29,9 +30,32 @@ public sealed class PublishSettingsView : UserControl
         var publish = settings.Value.Publish;
         var form = new SettingsForm(settings.Save);
         form.Toggle("自动发布", () => publish.AutoPublish, v => publish.AutoPublish = v);
-        form.Text("Backend 地址", () => publish.BackendUrl, v => publish.BackendUrl = v, "https://media.example.com");
-        form.Text("令牌", () => publish.Token, v => publish.Token = v, secret: true, width: 228);
-        form.Tip("管理员令牌或 Backend 的 API Key");
+        var address = form.Text("Jellyfin 地址", () => publish.BackendUrl, v => publish.BackendUrl = v, "https://media.example.com");
+        form.Text("API Key", () => publish.Token, v => publish.Token = v, secret: true, width: 228);
+        form.Tip("Jellyfin 控制台 › API 密钥");
+        var test = new Button { Content = "测试连接", Padding = new Avalonia.Thickness(8, 4) };
+        var result = new TextBlock { VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+        form.Row("", SettingsForm.Horizontal(test, result));
+
+        // The Worker carries the address as a variable: tell it once the field is left, not on each key.
+        var applied = publish.BackendUrl;
+        void Apply()
+        {
+            if (applied == publish.BackendUrl)
+                return;
+            applied = publish.BackendUrl;
+            App.Current.SettingsChanged();
+        }
+        address.LostFocus += (_, _) => Apply();
+        DetachedFromVisualTree += (_, _) => Apply();
+        test.Click += async (_, _) =>
+        {
+            test.IsEnabled = false;
+            result.Text = "测试中…";
+            Apply();
+            result.Text = await TestAsync(publish.BackendUrl, publish.Token);
+            test.IsEnabled = true;
+        };
 
         var publishing = App.Current.Publishing;
         var status = new TextBlock { Text = publishing.Status, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
@@ -61,15 +85,32 @@ public sealed class PublishSettingsView : UserControl
             status.Text = publishing.Status;
         };
         DetachedFromVisualTree += (_, _) => publishing.StatusChanged -= OnStatus;
-
-        var advanced = form.Advanced();
-        const string catalogMode = "catalog.db（旧 Backend）";
-        const string syncMode = "同步（新后端）";
-        advanced.Choice("发布方式", new[] { catalogMode, syncMode },
-            () => publish.Mode == PublishMode.Sync ? syncMode : catalogMode,
-            v => publish.Mode = v == syncMode ? PublishMode.Sync : PublishMode.Catalog, 220);
-        advanced.Text("媒体公开地址", () => publish.MediaBaseUrl, v => publish.MediaBaseUrl = v, "https://cdn.example.com");
-        advanced.Row("已发布版本", new TextBlock { Text = publish.CatalogVersion.ToString(), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center });
         Content = form.Panel;
+    }
+
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
+
+    /// <summary>The server answers, and accepts the API key.</summary>
+    private static async Task<string> TestAsync(string? address, string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key) || !Uri.TryCreate(address?.Trim(), UriKind.Absolute, out var url)
+            || url.Scheme is not ("http" or "https"))
+            return "请先填写地址和 API Key";
+        try
+        {
+            using var info = await Http.GetAsync(url.AbsoluteUri.TrimEnd('/') + "/System/Info/Public");
+            if (!info.IsSuccessStatusCode)
+                return $"地址无法访问（HTTP {(int)info.StatusCode}）";
+            await new AdminUsersClient(Http, url, key).ListAsync();
+            return "已连接";
+        }
+        catch (AdminUsersException e)
+        {
+            return e.Status is 401 or 403 ? "API Key 无效" : e.Status == 404 ? "服务器不支持用户管理接口" : $"连接失败（HTTP {e.Status}）";
+        }
+        catch (Exception e)
+        {
+            return $"连接失败：{e.Message}";
+        }
     }
 }

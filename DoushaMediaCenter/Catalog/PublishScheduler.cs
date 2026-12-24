@@ -6,17 +6,15 @@ namespace DoushaMediaCenter.Catalog;
 
 /// <summary>
 /// Decides when to publish: debounced automatic runs after data changes plus a manual "publish now".
-/// Mode Catalog uploads catalog.db; mode Sync runs one pass of the sync service.
+/// Publishing is one pass of the sync service.
 /// </summary>
 public sealed class PublishScheduler : IDisposable
 {
-    readonly CatalogPublisher publisher;
     readonly SyncService sync;
     readonly JsonSettings<PipelineSettings> settings;
 
-    public PublishScheduler(CatalogPublisher publisher, SyncService sync, JsonSettings<PipelineSettings> settings)
+    public PublishScheduler(SyncService sync, JsonSettings<PipelineSettings> settings)
     {
-        this.publisher = publisher;
         this.sync = sync;
         this.settings = settings;
         sync.StatusChanged += OnSyncStatusChanged;
@@ -34,7 +32,7 @@ public sealed class PublishScheduler : IDisposable
     // Sync status changes outside a publish (60 s timer: offline, other MediaCenter, recovery) must reach the UI too.
     void OnSyncStatusChanged()
     {
-        if (settings.Value.Publish.Mode == PublishMode.Sync && !_lifetime.IsCancellationRequested)
+        if (!_lifetime.IsCancellationRequested)
             Status = sync.Status;
     }
 
@@ -90,16 +88,8 @@ public sealed class PublishScheduler : IDisposable
         _busy = true;
         try
         {
-            if (settings.Value.Publish.Mode == PublishMode.Sync)
-            {
-                await sync.RunOnceAsync(ct);
-                Status = sync.Status;
-            }
-            else
-            {
-                Status = "发布中…";
-                Status = await publisher.PublishAsync(ct);
-            }
+            await sync.RunOnceAsync(ct);
+            Status = sync.Status;
         }
         catch (OperationCanceledException)
         {

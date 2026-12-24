@@ -19,24 +19,33 @@ public sealed class SyncConfigBuilderTests : IDisposable
             HmacTtlSeconds = 600, CacheControl = "max-age=1", IsDefaultStreaming = isDefault,
         };
 
+    private static readonly WorkerDeployment Deployed = new()
+    {
+        Name = "w", Complete = true, ScriptVersion = "v", WorkersDevUrl = "https://w.acme.workers.dev", AdminSecret = "admin-secret",
+    };
+
     [Fact]
-    public void Build_lists_only_object_storages_with_access_and_never_credentials()
+    public void Build_gives_keys_only_to_direct_storages_and_the_worker_only_when_used()
     {
         var local = StorageRecord.New(StorageKind.Local) with { Id = "local", Path = "C:/x", AccessMode = AccessMode.Worker };
         var config = SyncConfigBuilder.Build(
-            [local, S3("none", AccessMode.None), S3("be", AccessMode.Backend), S3("wk", AccessMode.Worker, Delivery.Proxy, isDefault: true)],
-            [("w1", "Worker 1", "abc")]);
+            [local, S3("none", AccessMode.None), S3("be", AccessMode.Backend, Delivery.Proxy), S3("wk", AccessMode.Worker, Delivery.Hmac, isDefault: true)],
+            Deployed, [("lib", "be"), ("other", null)]);
 
         Assert.Equal(["be", "wk"], config.Storages.Select(s => s.Id));
         var be = config.Storages[0];
-        Assert.Equal(new ConfigStorage("be", "S3", "b", "minio:9000", "us-east-1", true, true, "Backend", "Hmac", 600, "max-age=1", false), be);
-        Assert.Equal("Proxy", config.Storages[1].Delivery);
-        Assert.True(config.Storages[1].IsDefaultStreaming);
-        Assert.Equal(new ConfigWorker("w1", "Worker 1", "abc"), Assert.Single(config.Workers));
+        Assert.Equal(new ConfigStorage("be", "S3", "b", "minio:9000", "us-east-1", true, true, "Backend", "Hmac", 600, "max-age=1", false,
+            "ak", Secret, "st"), be);
+        var wk = config.Storages[1];
+        Assert.Equal(("Proxy", true, (string?)null, (string?)null), (wk.Delivery, wk.IsDefaultStreaming, wk.AccessKeyId, wk.SecretAccessKey));
+        Assert.DoesNotContain("accessKeyId", JsonSerializer.Serialize(wk, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        Assert.Equal(new ConfigWorker("https://w.acme.workers.dev", "admin-secret"), config.Worker);
+        Assert.Equal([new ConfigLibrary("lib", "be"), new ConfigLibrary("other", null)], config.Libraries);
+        Assert.DoesNotContain(Secret, be.ToString());
 
-        var json = JsonSerializer.Serialize(config);
-        Assert.DoesNotContain(Secret, json);
-        Assert.DoesNotContain("\"st\"", json);
+        Assert.Null(SyncConfigBuilder.Build([S3("be", AccessMode.Backend)], Deployed, []).Worker);
+        var old = new WorkerDeployment { Name = "w", Complete = true, WorkersDevUrl = "https://w.acme.workers.dev", AdminSecret = "a" };
+        Assert.Null(SyncConfigBuilder.Build([S3("wk", AccessMode.Worker)], old, []).Worker);
     }
 
     [Fact]
@@ -45,10 +54,10 @@ public sealed class SyncConfigBuilderTests : IDisposable
         var r2 = StorageRecord.New(StorageKind.R2) with { Id = "r2", Bucket = "media", AccessMode = AccessMode.Worker };
 
         StorageClients.Cloudflare = null;
-        Assert.Empty(SyncConfigBuilder.Build([r2], []).Storages);
+        Assert.Empty(SyncConfigBuilder.Build([r2], null, []).Storages);
 
         StorageClients.Cloudflare = () => new CloudflareSettings { ApiToken = "tok-secret", TokenId = "tok123", AccountId = "acc456", Verified = true };
-        var config = SyncConfigBuilder.Build([r2], []);
+        var config = SyncConfigBuilder.Build([r2], null, []);
         var storage = Assert.Single(config.Storages);
         Assert.Equal("R2", storage.Kind);
         Assert.Equal("acc456.r2.cloudflarestorage.com", storage.Endpoint);

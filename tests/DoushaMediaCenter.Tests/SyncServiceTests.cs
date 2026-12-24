@@ -126,12 +126,11 @@ public sealed class SyncHarness : IDisposable
     public const string Token = "tok-SECRET-0123456789";
     public const string Url = "https://sync.test";
 
-    public SyncHarness(PublishMode mode = PublishMode.Sync)
+    public SyncHarness()
     {
         Db = new TestDatabase();
         Settings = new JsonSettings<PipelineSettings>(Db.App, "pipeline");
         var publish = Settings.Value.Publish;
-        publish.Mode = mode;
         publish.BackendUrl = Url;
         publish.Token = Token;
         publish.CenterId = "center-1";
@@ -187,17 +186,6 @@ public sealed class SyncServiceTests : IDisposable
     readonly SyncHarness _h = new();
 
     public void Dispose() => _h.Dispose();
-
-    [Fact]
-    public async Task Status_is_not_set_unless_mode_is_Sync()
-    {
-        _h.Settings.Value.Publish.Mode = PublishMode.Catalog;
-
-        Assert.False(await _h.Sync.RunOnceAsync(CancellationToken.None));
-
-        Assert.Equal("未设置", _h.Sync.Status);
-        Assert.Empty(_h.Backend.Calls);
-    }
 
     [Fact]
     public async Task Status_is_not_set_without_address_or_token()
@@ -516,7 +504,7 @@ public sealed class SyncServiceTests : IDisposable
         _h.Backend.Fail = null;
         _h.Backend.ConflictHolder = "other";
         await _h.Sync.RunOnceAsync(CancellationToken.None);                  // conflict
-        _h.Settings.Value.Publish.Mode = PublishMode.Catalog;
+        _h.Settings.Value.Publish.Token = null;
         await _h.Sync.RunOnceAsync(CancellationToken.None);                  // not set
 
         Assert.DoesNotContain(SyncHarness.Token, capture.Text);
@@ -529,6 +517,24 @@ public sealed class SyncServiceTests : IDisposable
             Assert.DoesNotContain(SyncHarness.Token, c.Path);
             Assert.DoesNotContain(SyncHarness.Token, c.RawBody);
         });
+    }
+
+    [Theory]
+    [InlineData("http://media.example.com", false)]
+    [InlineData("http://8.8.8.8:8096", false)]
+    [InlineData("http://192.168.1.5:8096", true)]
+    [InlineData("http://127.0.0.1:8096", true)]
+    [InlineData("https://media.example.com", true)]
+    public async Task Credentials_are_sent_only_over_https_or_to_the_local_network(string url, bool sent)
+    {
+        _h.Settings.Value.Publish.BackendUrl = url;
+        _h.Sync.ConfigSource = () => new SyncConfig([], new ConfigWorker("https://w.example", "worker-secret"), []);
+
+        Assert.Equal(sent, await _h.Sync.RunOnceAsync(CancellationToken.None));
+
+        Assert.Equal(sent ? 1 : 0, _h.Backend.To("config").Count);
+        if (!sent)
+            Assert.Equal("后端地址不是 https 或内网地址，未发送存储密钥", _h.Sync.Status);
     }
 
     [Fact]
@@ -550,8 +556,7 @@ public sealed class SyncServiceTests : IDisposable
     [Fact]
     public async Task Sync_status_reaches_the_PublishScheduler_without_a_publish()
     {
-        using var scheduler = new DoushaMediaCenter.Catalog.PublishScheduler(
-            new DoushaMediaCenter.Catalog.CatalogPublisher(_h.Db.Database, _h.Settings), _h.Sync, _h.Settings);
+        using var scheduler = new DoushaMediaCenter.Catalog.PublishScheduler(_h.Sync, _h.Settings);
         var raised = 0;
         scheduler.StatusChanged += () => raised++;
         _h.Backend.Fail = new HttpRequestException("boom");
@@ -642,7 +647,7 @@ public sealed class SyncServiceTests : IDisposable
     }
 
     static SyncConfig Config(params string[] storageIds) =>
-        new([.. storageIds.Select(id => new ConfigStorage(id, "S3", "bucket", "host", "us-east-1", false, true, "Worker", "Hmac", null, null, true))], []);
+        new([.. storageIds.Select(id => new ConfigStorage(id, "S3", "bucket", "host", "us-east-1", false, true, "Worker", "Proxy", null, null, true))], null, []);
 
     sealed class RecordingImages(List<string> events) : ISyncImages
     {

@@ -9,11 +9,11 @@ using DoushaMediaCenter.Storages;
 namespace DoushaMediaCenter.Cloudflare;
 
 /// <summary>
-/// Creates, updates and removes the Worker backend in the user's Cloudflare account. Every created resource is recorded in
+/// Creates, updates and removes the media Worker in the user's Cloudflare account. Every created resource is recorded in
 /// <see cref="CloudflareSettings.Worker"/> as soon as it exists, so a failed deployment can be resumed or cleaned up.
 /// Secrets (API token, admin secret, storage keys) never appear in progress text, log lines or exception messages.
 /// </summary>
-public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bundle, JsonSettings<PipelineSettings> settings, StorageStore storages,
+public sealed partial class WorkerDeployer(CloudflareClient cf, JsonSettings<PipelineSettings> settings, StorageStore storages,
     Func<StorageRecord, StorageRecord> effective, HttpClient http)
 {
     private const string NameError = "名称只能包含小写字母、数字和 -";
@@ -59,7 +59,7 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
             await UpdateCoreAsync(progress, ct);
         }, ct);
 
-    /// <summary>Fills in missing resources and uploads the script and web files again.</summary>
+    /// <summary>Fills in missing resources and uploads the script and secrets again.</summary>
     public Task UpdateAsync(IProgress<string> progress, CancellationToken ct) =>
         LockedAsync(() => UpdateCoreAsync(progress, ct), ct);
 
@@ -94,7 +94,6 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
                 progress.Report("证书签发可能需要几分钟");
             }
 
-            settings.Value.Publish.BackendUrl = worker.Url;
             Persist();
         }, ct);
 
@@ -132,6 +131,8 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
             await Step("删除脚本…", () => cf.DeleteScriptAsync(account, worker.Name, ct), () =>
             {
                 worker.ScriptUploaded = false;
+                worker.ScriptVersion = null;
+                worker.VarsHash = null;
                 worker.Complete = false;
                 worker.SecretNames = [];
             });
@@ -143,8 +144,6 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
             if (errors.Count == 0)
             {
                 cfg.Worker = null;
-                settings.Value.Publish.BackendUrl = null;
-                settings.Value.Publish.Token = null;
                 Persist();
                 return;
             }
@@ -158,10 +157,14 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
         // Nothing to do (and nothing to complain about) before a script exists.
         if (settings.Value.Cloudflare.Worker is not { ScriptUploaded: true })
             return;
-        await LockedAsync(() => SyncSecretsCoreAsync(ct), ct);
+        await LockedAsync(async () =>
+        {
+            await SyncVarsCoreAsync(ct);
+            await SyncSecretsCoreAsync(ct);
+        }, ct);
     }
 
-    /// <summary>Schedules <see cref="SyncSecretsAsync"/> in the background after a short quiet period.</summary>
+    /// <summary>Schedules <see cref="SyncSecretsAsync"/> (secrets and variables) in the background after a short quiet period.</summary>
     public void RequestSecretSync()
     {
         CancellationToken token;
@@ -246,8 +249,6 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
             Persist();
         }
 
-        var files = await bundle.LoadAsync(progress, ct);
-
         if (worker.D1Id == null)
         {
             progress.Report("创建数据库…");
@@ -255,37 +256,12 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
             Persist();
         }
 
-        if (worker.KvId == null)
-        {
-            progress.Report("创建网页存储…");
-            worker.KvId = await cf.CreateKvAsync(account, $"{worker.Name}-web", ct);
-            Persist();
-        }
-
         progress.Report("上传 Worker 脚本…");
-        await cf.UploadScriptAsync(account, worker.Name, files.Module, files.CompatibilityDate,
-        [
-            new WorkerBinding("d1", "DB", Id: worker.D1Id),
-            new WorkerBinding("kv", "WEB", NamespaceId: worker.KvId),
-            new WorkerBinding("plain", "SERVER_NAME", Text: "DoushaMedia"),
-        ], ct);
-        worker.ScriptUploaded = true;
-        Persist();
+        await UploadAsync(worker, ct);
 
         progress.Report("写入密钥…");
         await cf.PutSecretAsync(account, worker.Name, "ADMIN_SECRET", worker.AdminSecret!, ct);
         await SyncSecretsCoreAsync(ct);
-
-        progress.Report("上传网页文件…");
-        var prefix = $"web/{files.WebVersion}/";
-        var entries = files.WebFiles.Select(f => new KvEntry(prefix + f.Path, Convert.ToBase64String(f.Data))).ToList();
-        await cf.KvPutBulkAsync(account, worker.KvId, entries, ct);
-        await cf.KvPutBulkAsync(account, worker.KvId,
-            [new KvEntry("web/current", Convert.ToBase64String(Encoding.UTF8.GetBytes(files.WebVersion)))], ct);
-        var stale = (await cf.KvListKeysAsync(account, worker.KvId, "web/", ct))
-            .Where(k => !k.StartsWith(prefix, StringComparison.Ordinal) && k != "web/current").ToList();
-        if (stale.Count > 0)
-            await cf.KvDeleteBulkAsync(account, worker.KvId, stale, ct);
 
         if (string.IsNullOrEmpty(worker.WorkersDevUrl))
         {
@@ -298,14 +274,8 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
             }
         }
 
-        worker.BackendVersion = files.Version;
-        worker.WebVersion = files.WebVersion;
         worker.DeployedAt = DateTimeOffset.UtcNow;
         worker.Complete = true;
-        var publish = settings.Value.Publish;
-        publish.Mode = PublishMode.Sync;
-        publish.BackendUrl = worker.Url;
-        publish.Token = worker.AdminSecret;
         Persist();
 
         progress.Report("检查 Worker 是否可访问…");
@@ -328,7 +298,7 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
             {
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 attempt.CancelAfter(TimeSpan.FromSeconds(10));
-                using var response = await http.GetAsync($"{url}/System/Info/Public", attempt.Token);
+                using var response = await http.GetAsync($"{url}/health", attempt.Token);
                 if (response.IsSuccessStatusCode)
                 {
                     progress.Report("Worker 可以访问");
@@ -350,6 +320,85 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
         progress.Report($"Worker 已部署，但暂时无法访问：{lastError}");
     }
 
+    /// <summary>The storages the Worker serves, with R2 values filled in.</summary>
+    private List<StorageRecord> WorkerStorages()
+    {
+        var cfg = Require();
+        var list = new List<StorageRecord>();
+        foreach (var storage in storages.List())
+        {
+            if (!storage.IsObject || storage.AccessMode != AccessMode.Worker)
+                continue;
+            if (storage.Kind == StorageKind.R2 && !cfg.R2Ready)
+            {
+                Log.Warning("Cloudflare", $"Skipped storage {storage.Id} for the Worker: Cloudflare R2 is not set up");
+                continue;
+            }
+
+            try
+            {
+                list.Add(effective(storage));
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Log.Warning("Cloudflare", $"Skipped storage {storage.Id} for the Worker: {e.Message}");
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>The server the Worker asks about unknown tickets; empty when not set.</summary>
+    private string OriginUrl(WorkerDeployment worker)
+    {
+        var text = settings.Value.Publish.BackendUrl?.Trim().TrimEnd('/');
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https"))
+            return "";
+        // The former backend was the Worker itself: its own address is not a server to ask.
+        var own = new[] { worker.Url, worker.WorkersDevUrl }
+            .Any(u => Uri.TryCreate(u, UriKind.Absolute, out var mine) && string.Equals(mine.Host, url.Host, StringComparison.OrdinalIgnoreCase));
+        return own ? "" : text!;
+    }
+
+    private (string Origin, string Storages, string Hash) Vars(WorkerDeployment worker)
+    {
+        var origin = OriginUrl(worker);
+        var list = JsonSerializer.Serialize(WorkerStorages().Select(s => new
+        {
+            id = s.Id,
+            bucket = s.Bucket,
+            endpoint = s.Endpoint,
+            region = s.Region,
+            useHttp = s.UseHttp,
+            forcePathStyle = s.ForcePathStyle,
+            cacheControl = s.CacheControl,
+        }));
+        return (origin, list, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(origin + "\n" + list))));
+    }
+
+    private async Task UploadAsync(WorkerDeployment worker, CancellationToken ct)
+    {
+        var vars = Vars(worker);
+        await cf.UploadScriptAsync(Require().AccountId!, worker.Name, WorkerBundle.Module, WorkerBundle.CompatibilityDate,
+        [
+            new WorkerBinding("d1", "DB", Id: worker.D1Id),
+            new WorkerBinding("plain", "ORIGIN_URL", Text: vars.Origin),
+            new WorkerBinding("plain", "STORAGES", Text: vars.Storages),
+        ], ct);
+        worker.ScriptUploaded = true;
+        worker.ScriptVersion = WorkerBundle.Version;
+        worker.VarsHash = vars.Hash;
+        Persist();
+    }
+
+    /// <summary>Variables travel with the script, so a change uploads it again. A former backend is only replaced by 更新.</summary>
+    private async Task SyncVarsCoreAsync(CancellationToken ct)
+    {
+        if (settings.Value.Cloudflare.Worker is { ScriptUploaded: true, ScriptVersion: not null, D1Id: not null } worker
+            && Vars(worker).Hash != worker.VarsHash)
+            await UploadAsync(worker, ct);
+    }
+
     private async Task SyncSecretsCoreAsync(CancellationToken ct)
     {
         var cfg = Require();
@@ -357,28 +406,9 @@ public sealed partial class WorkerDeployer(CloudflareClient cf, WorkerBundle bun
             return;
         var account = cfg.AccountId!;
         var names = new List<string>();
-        foreach (var storage in storages.List())
+        foreach (var record in WorkerStorages())
         {
-            if (!storage.IsObject || storage.AccessMode != AccessMode.Worker)
-                continue;
-            if (storage.Kind == StorageKind.R2 && !cfg.R2Ready)
-            {
-                Log.Warning("Cloudflare", $"Skipped secret of storage {storage.Id}: Cloudflare R2 is not set up");
-                continue;
-            }
-
-            StorageRecord record;
-            try
-            {
-                record = effective(storage);
-            }
-            catch (Exception e) when (e is not OperationCanceledException)
-            {
-                Log.Warning("Cloudflare", $"Skipped secret of storage {storage.Id}: {e.Message}");
-                continue;
-            }
-
-            var name = "STORAGE_" + storage.Id.Replace("-", "").ToUpperInvariant();
+            var name = "STORAGE_" + record.Id.Replace("-", "").ToUpperInvariant();
             var value = JsonSerializer.Serialize(new
             {
                 accessKeyId = record.AccessKeyId,

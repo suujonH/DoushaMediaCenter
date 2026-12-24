@@ -82,22 +82,21 @@ public partial class App : Application
         Transcode.ArchiveCompleted += Transcode.DeleteLocalSource;
         DispatchService = new DispatchService(Transcode.Store, Workers, () => Pipeline.Value.Dispatch,
             new StorageDispatchStorage(Storages, Transcode, Libraries.Store), purge: Purge,
-            reportUrl: () => Pipeline.Value.Publish is { Mode: PublishMode.Sync, BackendUrl: { Length: > 0 } url } ? url.Trim().TrimEnd('/') : null);
+            reportUrl: () => Pipeline.Value.Publish is { BackendUrl: { Length: > 0 } url } ? url.Trim().TrimEnd('/') : null);
         DispatchService.Completed += OnStreamUploaded;
         Dispatch = new DispatchServer(DispatchService, () => Pipeline.Value.Dispatch, SetDispatchStatus);
         PipelineSettingsChanged += () => _ = Dispatch.ApplyAsync();
         PipelineSettingsChanged += () => _ = Task.Run(Transcode.StartPendingWork);
         Libraries.LocateLocal = sha => Transcode.LocateSource(sha);
-        Publisher = new CatalogPublisher(Database, Pipeline);
         Sync = new SyncService(Database, Pipeline);
         var cfHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(100) };
         Cloudflare = new CloudflareClient(cfHttp, () => Pipeline.Value.Cloudflare.ApiToken);
         CloudflareUsage = new CloudflareUsageService(Cloudflare, () => Pipeline.Value.Cloudflare,
             new JsonSettings<CloudflareUsageData>(AppDatabase, "cloudflare-usage"));
-        WorkerBundle = new WorkerBundle(new HttpClient { Timeout = TimeSpan.FromMinutes(10) }, () => Pipeline.Value.Cloudflare,
-            Path.Combine(AppContext.BaseDirectory, "cache", "worker"));
-        Deployer = new WorkerDeployer(Cloudflare, WorkerBundle, Pipeline, Storages, StorageClients.Effective, cfHttp);
-        Sync.ConfigSource = () => SyncConfigBuilder.Build(Storages.List(), Workers.ListTokenHashes());
+        Deployer = new WorkerDeployer(Cloudflare, Pipeline, Storages, StorageClients.Effective, cfHttp);
+        Sync.ConfigSource = () => SyncConfigBuilder.Build(Storages.List(), Pipeline.Value.Cloudflare.Worker,
+            Libraries.Store.ListLibraries().Where(l => l.Id != LibraryStore.UnsortedId)
+                .Select(l => (l.Id, StreamingTarget.ForLibrary(Storages, l, x => x.Image)?.Id)));
         Sync.Images = new ImagePublisher(Database, Storages, r => Transcode.StorageFactory(r), new MediaLibrary.ImageImporter(Database, new HttpClient()).Read);
         Sync.JobReports = DispatchService.ApplyReports;
         Sync.RemoteApplied = () =>
@@ -107,10 +106,9 @@ public partial class App : Application
         };
         Storages.Changed += Deployer.RequestSecretSync;
         Storages.Changed += Sync.Kick;
-        Workers.Changed += Sync.Kick;
         PipelineSettingsChanged += Deployer.RequestSecretSync;
         PipelineSettingsChanged += Sync.Kick;
-        Publishing = new PublishScheduler(Publisher, Sync, Pipeline);
+        Publishing = new PublishScheduler(Sync, Pipeline);
         // Not Changed: progress reports would keep restarting the debounce while any job runs.
         Transcode.Store.ContentChanged += Publishing.Kick;
         Libraries.Store.Changed += Publishing.Kick;
@@ -181,7 +179,6 @@ public partial class App : Application
 
     public ArchiveOrganizer Organizer { get; }
 
-    public CatalogPublisher Publisher { get; }
 
     public SyncService Sync { get; }
 
@@ -189,7 +186,6 @@ public partial class App : Application
 
     public CloudflareUsageService CloudflareUsage { get; }
 
-    public WorkerBundle WorkerBundle { get; }
 
     public WorkerDeployer Deployer { get; }
 

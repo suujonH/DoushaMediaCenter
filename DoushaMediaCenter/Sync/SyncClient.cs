@@ -41,8 +41,18 @@ public sealed class SyncClient(HttpClient http, Uri baseUrl, string secret)
     public Task AckAsync(AckRequest request, CancellationToken ct = default) =>
         PostAsync<JsonElement?>("ack", request, ct);
 
-    public Task PutConfigAsync(ConfigRequest request, CancellationToken ct = default) =>
-        SendJsonAsync<JsonElement?>(HttpMethod.Put, "config", request, ct);
+    public async Task PutConfigAsync(ConfigRequest request, CancellationToken ct = default)
+    {
+        try
+        {
+            await SendJsonAsync<JsonElement?>(HttpMethod.Put, "config", request, ct);
+        }
+        catch (HttpRequestException e) when (e.StatusCode is { } status)
+        {
+            // The body holds credentials and an error page may echo it: keep the status only.
+            throw new HttpRequestException($"{(int)status} {status}", null, status);
+        }
+    }
 
     HttpRequestMessage Build(HttpMethod method, string path)
     {

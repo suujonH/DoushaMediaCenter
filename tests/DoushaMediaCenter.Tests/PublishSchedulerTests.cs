@@ -3,15 +3,7 @@ using DoushaMediaCenter.Settings;
 
 namespace DoushaMediaCenter.Tests;
 
-// Catalog mode writes catalog.db next to the test binaries, so the classes that use it must not overlap.
-[CollectionDefinition(CatalogCollection.Name)]
-public sealed class CatalogCollection
-{
-    public const string Name = "catalog publisher";
-}
-
-/// <summary>Manual publishing (no debounce wait). Sync mode counts lease calls on the fake backend as publishes.</summary>
-[Collection(CatalogCollection.Name)]
+/// <summary>Manual publishing (no debounce wait). Lease calls on the fake backend count as publishes.</summary>
 public sealed class PublishSchedulerTests : IDisposable
 {
     readonly SyncHarness _h = new();
@@ -21,7 +13,7 @@ public sealed class PublishSchedulerTests : IDisposable
     {
         // 409 keeps the fake cheap: every publish is exactly one lease call.
         _h.Backend.ConflictHolder = "x";
-        _scheduler = new PublishScheduler(new CatalogPublisher(_h.Db.Database, _h.Settings), _h.Sync, _h.Settings);
+        _scheduler = new PublishScheduler(_h.Sync, _h.Settings);
     }
 
     public void Dispose()
@@ -31,49 +23,13 @@ public sealed class PublishSchedulerTests : IDisposable
     }
 
     [Fact]
-    public async Task Sync_mode_runs_a_sync_pass_and_reports_its_status()
+    public async Task Publishing_runs_a_sync_pass_and_reports_its_status()
     {
         var status = await _scheduler.PublishNowAsync();
 
         Assert.Single(_h.Backend.To("lease"));
         Assert.Equal("另一个 MediaCenter 正在连接（x）", status);
         Assert.Equal(status, _scheduler.Status);
-    }
-
-    [Fact]
-    public async Task Sync_mode_never_builds_a_catalog()
-    {
-        _h.Backend.ConflictHolder = null;
-
-        var status = await _scheduler.PublishNowAsync();
-
-        Assert.StartsWith("已同步 ", status);
-        Assert.DoesNotContain("catalog.db", status);
-    }
-
-    [Fact]
-    public async Task Catalog_mode_publishes_the_catalog_and_does_not_sync()
-    {
-        _h.Settings.Value.Publish.Mode = PublishMode.Catalog;
-        _h.Settings.Value.Publish.BackendUrl = null; // build only, never upload
-
-        var status = await _scheduler.PublishNowAsync();
-
-        Assert.StartsWith("已生成 catalog.db", status);
-        Assert.Empty(_h.Backend.Calls);
-    }
-
-    [Fact]
-    public async Task Failure_is_reported_in_the_status_not_thrown()
-    {
-        _h.Settings.Value.Publish.Mode = PublishMode.Catalog;
-        _h.Settings.Value.Publish.BackendUrl = "http://127.0.0.1:1"; // nothing listens here
-
-        var status = await _scheduler.PublishNowAsync();
-
-        Assert.StartsWith("发布失败：", status);
-        Assert.Equal(status, _scheduler.Status);
-        Assert.DoesNotContain(SyncHarness.Token, status);
     }
 
     [Fact]
@@ -141,7 +97,7 @@ public sealed class PublishSchedulerKickDebounceTests : IDisposable
     public PublishSchedulerKickDebounceTests()
     {
         _h.Backend.ConflictHolder = "x";
-        _scheduler = new PublishScheduler(new CatalogPublisher(_h.Db.Database, _h.Settings), _h.Sync, _h.Settings);
+        _scheduler = new PublishScheduler(_h.Sync, _h.Settings);
     }
 
     public void Dispose()
@@ -185,7 +141,7 @@ public sealed class PublishSchedulerKickDisabledTests : IDisposable
     {
         _h.Backend.ConflictHolder = "x";
         _h.Settings.Value.Publish.AutoPublish = false;
-        _scheduler = new PublishScheduler(new CatalogPublisher(_h.Db.Database, _h.Settings), _h.Sync, _h.Settings);
+        _scheduler = new PublishScheduler(_h.Sync, _h.Settings);
     }
 
     public void Dispose()
@@ -227,7 +183,7 @@ public sealed class PublishSchedulerRerunTests : IDisposable
     public PublishSchedulerRerunTests()
     {
         _h.Backend.ConflictHolder = "x";
-        _scheduler = new PublishScheduler(new CatalogPublisher(_h.Db.Database, _h.Settings), _h.Sync, _h.Settings);
+        _scheduler = new PublishScheduler(_h.Sync, _h.Settings);
     }
 
     public void Dispose()

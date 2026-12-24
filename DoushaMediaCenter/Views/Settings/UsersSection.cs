@@ -33,7 +33,7 @@ public sealed class UsersSection : UserControl
     private static AdminUsersClient? CreateClient()
     {
         var publish = App.Current.Pipeline.Value.Publish;
-        if (publish.Mode != PublishMode.Sync || string.IsNullOrWhiteSpace(publish.Token) ||
+        if (string.IsNullOrWhiteSpace(publish.Token) ||
             !Uri.TryCreate(publish.BackendUrl?.Trim(), UriKind.Absolute, out var url))
             return null;
         return new AdminUsersClient(Http, url, publish.Token);
@@ -84,7 +84,7 @@ public sealed class UsersSection : UserControl
         _body.Children.Clear();
         if (CreateClient() == null)
         {
-            _body.Children.Add(new TextBlock { Text = "先创建 Worker 或设置 Backend", Opacity = 0.6 });
+            _body.Children.Add(new TextBlock { Text = "先设置后端地址和 API Key", Opacity = 0.6 });
             return;
         }
         if (users != null)

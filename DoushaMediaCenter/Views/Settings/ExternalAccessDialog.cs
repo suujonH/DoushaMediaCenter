@@ -6,13 +6,12 @@ using DoushaMediaCenter.Storages;
 
 namespace DoushaMediaCenter.Views.Settings;
 
-/// <summary>外部访问 for one storage: who serves the media, how, and the HMAC lifetime or proxy cache header.</summary>
+/// <summary>外部访问 for one storage: S3 presigned URLs with their lifetime, or the Worker with its cache header.</summary>
 public sealed class ExternalAccessDialog : ChromeWindow
 {
     private const string DefaultCache = "public, max-age=31536000, immutable";
 
     private readonly ComboBox _mode = new() { MinWidth = 220 };
-    private readonly ComboBox _delivery = new() { MinWidth = 220 };
     private const int MaxHours = 168; // S3 presigned URLs live 7 days at most
 
     private readonly NumericUpDown _hours =
@@ -31,31 +30,21 @@ public sealed class ExternalAccessDialog : ChromeWindow
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         _mode.Items.Add("不提供外部访问");
-        _mode.Items.Add("由 Backend");
+        _mode.Items.Add("S3（签名直连）");
         // A record already in Worker mode stays selectable so the setting is not lost.
-        var deployed = App.Current.Pipeline.Value.Cloudflare.Worker is { Complete: true };
-        var worker = new ComboBoxItem { Content = "由 Worker", IsEnabled = deployed || record.AccessMode == AccessMode.Worker };
+        var deployed = App.Current.Pipeline.Value.Cloudflare.Worker is { IsReady: true };
+        var worker = new ComboBoxItem { Content = "Worker", IsEnabled = deployed || record.AccessMode == AccessMode.Worker };
         if (!deployed)
-            ToolTip.SetTip(worker, "需要先创建 Worker");
+            ToolTip.SetTip(worker, "需要先创建或更新 Worker");
         _mode.Items.Add(worker);
-        _delivery.Items.Add("签发 HMAC");
-        _delivery.Items.Add("代理转发");
 
         _mode.SelectedIndex = record.AccessMode switch { AccessMode.Backend => 1, AccessMode.Worker => 2, _ => 0 };
-        _delivery.SelectedIndex = record.Delivery switch { Delivery.Proxy => 1, Delivery.Hmac => 0, _ => -1 };
         if (record.HmacTtlSeconds is > 0 and var ttl)
             _hours.Value = Math.Clamp((decimal)Math.Round(ttl / 3600.0), 1, MaxHours);
         if (!string.IsNullOrWhiteSpace(record.CacheControl))
             _cache.Text = record.CacheControl;
 
-        _mode.SelectionChanged += (_, e) =>
-        {
-            // From "不提供" to anything else: pick HMAC for the user.
-            if (_mode.SelectedIndex > 0 && _delivery.SelectedIndex < 0)
-                _delivery.SelectedIndex = 0;
-            Refresh();
-        };
-        _delivery.SelectionChanged += (_, _) => Refresh();
+        _mode.SelectionChanged += (_, _) => Refresh();
 
         var ok = new Button { Content = "确定", Padding = new Thickness(16, 5), Classes = { "accent" }, IsDefault = true };
         var cancel = new Button { Content = "取消", Padding = new Thickness(16, 5), IsCancel = true };
@@ -64,7 +53,7 @@ public sealed class ExternalAccessDialog : ChromeWindow
             var mode = _mode.SelectedIndex switch { 1 => AccessMode.Backend, 2 => AccessMode.Worker, _ => AccessMode.None };
             if (mode == AccessMode.None)
                 App.Current.Storages.SetAccess(record.Id, mode, null, null, null);
-            else if (_delivery.SelectedIndex == 1)
+            else if (mode == AccessMode.Worker)
                 App.Current.Storages.SetAccess(record.Id, mode, Delivery.Proxy, null,
                     string.IsNullOrWhiteSpace(_cache.Text) ? DefaultCache : _cache.Text.Trim());
             else
@@ -81,7 +70,6 @@ public sealed class ExternalAccessDialog : ChromeWindow
             Children =
             {
                 Row(new TextBlock { Text = "外部访问", VerticalAlignment = VerticalAlignment.Center }, _mode),
-                Row(new TextBlock { Text = "方式", VerticalAlignment = VerticalAlignment.Center }, _delivery),
                 _thirdRow,
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { cancel, ok } },
             },
@@ -91,18 +79,11 @@ public sealed class ExternalAccessDialog : ChromeWindow
 
     private void Refresh()
     {
-        var none = _mode.SelectedIndex <= 0;
-        _delivery.IsEnabled = !none;
-        if (none && _delivery.SelectedIndex >= 0)
-        {
-            _delivery.SelectedIndex = -1;
-            return; // SelectionChanged calls Refresh again
-        }
-        var proxy = _delivery.SelectedIndex == 1;
-        _thirdRow.IsVisible = !none;
-        _hours.IsVisible = !proxy;
-        _cache.IsVisible = proxy;
-        _thirdLabel.Text = proxy ? "缓存头" : "有效时间（小时）";
+        var worker = _mode.SelectedIndex == 2;
+        _thirdRow.IsVisible = _mode.SelectedIndex > 0;
+        _hours.IsVisible = !worker;
+        _cache.IsVisible = worker;
+        _thirdLabel.Text = worker ? "缓存头" : "有效时间（小时）";
     }
 
     private static Grid Row(Control label, params Control[] inputs)

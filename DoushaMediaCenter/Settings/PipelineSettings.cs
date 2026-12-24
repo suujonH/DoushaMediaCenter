@@ -189,35 +189,20 @@ public sealed class DispatchSettings
     public static string NewSecret() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 }
 
-/// <summary>How the library is published: the catalog.db file backend, or the sync backend.</summary>
-public enum PublishMode
-{
-    Catalog,
-    Sync,
-}
-
 public sealed class PublishSettings
 {
-    public PublishMode Mode { get; set; } = PublishMode.Catalog;
-
     /// <summary>Publish automatically after changes.</summary>
     public bool AutoPublish { get; set; } = true;
 
     /// <summary>Identifies this MediaCenter to the sync backend; generated on first load.</summary>
     public string? CenterId { get; set; }
 
-    /// <summary>DoushaMediaBackend base URL, e.g. https://media.example.com.</summary>
+    /// <summary>Jellyfin (backend) base URL, e.g. https://media.example.com.</summary>
     public string? BackendUrl { get; set; }
 
-    /// <summary>Admin token or the backend's API key; sent as X-Emby-Token.</summary>
+    /// <summary>A Jellyfin API key; sent as a Bearer token.</summary>
     [JsonConverter(typeof(ProtectedStringConverter))]
     public string? Token { get; set; }
-
-    /// <summary>Optional public base URL of the media bucket, written to CatalogInfo.MediaBaseUrl.</summary>
-    public string? MediaBaseUrl { get; set; }
-
-    /// <summary>Sequence number of the last published catalog.</summary>
-    public long CatalogVersion { get; set; }
 }
 
 /// <summary>刮削: metadata sources for 添加媒体.</summary>

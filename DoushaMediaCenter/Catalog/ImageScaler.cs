@@ -2,10 +2,10 @@ using SkiaSharp;
 
 namespace DoushaMediaCenter.Catalog;
 
-/// <summary>A picture as stored in catalog.db.</summary>
+/// <summary>A picture as published.</summary>
 public sealed record ScaledImage(byte[] Data, string Mime, int Width, int Height);
 
-/// <summary>Shrinks pictures for catalog.db: longest side at most a limit, JPEG (WebP when transparent).</summary>
+/// <summary>Shrinks pictures for publishing: longest side at most a limit, JPEG (WebP when transparent).</summary>
 public static class ImageScaler
 {
     /// <summary>Longest side of posters, backdrops and other item images.</summary>

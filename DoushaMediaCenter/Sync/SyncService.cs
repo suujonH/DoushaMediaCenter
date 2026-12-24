@@ -1,3 +1,4 @@
+using System.Net;
 using DoushaMediaCenter.Data;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Settings;
@@ -114,7 +115,7 @@ public sealed class SyncService : IDisposable
     async Task<bool> RunCoreAsync(CancellationToken ct)
     {
         var publish = _settings.Value.Publish;
-        if (publish.Mode != PublishMode.Sync || string.IsNullOrWhiteSpace(publish.BackendUrl) ||
+        if (string.IsNullOrWhiteSpace(publish.BackendUrl) ||
             string.IsNullOrWhiteSpace(publish.Token) || string.IsNullOrWhiteSpace(publish.CenterId) ||
             !Uri.TryCreate(publish.BackendUrl.Trim(), UriKind.Absolute, out var baseUrl))
         {
@@ -130,7 +131,7 @@ public sealed class SyncService : IDisposable
             {
                 try
                 {
-                    await SyncPassAsync(client, publish.CenterId, remoteId, ct);
+                    await SyncPassAsync(client, publish.CenterId, baseUrl, remoteId, ct);
                     Status = $"已同步 {DateTime.Now:HH:mm}";
                     _lastProblem = null;
                     return true;
@@ -147,6 +148,13 @@ public sealed class SyncService : IDisposable
         {
             _leaseToken = null;
             Status = $"另一个 MediaCenter 正在连接（{e.Holder}）";
+            LogProblem(Status);
+            SaveError(Status);
+            return false;
+        }
+        catch (SyncInsecureException e)
+        {
+            Status = e.Message;
             LogProblem(Status);
             SaveError(Status);
             return false;
@@ -177,7 +185,7 @@ public sealed class SyncService : IDisposable
         Log.Warning("Sync", message);
     }
 
-    async Task SyncPassAsync(SyncClient client, string centerId, string remoteId, CancellationToken ct)
+    async Task SyncPassAsync(SyncClient client, string centerId, Uri baseUrl, string remoteId, CancellationToken ct)
     {
         var state = ReadState();
         var lease = await client.LeaseAsync(new LeaseRequest(centerId, _leaseToken), ct);
@@ -211,11 +219,14 @@ public sealed class SyncService : IDisposable
         if (ConfigSource is { } configSource)
         {
             var config = configSource();
+            var hasSecrets = config.Worker != null || config.Storages.Any(s => s.SecretAccessKey != null);
+            if (hasSecrets && !MayCarrySecrets(baseUrl))
+                throw new SyncInsecureException();
             var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                 System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(config, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))));
             if (hash != _configHash)
             {
-                await client.PutConfigAsync(new ConfigRequest(token, config.Storages, config.Workers), ct);
+                await client.PutConfigAsync(new ConfigRequest(token, config.Storages, [], config.Worker, config.Libraries), ct);
                 _configHash = hash;
                 if (Images != null)
                     await Images.EnsureAllAsync(ct);
@@ -265,6 +276,23 @@ public sealed class SyncService : IDisposable
         }
 
         WriteState(state, success: true);
+    }
+
+    /// <summary>Storage keys and the Worker secret travel only over https, or to this machine or the local network.</summary>
+    static bool MayCarrySecrets(Uri url)
+    {
+        if (url.Scheme == Uri.UriSchemeHttps || url.IsLoopback)
+            return true;
+        if (!IPAddress.TryParse(url.DnsSafeHost, out var ip))
+            return false;
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+        if (IPAddress.IsLoopback(ip))
+            return true;
+        var b = ip.GetAddressBytes();
+        return b.Length == 4
+            ? b[0] == 10 || (b[0] == 172 && b[1] is >= 16 and <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254)
+            : ip.IsIPv6LinkLocal || (b[0] & 0xFE) == 0xFC;
     }
 
     async Task PushSnapshotAsync(SyncClient client, string token, long upTo, CancellationToken ct)
@@ -346,6 +374,9 @@ public sealed class SyncService : IDisposable
             _ownHttp.Value.Dispose();
     }
 }
+
+/// <summary>The configuration has credentials and the backend address would send them unprotected.</summary>
+public sealed class SyncInsecureException() : Exception("后端地址不是 https 或内网地址，未发送存储密钥");
 
 /// <summary>The remote reports a sync-table schema version this build does not speak.</summary>
 public sealed class SyncVersionException(int remote) : Exception($"Remote schema {remote}")

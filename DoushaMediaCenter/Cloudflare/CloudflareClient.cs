@@ -9,10 +9,8 @@ namespace DoushaMediaCenter.Cloudflare;
 /// <summary>What a token test found. Error is set when the token is unusable or Cloudflare could not be reached.</summary>
 public sealed record CloudflareCheck(string? TokenId, string? AccountId, string? AccountName, IReadOnlyList<string> Missing, string? Error);
 
-/// <summary>A Worker binding. Type: "d1" (Id), "kv" (NamespaceId) or "plain" (Text).</summary>
-public sealed record WorkerBinding(string Type, string Name, string? Id = null, string? NamespaceId = null, string? Text = null);
-
-public sealed record KvEntry(string Key, string Base64Value);
+/// <summary>A Worker binding. Type: "d1" (Id) or "plain" (Text).</summary>
+public sealed record WorkerBinding(string Type, string Name, string? Id = null, string? Text = null);
 
 public sealed record CloudflareZone(string Id, string Name);
 
@@ -114,9 +112,6 @@ public sealed class CloudflareClient(HttpClient http, Func<string?> token)
             throw new InvalidOperationException($"创建 R2 存储桶失败（HTTP {(int)response.StatusCode}）");
     }
 
-    // Cloudflare limits (docs: KV bulk write allows 10,000 pairs / 100 MB, bulk delete 10,000 keys); the smaller figures are kept on purpose.
-    private const int KvBulkMaxEntries = 1000;
-    private const long KvBulkMaxBytes = 50L * 1024 * 1024;
 
     public async Task<bool> ScriptExistsAsync(string accountId, string name, CancellationToken ct)
     {
@@ -140,7 +135,6 @@ public sealed class CloudflareClient(HttpClient http, Func<string?> token)
             ["bindings"] = bindings.Select(b => b.Type switch
             {
                 "d1" => (object)new { type = "d1", name = b.Name, id = b.Id },
-                "kv" => new { type = "kv_namespace", name = b.Name, namespace_id = b.NamespaceId },
                 "plain" => new { type = "plain_text", name = b.Name, text = b.Text },
                 _ => throw new ArgumentException("未知的绑定类型：" + b.Type),
             }).ToList(),
@@ -176,68 +170,8 @@ public sealed class CloudflareClient(HttpClient http, Func<string?> token)
     public Task DeleteD1Async(string accountId, string id, CancellationToken ct) =>
         SendAsync(HttpMethod.Delete, $"accounts/{accountId}/d1/database/{Uri.EscapeDataString(id)}", null, ct, notFoundOk: true);
 
-    public async Task<string> CreateKvAsync(string accountId, string title, CancellationToken ct)
-    {
-        var result = await SendAsync(HttpMethod.Post, $"accounts/{accountId}/storage/kv/namespaces", Json(new { title }), ct);
-        return result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("id", out var id) && id.GetString() is { } s
-            ? s : throw new InvalidOperationException("Cloudflare 没有返回 KV 命名空间 Id");
-    }
-
     public Task DeleteKvAsync(string accountId, string id, CancellationToken ct) =>
         SendAsync(HttpMethod.Delete, $"accounts/{accountId}/storage/kv/namespaces/{Uri.EscapeDataString(id)}", null, ct, notFoundOk: true);
-
-    public async Task KvPutBulkAsync(string accountId, string ns, IReadOnlyList<KvEntry> entries, CancellationToken ct)
-    {
-        var path = $"accounts/{accountId}/storage/kv/namespaces/{Uri.EscapeDataString(ns)}/bulk";
-        var batch = new List<object>();
-        long bytes = 0;
-        async Task Flush()
-        {
-            if (batch.Count == 0)
-                return;
-            await SendAsync(HttpMethod.Put, path, Json(batch), ct);
-            batch.Clear();
-            bytes = 0;
-        }
-        foreach (var e in entries)
-        {
-            var size = e.Base64Value.Length + e.Key.Length + 64;
-            if (batch.Count >= KvBulkMaxEntries || (batch.Count > 0 && bytes + size > KvBulkMaxBytes))
-                await Flush();
-            batch.Add(new { key = e.Key, value = e.Base64Value, base64 = true });
-            bytes += size;
-        }
-        await Flush();
-    }
-
-    public async Task KvDeleteBulkAsync(string accountId, string ns, IReadOnlyList<string> keys, CancellationToken ct)
-    {
-        var path = $"accounts/{accountId}/storage/kv/namespaces/{Uri.EscapeDataString(ns)}/bulk/delete";
-        for (var i = 0; i < keys.Count; i += KvBulkMaxEntries)
-            await SendAsync(HttpMethod.Post, path, Json(keys.Skip(i).Take(KvBulkMaxEntries).ToList()), ct);
-    }
-
-    public async Task<IReadOnlyList<string>> KvListKeysAsync(string accountId, string ns, string prefix, CancellationToken ct)
-    {
-        var keys = new List<string>();
-        string? cursor = null;
-        do
-        {
-            var path = $"accounts/{accountId}/storage/kv/namespaces/{Uri.EscapeDataString(ns)}/keys?limit=1000&prefix={Uri.EscapeDataString(prefix)}"
-                + (cursor != null ? "&cursor=" + Uri.EscapeDataString(cursor) : "");
-            var root = await SendRootAsync(HttpMethod.Get, path, null, ct, false);
-            if (root is not { } r)
-                break;
-            if (r.TryGetProperty("result", out var list) && list.ValueKind == JsonValueKind.Array)
-                foreach (var k in list.EnumerateArray())
-                    if (k.TryGetProperty("name", out var name) && name.GetString() is { } s)
-                        keys.Add(s);
-            cursor = r.TryGetProperty("result_info", out var info) && info.ValueKind == JsonValueKind.Object
-                && info.TryGetProperty("cursor", out var c) && c.ValueKind == JsonValueKind.String && c.GetString() is { Length: > 0 } cs
-                ? cs : null;
-        } while (cursor != null);
-        return keys;
-    }
 
     public async Task<IReadOnlyList<CloudflareZone>> ListZonesAsync(string accountId, CancellationToken ct)
     {

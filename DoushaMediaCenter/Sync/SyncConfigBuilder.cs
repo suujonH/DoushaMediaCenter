@@ -1,12 +1,17 @@
+using DoushaMediaCenter.Cloudflare;
 using DoushaMediaCenter.Logging;
 using DoushaMediaCenter.Storages;
 
 namespace DoushaMediaCenter.Sync;
 
-/// <summary>Builds the public backend configuration; credentials are never part of it.</summary>
+/// <summary>
+/// Builds the backend configuration. Storage keys are included only where the backend signs the URLs itself
+/// (<see cref="AccessMode.Backend"/>); Worker storages get the Worker's address and admin secret instead.
+/// </summary>
 public static class SyncConfigBuilder
 {
-    public static SyncConfig Build(IEnumerable<StorageRecord> storages, IEnumerable<(string Id, string Name, string TokenHash)> workers)
+    public static SyncConfig Build(IEnumerable<StorageRecord> storages, WorkerDeployment? worker,
+        IEnumerable<(string Id, string? ImageStorageId)> libraries)
     {
         var list = new List<ConfigStorage>();
         foreach (var storage in storages)
@@ -24,11 +29,19 @@ public static class SyncConfigBuilder
                 continue;
             }
 
+            // The access mode alone decides the delivery; older records may say otherwise.
+            var direct = record.AccessMode == AccessMode.Backend;
             list.Add(new ConfigStorage(record.Id, record.Kind == StorageKind.R2 ? "R2" : "S3", record.Bucket, record.Endpoint, record.Region,
-                record.UseHttp, record.ForcePathStyle, record.AccessMode.ToString(), (record.Delivery ?? Delivery.Hmac).ToString(),
-                record.HmacTtlSeconds, record.CacheControl, record.IsDefaultStreaming));
+                record.UseHttp, record.ForcePathStyle, record.AccessMode.ToString(), (direct ? Delivery.Hmac : Delivery.Proxy).ToString(),
+                record.HmacTtlSeconds, record.CacheControl, record.IsDefaultStreaming,
+                direct ? record.AccessKeyId : null, direct ? record.SecretAccessKey : null, direct ? record.SessionToken : null));
         }
 
-        return new SyncConfig(list, workers.Select(w => new ConfigWorker(w.Id, w.Name, w.TokenHash)).ToList());
+        ConfigWorker? deployed = null;
+        if (worker is { IsReady: true, Url: { } url, AdminSecret: { Length: > 0 } secret }
+            && list.Any(s => s.AccessMode == nameof(AccessMode.Worker)))
+            deployed = new ConfigWorker(url, secret);
+
+        return new SyncConfig(list, deployed, libraries.Select(l => new ConfigLibrary(l.Id, l.ImageStorageId)).ToList());
     }
 }

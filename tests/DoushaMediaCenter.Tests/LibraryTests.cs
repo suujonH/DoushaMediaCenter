@@ -443,7 +443,7 @@ public sealed class LibraryTests : IDisposable
     }
 
     [Fact]
-    public void Deleting_a_tree_is_final_and_takes_its_videos_out_of_the_catalog()
+    public void Deleting_a_tree_is_final_and_takes_its_videos_with_it()
     {
         var store = new LibraryStore(_db.Database);
         var lib = store.CreateLibrary("剧集", LibraryCategory.Video);
@@ -464,13 +464,8 @@ public sealed class LibraryTests : IDisposable
         var keep = store.CreateLibrary("保留", LibraryCategory.Video);
         store.CreateItems([(ItemRecord.New(keep.Id, null, ItemKind.Video, "留下") with { SortOrder = -1 }, shared)]);
 
-        var publisher = new CatalogPublisher(_db.Database, new JsonSettings<PipelineSettings>($"test-pipeline-{Guid.NewGuid():N}.json"));
-        HashSet<string> Published() => publisher.LoadEntries(publisher.LoadLibraries()).Select(e => e.Sha256).ToHashSet();
-        Assert.Equal(new HashSet<string> { done, shared }, Published());
-
         store.DeleteItem(box.Id);
 
-        Assert.Equal([shared], Published());
         Assert.Empty(Unsorted(store));
         Assert.DoesNotContain(store.ListFiles(), f => f.Sha256 == done || f.Sha256 == notYet);
         Assert.Single(store.ListFiles(), f => f.Sha256 == shared);    // still used elsewhere: not duplicated
@@ -538,53 +533,6 @@ public sealed class LibraryTests : IDisposable
                 peakBitRate = 3_000_000L, key = $"media/{sha}/video/720-h265.mp4", playlistKey = $"media/{sha}/video/720-h265.m3u8", codecs = (string?)null, size = 1 } },
             audio = Array.Empty<object>(), subtitles = Array.Empty<object>(), files = Array.Empty<object>(),
         }, ProtocolJson.Options), DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000), fileName);
-
-    [Fact]
-    public async Task Catalog_contains_libraries_items_and_scaled_images()
-    {
-        var (service, _) = Service();
-        var library = service.Store.CreateLibrary("剧集", LibraryCategory.Video);
-        var e1 = new MediaFile(_db.AddVideo(), "e1.mkv", "video/x-matroska");
-        var e2 = new MediaFile(_db.AddVideo(), "e2.mkv", "video/x-matroska"); // not transcoded: left out
-        var loose = _db.AddVideo(); // transcoded, in no library: 未分类
-        var series = await service.AddSeriesAsync(library.Id, null, Series(), [new EpisodeFile(e1, 1, 1), new EpisodeFile(e2, 1, 2)]);
-
-        // A photo inside the season and an empty collection that must not be published.
-        var photoSha = service.Images.Import(Png(3000, 2000), imported: true, "p.png");
-        var season = service.Store.ListChildren(library.Id, series.Root.Id)[0];
-        service.Store.CreateItems([(ItemRecord.New(library.Id, season.Id, ItemKind.Image, "剧照") with { SortOrder = -1 }, photoSha)]);
-        service.Store.CreateItem(ItemRecord.New(library.Id, null, ItemKind.Collection, "空合集") with { SortOrder = -1 });
-
-        var entries = CatalogWriter.EntriesFrom([Output(e1.Sha256, "e1.mkv"), Output(loose, "Loose.mkv")], _ => []);
-        var path = Path.Combine(_db.Directory, "catalog.db");
-        var publisher = new CatalogPublisher(_db.Database, new JsonSettings<PipelineSettings>($"test-pipeline-{Guid.NewGuid():N}.json"));
-        CatalogWriter.Write(path, entries, 1, DateTimeOffset.UtcNow, null, publisher.LoadLibraries());
-        // Twice: ids must not change between publishes.
-        var path2 = Path.Combine(_db.Directory, "catalog2.db");
-        CatalogWriter.Write(path2, entries, 2, DateTimeOffset.UtcNow, null, publisher.LoadLibraries());
-
-        using var c = new SqliteConnection($"Data Source={path};Mode=ReadOnly;Pooling=False");
-        c.Open();
-        Assert.Contains("剧集", (string)Scalar(c, "SELECT group_concat(Name, ',') FROM (SELECT Name FROM Library ORDER BY SortOrder)")!);
-        Assert.Equal("Collection:绝命毒师,Image:剧照,Session:第 1 季,Video:试播集",
-            Scalar(c, $"SELECT group_concat(Kind || ':' || Name, ',') FROM (SELECT * FROM Item WHERE LibraryId = '{library.Id}' ORDER BY Kind)"));
-        Assert.Equal(series.Root.Id, Scalar(c, "SELECT Id FROM Item WHERE Kind = 'Collection'"));
-        Assert.Equal("[\"剧情\"]", Scalar(c, "SELECT Genres FROM Item WHERE Kind = 'Collection'"));
-        Assert.Contains("\"name\":\"Bryan Cranston\"", (string)Scalar(c, "SELECT People FROM Item WHERE Kind = 'Collection'")!);
-        Assert.Equal(e1.Sha256, Scalar(c, "SELECT m.SourceSha256 FROM Media m JOIN Item i ON i.Id = m.ItemId WHERE i.Name = '试播集'"));
-        Assert.Equal("Loose", Scalar(c, "SELECT i.Name FROM Item i JOIN Library l ON l.Id = i.LibraryId WHERE l.Name = '未分类'"));
-
-        // Episode still 1920×1080 → 1280×720 JPEG; poster 600×900 kept as is; photo 3000×2000 → 2560 wide.
-        Assert.Equal("image/jpeg|1280|720", Scalar(c, "SELECT Mime || '|' || Width || '|' || Height FROM Image g JOIN ItemImage ii ON ii.ImageId = g.Id WHERE ii.Type = 'Thumb'"));
-        Assert.Equal("image/png|600|900", Scalar(c, "SELECT Mime || '|' || Width || '|' || Height FROM Image g JOIN ItemImage ii ON ii.ImageId = g.Id JOIN Item i ON i.Id = ii.ItemId WHERE i.Kind = 'Collection'"));
-        Assert.Equal(2560L, Scalar(c, "SELECT g.Width FROM Image g JOIN ItemImage ii ON ii.ImageId = g.Id JOIN Item i ON i.Id = ii.ItemId WHERE i.Kind = 'Image'"));
-        Assert.Null(Scalar(c, "PRAGMA foreign_key_check"));
-
-        using var c2 = new SqliteConnection($"Data Source={path2};Mode=ReadOnly;Pooling=False");
-        c2.Open();
-        Assert.Equal(Scalar(c, "SELECT group_concat(Id) FROM (SELECT Id FROM Item ORDER BY Id)"), Scalar(c2, "SELECT group_concat(Id) FROM (SELECT Id FROM Item ORDER BY Id)"));
-        Assert.Equal(Scalar(c, "SELECT group_concat(Id) FROM (SELECT Id FROM Image ORDER BY Id)"), Scalar(c2, "SELECT group_concat(Id) FROM (SELECT Id FROM Image ORDER BY Id)"));
-    }
 
     [Fact]
     public void Scaler_keeps_small_images_and_shrinks_large_ones()

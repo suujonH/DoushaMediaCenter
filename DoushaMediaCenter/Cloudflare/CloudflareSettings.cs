@@ -19,14 +19,22 @@ public sealed class WorkerDeployment
     [JsonConverter(typeof(ProtectedStringConverter))]
     public string? AdminSecret { get; set; }
 
-    public string? BackendVersion { get; set; }
-    public string? WebVersion { get; set; }
+    /// <summary><see cref="WorkerBundle.Version"/> of the uploaded script; null before the first upload of this script.</summary>
+    public string? ScriptVersion { get; set; }
+
+    /// <summary>Hash of the variables uploaded with the script.</summary>
+    public string? VarsHash { get; set; }
+
     public List<string> SecretNames { get; set; } = [];
     public bool Complete { get; set; }
     public DateTimeOffset? DeployedAt { get; set; }
 
     [JsonIgnore]
     public string? Url => Hostname != null ? "https://" + Hostname : WorkersDevUrl;
+
+    /// <summary>Fully deployed with the media Worker script, so it can serve a storage.</summary>
+    [JsonIgnore]
+    public bool IsReady => Complete && ScriptVersion != null;
 }
 
 /// <summary>Cloudflare account access, stored in pipeline.json. The API token is DPAPI-protected.</summary>
@@ -48,15 +56,8 @@ public sealed class CloudflareSettings
     /// <summary>Permissions the last test found missing.</summary>
     public List<string> Missing { get; set; } = [];
 
-    /// <summary>The deployed Worker backend; null until the first deployment.</summary>
+    /// <summary>The deployed Worker; null until the first deployment.</summary>
     public WorkerDeployment? Worker { get; set; }
-
-    public string BackendRepo { get; set; } = "suujonH/DoushaMediaBackend";
-
-    public string WebRepo { get; set; } = "suujonH/DoushaMediaWeb";
-
-    /// <summary>Local bundle folder (worker/worker.js, worker/manifest.json, web/**); when set nothing is downloaded.</summary>
-    public string? BundleDirectory { get; set; }
 
     [JsonIgnore]
     public bool R2Ready => Verified && AccountId != null && TokenId != null && !string.IsNullOrEmpty(ApiToken);
