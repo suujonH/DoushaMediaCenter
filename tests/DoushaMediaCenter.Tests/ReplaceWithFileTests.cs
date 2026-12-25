@@ -248,11 +248,10 @@ public sealed class ReplaceWithFileTests
         var wait = DateTimeOffset.FromUnixTimeMilliseconds(Count(f.Db, "SELECT NotBefore FROM PendingPurge WHERE Reason = 'trash'")) - DateTimeOffset.UtcNow;
         Assert.InRange(wait.TotalDays, 29.9, 30.1);
 
-        // The old file had an output: the new content is queued again (awaiting confirmation) without another job having been needed.
+        // The old file had an output: its job waits for confirmation again, with the new content.
         var jobs = f.Service.Store.List().Where(j => j.Sha256 == newSha).ToList();
-        var fresh = Assert.Single(jobs, j => j.Id != "job");
-        Assert.Equal(JobState.Pending, fresh.State);
-        Assert.Equal(JobState.Completed, f.Service.Store.Get("job")!.State);
+        var fresh = Assert.Single(jobs);
+        Assert.Equal(("job", JobState.Pending), (fresh.Id, fresh.State));
         Assert.Equal(StageState.NotStarted, fresh.Stage(JobStage.Confirm).State);
 
         // Confirmed (nothing leaves the computer before), then the new output arrives: the old one is retired (purged in

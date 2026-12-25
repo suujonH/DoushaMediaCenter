@@ -690,8 +690,8 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
     }
 
     /// <summary>
-    /// Adds a recorded file. One already in the list is not added twice: an active job stays as it is, a failed or canceled
-    /// one is used again.
+    /// Adds a recorded file. One already in the list is not added twice: an active job stays as it is, an ended one
+    /// is used again (a completed one with a new plan).
     /// </summary>
     public string AddRecorded(string sha256, string? path, TranscodePreset preset, bool confirm)
     {
@@ -713,10 +713,16 @@ public sealed partial class TranscodeService(ResourceDatabase database, JsonSett
             // Check and insert together: two callers for one file (import window, MCP) must not both add a job.
             if (Store.FindActive(sha256) is { } raced)
                 return raced.Id;
-            if (Latest(sha256) is { State: JobState.Failed or JobState.Canceled } ended)
+            if (Latest(sha256) is { } ended)
             {
                 (id, name) = (ended.Id, ended.FileName);
-                if (ended.Preset != preset.Name)
+                if (ended.State == JobState.Completed)
+                {
+                    Store.Reopen(id, preset.Name, CreatePlan(sha256, preset));
+                    if (Archives.Find(sha256) == null)
+                        Store.ResetStages(id, JobStage.Archive);
+                }
+                else if (ended.Preset != preset.Name)
                     Store.SetPlan(id, preset.Name, CreatePlan(sha256, preset));
                 if (own != null && (ended.SourcePath == null || !File.Exists(ended.SourcePath)))
                     Store.SetSource(id, own, name);

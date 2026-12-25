@@ -229,6 +229,37 @@ public sealed class AdoptTests : IDisposable
         Assert.Equal("1", f.Text($"SELECT count(*) FROM TranscodeJob WHERE Sha256 = '{f.Sha}'"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AdoptAsync_for_a_completed_file_uses_its_job_and_keeps_the_output(bool worker)
+    {
+        var f = Fixture();
+        f.WriteEncode();
+        var store = f.Transcode.Store;
+        var jobId = f.AddJob(JobState.Queued);
+        Assert.Equal(jobId, store.TryClaim("w")!.Id);
+        if (worker)
+            store.SetOutputStorage(jobId, "s");
+        Assert.True(store.Complete(jobId, "w", "{}"));
+        var output = store.CurrentOutput(f.Sha)!.Value.Id;
+
+        var rungs = PlanCrf.Read(f.Transcode.CreatePlan(f.Sha, f.Settings.Value.FindPreset(null)))!.Video;
+        await f.Service.AdoptAsync(Request(f) with { Rung = rungs[0] });
+
+        var job = Assert.Single(store.List());
+        Assert.Equal((jobId, JobState.Pending, (DateTimeOffset?)null), (job.Id, job.State, job.FinishedAt));
+        Assert.Equal(jobId, f.Record.JobId);
+        Assert.Equal(f.Key.Crf, PlanCrf.Read(job.Plan)!.Video[0].Crf);
+        foreach (var stage in new[] { JobStage.Archive, JobStage.Confirm, JobStage.Bucket, JobStage.Transcode, JobStage.Process })
+            Assert.Equal(StageState.NotStarted, job.Stage(stage).State);
+
+        // Canceled before it began: what is being watched stays.
+        f.Transcode.Cancel(jobId);
+        Assert.Equal(output, store.CurrentOutput(f.Sha)!.Value.Id);
+        Assert.Equal("0", f.Text("SELECT count(*) FROM PendingPurge"));
+    }
+
     // ---- DropOtherEncodes ----
 
     [Fact]

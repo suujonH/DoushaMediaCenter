@@ -166,6 +166,26 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
         Execute("UPDATE TranscodeJob SET Preset = $preset, Plan = $plan, UpdatedAt = $now WHERE Id = $id AND State IN ('Pending', 'Failed', 'Canceled')",
             ("$preset", preset), ("$plan", plan), ("$now", Now()), ("$id", id));
 
+    /// <summary>
+    /// Makes a completed job wait for 开始 again with a new plan. Its output stays the file's current one until the next is
+    /// recorded: the output storage is forgotten, or canceling would purge that output as a partial upload.
+    /// </summary>
+    public bool Reopen(string id, string preset, string plan) =>
+        Transact(c =>
+        {
+            EnsureStages(c, id);
+            var n = Run(c, "UPDATE TranscodeJob SET State = 'Pending', Preset = $preset, Plan = $plan, Phase = NULL, Progress = NULL, Speed = NULL, " +
+                           "WorkerId = NULL, Error = NULL, ErrorLog = NULL, FinishedAt = NULL, SourceStorageId = NULL, OutputStorageId = NULL, " +
+                           "UpdatedAt = $now WHERE Id = $id AND State = 'Completed'",
+                ("$preset", preset), ("$plan", plan), ("$now", Now()), ("$id", id));
+            if (n > 0)
+            {
+                foreach (var stage in new[] { JobStage.Confirm, JobStage.Bucket, JobStage.Transcode, JobStage.Process })
+                    Upsert(c, id, new StageRecord(stage, StageState.NotStarted));
+            }
+            return n;
+        }) > 0;
+
     /// <summary>Replaces the plan (not the preset) only while the job is unconfirmed and not handed to a worker.</summary>
     public bool SetUnconfirmedPlan(string id, string plan) =>
         Transact(c =>
@@ -393,11 +413,11 @@ public sealed partial class TranscodeStore(ResourceDatabase database)
             if (!_tags.TryGetValue(output, out var tags))
             {
                 using var command = Command(connection, "SELECT o.Manifest, j.Plan FROM TranscodeOutput o " +
-                                                        "LEFT JOIN TranscodeJob j ON j.Id = o.JobId WHERE o.Id = $id", ("$id", output));
+                                                        "LEFT JOIN TranscodeJob j ON j.Id = o.JobId AND j.State = 'Completed' WHERE o.Id = $id", ("$id", output));
                 using var reader = command.ExecuteReader();
                 if (!reader.Read())
                     continue;
-                // A local encode knows its CRF; a worker used the plan's.
+                // A local encode knows its CRF; a worker used the plan's (a reopened job has the plan of the next one).
                 var plan = crf == null && !reader.IsDBNull(1) ? PlanCrf.Read(reader.GetString(1)) : null;
                 _tags[output] = tags = StreamTag.Read(reader.GetString(0), gpu,
                     id => crf ?? plan?.Video.FirstOrDefault(v => v.Id == id)?.Crf);
